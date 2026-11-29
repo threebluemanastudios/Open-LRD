@@ -380,6 +380,20 @@ namespace OPEN_LRD
         private readonly HashSet<NodeLink> TrustedLinkKeys = new HashSet<NodeLink>();
         /// <summary>Cached logit z per assertion, where stored weight w = sigmoid(z). Not persisted; re-derived when stale.</summary>
         private readonly Dictionary<Guid, double> LinkLogits = new Dictionary<Guid, double>();
+        /// <summary>Warnings from the most recent disk load or merge (for example, skipped dangling link costs).</summary>
+        private readonly List<string> _storeWarnings = new List<string>();
+
+        /// <summary>
+        /// Warnings collected by the most recent <see cref="StreamTrustedDictionariesFromDisk"/> call (load or merge).
+        /// Each warning is also written to Debug output.
+        /// </summary>
+        public IReadOnlyList<string> StoreWarnings => GraphSynchronization.Execute(() => _storeWarnings.ToArray());
+
+        private void RecordStoreWarning(string message)
+        {
+            _storeWarnings.Add(message);
+            System.Diagnostics.Debug.WriteLine("OPEN-LRD store warning: " + message);
+        }
         /// <summary>Per-assertion base cost and penalty used by path search. Persisted in format v4 (Phase 3).</summary>
         private readonly Dictionary<Guid, LinkCost> LinkCosts = new Dictionary<Guid, LinkCost>();
         /// <summary>Reasoning Cache sessions and turns. Persisted as partition <c>RcSessions</c>.</summary>
@@ -3902,6 +3916,7 @@ namespace OPEN_LRD
                 throw new ArgumentOutOfRangeException(nameof(layoutOptionsMergePreference));
             GraphSynchronization.Execute(() =>
             {
+                _storeWarnings.Clear();
                 PartitionedBinaryStore? incoming = PartitionedBinaryStore.Open(directoryPath, maxCachedRecordsPerPartition);
                 LRD_Core? staged = null;
                 try
@@ -4021,6 +4036,8 @@ namespace OPEN_LRD
             _maxPagedObjects = staged._maxPagedObjects;
             _graphEpoch = nextEpoch;
             _initialized = true;
+            _storeWarnings.Clear();
+            _storeWarnings.AddRange(staged._storeWarnings);
         }
 
         private void InstallMergedTrustedStateFrom(LRD_Core staged)
@@ -4119,6 +4136,8 @@ namespace OPEN_LRD
             _maxPagedObjects = existingPagedObjectLimit;
             _graphEpoch = nextEpoch;
             _initialized = true;
+            _storeWarnings.Clear();
+            _storeWarnings.AddRange(staged._storeWarnings);
         }
 
         private void CopyTrustedStateFrom(LRD_Core staged)
@@ -4453,9 +4472,13 @@ namespace OPEN_LRD
             }
             foreach (DiskRecord record in store.ReadAll(DiskPartition.LinkCosts))
             {
+                LinkCost cost = FoundationBinarySerializer.DeserializeLinkCost(record.Payload);
                 if (!LinksByAssertionId.ContainsKey(record.Key))
-                    throw new InvalidDataException("LinkCosts partition references an unknown assertion.");
-                LinkCosts.Add(record.Key, FoundationBinarySerializer.DeserializeLinkCost(record.Payload));
+                {
+                    RecordStoreWarning($"Skipped LinkCosts record for unknown assertion '{record.Key}' on load.");
+                    continue;
+                }
+                LinkCosts.Add(record.Key, cost);
             }
         }
 
@@ -4509,6 +4532,10 @@ namespace OPEN_LRD
                 }
             });
         }
+
+        /// <summary>Test seam: counts of untrusted symbols, words, and sentences.</summary>
+        internal (int Symbols, int Words, int Sentences) UntrustedCountsForTest() =>
+            GraphSynchronization.Execute(() => (UntrustedSymbolDictionary.Count, UntrustedWordDictionary.Count, UntrustedSentenceDictionary.Count));
 
         /// <summary>Gets a Reasoning Cache session by ID, or null.</summary>
         public RcSession? GetRcSession(Guid sessionId) =>
@@ -5045,6 +5072,14 @@ namespace OPEN_LRD
                 RequireTrustedNodeEndpoint(targetNodeId, nameof(targetNodeId));
                 if (sourceNodeId == targetNodeId)
                     return LinkPathSelection.Select(Array.Empty<LinkPathCandidate>(), options.CostWeight, TieCap);
+                // A loopless path visits each node at most once, so it has at most N - 1 hops. A larger MaxHops
+                // cannot find a different path but widens the (node, hops) search space, so clamp it to that bound.
+                int hopBound = Math.Max(1, TrustedNodeDictionary.Count - 1);
+                if (options.MaxHops > hopBound)
+                {
+                    options = new LinkLearningOptions(options.CostWeight, options.MaxCost, options.PenaltyThreshold,
+                        options.PenaltyStep, options.PenaltyDecay, hopBound, options.MaxRelaxations);
+                }
                 SearchBudget budget = new SearchBudget(options.MaxRelaxations);
                 List<LinkPathCandidate> candidates = YenLoopless(sourceNodeId, targetNodeId, options, TieCap + 1, budget);
                 return LinkPathSelection.Select(candidates, options.CostWeight, TieCap);
@@ -5080,30 +5115,56 @@ namespace OPEN_LRD
                     return new LinkFeedbackResult(false, search, 0.0, 0.0);
                 }
 
-                LinkPathCandidate path = search.Best;
-                double[] weights = path.Weights.ToArray();
-                double confidence = LinkLearningMath.PathConfidence(weights);
+                // Confidence and loss report the selected path. Every tied path gets its gradient applied;
+                // an assertion shared by several tied paths is updated once, using the first (best-ranked) path.
+                LinkPathCandidate best = search.Best;
+                double confidence = LinkLearningMath.PathConfidence(best.Weights.ToArray());
                 double loss = LinkLearningMath.Loss(confidence, observedOutcome);
-                double[] gradients = LinkLearningMath.LogitGradients(weights, observedOutcome);
+
+                // Compute every new logit and cost before any write. LinkLogits is updated only after commit.
+                Dictionary<Guid, double> newLogits = new Dictionary<Guid, double>();
+                Dictionary<Guid, LinkCost> newCosts = new Dictionary<Guid, LinkCost>();
+                foreach (LinkPathCandidate path in search.Ties)
+                {
+                    double[] gradients = LinkLearningMath.LogitGradients(path.Weights.ToArray(), observedOutcome);
+                    for (int index = 0; index < path.Hops; index++)
+                    {
+                        Guid assertionId = path.AssertionIds[index];
+                        if (newLogits.ContainsKey(assertionId)) continue;
+
+                        double logit = ResolveLinkLogit(assertionId) - learningRate * gradients[index];
+                        LinkCosts.TryGetValue(assertionId, out LinkCost current);
+                        // Penalty steps saturate at MaxCost, which is finite and validated, so the value stays finite.
+                        double penalty = observedOutcome < options.PenaltyThreshold
+                            ? Math.Min(current.Penalty + options.PenaltyStep, options.MaxCost)
+                            : current.Penalty * options.PenaltyDecay;
+                        newLogits[assertionId] = logit;
+                        newCosts[assertionId] = new LinkCost(current.Base, penalty);
+                    }
+                }
 
                 using LRD_Core.ReasoningWriteBatch batch = BeginReasoningWriteBatch();
-                for (int index = 0; index < path.Hops; index++)
+                foreach (KeyValuePair<Guid, double> entry in newLogits)
                 {
-                    Guid assertionId = path.AssertionIds[index];
-                    double logit = GetLinkLogitInternal(assertionId) - learningRate * gradients[index];
-                    double updatedWeight = LinkLearningMath.Sigmoid(logit);
-                    LinkLogits[assertionId] = logit;
-
-                    LinkCosts.TryGetValue(assertionId, out LinkCost current);
-                    double penalty = observedOutcome < options.PenaltyThreshold
-                        ? current.Penalty + options.PenaltyStep
-                        : current.Penalty * options.PenaltyDecay;
-                    batch.StageLinkWeightUpdate(assertionId, updatedWeight, new LinkCost(current.Base, penalty));
+                    batch.StageLinkWeightUpdate(entry.Key, LinkLearningMath.Sigmoid(entry.Value), newCosts[entry.Key]);
                 }
+                FeedbackBeforeCommitHook?.Invoke();
                 batch.Commit();
+
+                foreach (KeyValuePair<Guid, double> entry in newLogits)
+                {
+                    LinkLogits[entry.Key] = entry.Value;
+                }
                 return new LinkFeedbackResult(true, search, confidence, loss);
             });
         }
+
+        /// <summary>Test seam: runs just before feedback commits its batch. A throw here must leave all state unchanged.</summary>
+        internal Action? FeedbackBeforeCommitHook { get; set; }
+
+        /// <summary>Test seam: copy of the logit cache.</summary>
+        internal Dictionary<Guid, double> LinkLogitSnapshot() =>
+            GraphSynchronization.Execute(() => new Dictionary<Guid, double>(LinkLogits));
 
         private void RequireTrustedNodeEndpoint(Guid nodeId, string parameterName)
         {
@@ -5387,6 +5448,17 @@ namespace OPEN_LRD
         /// </summary>
         private double GetLinkLogitInternal(Guid assertionId)
         {
+            double z = ResolveLinkLogit(assertionId);
+            LinkLogits[assertionId] = z;
+            return z;
+        }
+
+        /// <summary>
+        /// Resolves an assertion's logit without writing the cache. Used by feedback, which must not mutate
+        /// LinkLogits before its batch commits. Caller holds the graph lock.
+        /// </summary>
+        private double ResolveLinkLogit(Guid assertionId)
+        {
             if (!LinksByAssertionId.TryGetValue(assertionId, out List<NodeLink>? links) || links.Count == 0)
             {
                 throw new KeyNotFoundException($"No trusted link has AssertionId '{assertionId}'.");
@@ -5397,9 +5469,7 @@ namespace OPEN_LRD
             {
                 return cached;
             }
-            double z = LinkLearningMath.LogitFromWeight(weight);
-            LinkLogits[assertionId] = z;
-            return z;
+            return LinkLearningMath.LogitFromWeight(weight);
         }
 
         private void LoadNodeLayoutSettings(PartitionedBinaryStore store)
@@ -5810,7 +5880,11 @@ namespace OPEN_LRD
             foreach (DiskRecord record in store.ReadAll(DiskPartition.LinkCosts))
             {
                 LinkCost incoming = FoundationBinarySerializer.DeserializeLinkCost(record.Payload);
-                if (!LinksByAssertionId.ContainsKey(record.Key)) continue;
+                if (!LinksByAssertionId.ContainsKey(record.Key))
+                {
+                    RecordStoreWarning($"Skipped LinkCosts record for unknown assertion '{record.Key}' on merge.");
+                    continue;
+                }
                 bool hasExisting = LinkCosts.ContainsKey(record.Key);
                 if (!hasExisting || preference == LayoutOptionsMergePreference.IncomingWins)
                     LinkCosts[record.Key] = incoming;

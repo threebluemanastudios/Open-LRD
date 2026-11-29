@@ -122,6 +122,14 @@ namespace OPEN_LRD.Foundations
             return ResolveSentence(text, ResolveSense(senseId));
         }
 
+        /// <summary>
+        /// Test seam: invoked with "symbol", "word", or "sentence" immediately before each new untrusted box is
+        /// staged. A throw simulates a failure part-way through staging. Null in production.
+        /// </summary>
+        internal static Action<string>? StageStepHook { get; set; }
+
+        private static void OnStageStep(string step) => StageStepHook?.Invoke(step);
+
         /// <summary>Resolves a row to a sentence Guid: trusted match, then staged match, then a newly staged sentence.</summary>
         private static Guid ResolveSentence(string row, Guid sense)
         {
@@ -133,6 +141,7 @@ namespace OPEN_LRD.Foundations
             {
                 return sentenceId;
             }
+            OnStageStep("sentence");
             if (!core.SetUntrustedSentence(candidate))
             {
                 throw new InvalidOperationException("Failed to stage a new untrusted sentence.");
@@ -158,6 +167,7 @@ namespace OPEN_LRD.Foundations
             {
                 return staged.GetWordID();
             }
+            OnStageStep("word");
             if (!core.SetUntrustedWord(candidate))
             {
                 throw new InvalidOperationException("Failed to stage a new untrusted word.");
@@ -180,6 +190,7 @@ namespace OPEN_LRD.Foundations
             {
                 return staged.GetSymbolID();
             }
+            OnStageStep("symbol");
             if (!core.SetUntrustedSymbol(candidate))
             {
                 throw new InvalidOperationException("Failed to stage a new untrusted symbol.");

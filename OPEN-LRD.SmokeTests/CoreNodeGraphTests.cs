@@ -42,11 +42,20 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Link path search honors the hop limit, tie cap, and assertion-once rule", LinkPathSearchEdgeCases());
             Program.Run("Paged link and by-target queries return deterministic pages", PagedLinkAndTargetQueriesAreDeterministic());
             Program.Run("Link removal keeps the skills graph synchronized", LinkRemovalKeepsSkillsGraphSynchronized());
+            Program.Run("Feedback penalty cap, zero learning rate, and self-path", FeedbackPenaltyCapZeroRateAndSelfPath());
+            Program.Run("StageRcAnswer mid-stage failure removes its own additions", StageRcAnswerMidStageFailureRollsBack());
+            Program.Run("Parallel edges tie separately; oversized MaxHops matches the bounded search", ParallelEdgesAndHopBoundSmall());
+            Program.Run("Feedback updates all tied paths and shared assertions once", FeedbackUpdatesTiedPathsOnce());
+            Program.Run("Feedback commit failure leaves weights, costs, and logits unchanged", FeedbackCommitFailureLeavesState());
+            Program.Run("Repeated feedback reduces loss (T5.13)", RepeatedFeedbackReducesLoss());
+            Program.Run("Reverse-stored synonym link is updated once (T5.11)", SynonymLinkUpdatedOnce());
+            Program.Run("ResetCore clears logits and link costs (T5.16)", ResetCoreClearsFeedbackState());
             Program.Run("Conversation and function APIs return validated snapshots", ConversationAndFunctionApisAreHardened());
             Program.Run("Core assertion and checkpoint performance smoke baseline", CorePerformanceSmokeBaseline());
             if (runFullScaleGate)
             {
                 Program.Run("Deterministic seeded 10k-node/100k-link scale calibration gate", RunSeededScaleCalibrationGate(10_000, 100_000));
+                Program.Run("Worst-case search: tie-heavy layered and parallel-edge graphs", RunWorstCaseSearchBenchmark());
             }
         }
 
@@ -1212,6 +1221,127 @@ namespace OPEN_LRD.SmokeTests
             };
         }
 
+        private static Guid DeterministicAssertionId(int index)
+        {
+            byte[] bytes = new byte[16];
+            BitConverter.GetBytes(index).CopyTo(bytes, 0);
+            bytes[15] = 0xA5;
+            return new Guid(bytes);
+        }
+
+        private static List<Guid> AddSearchSenses(LRD_Core core, int count)
+        {
+            List<Guid> nodes = new List<Guid>(count);
+            for (int i = 0; i < count; i++)
+            {
+                Guid senseId = Guid.NewGuid();
+                Program.Assert(core.AddTrustedSense(new SenseBox(senseId)), "Search sense should be trusted.");
+                nodes.Add(core.GetTrustedNodeByTarget(NodeTargetKind.Sense, senseId)!.GetNodeID());
+            }
+            return nodes;
+        }
+
+        private static int searchAssertionCounter;
+
+        private static void AddSearchLink(LRD_Core core, Guid from, Guid to, double weight)
+        {
+            int assertionIndex = ++searchAssertionCounter;
+            Guid assertionId = DeterministicAssertionId(assertionIndex);
+            NodeLinkProvenance provenance = new NodeLinkProvenance(assertionId, NodeLinkOrigin.Reasoning,
+                DateTimeOffset.UnixEpoch, author: "search", confidence: weight);
+            NodeLink link = new NodeLink(from, to, NodeRelationType.Custom, weight, "e-" + assertionIndex, provenance);
+            Program.Assert(core.AddTrustedLink(link), "Search link should be added.");
+        }
+
+        /// <summary>Layered graph: every node links to every node in the next layer. All weights equal, so ties abound.</summary>
+        private static List<List<Guid>> BuildLayeredGraph(LRD_Core core, int layers, int width, double weight)
+        {
+            List<List<Guid>> result = new List<List<Guid>>(layers);
+            for (int layer = 0; layer < layers; layer++) result.Add(AddSearchSenses(core, width));
+            for (int layer = 0; layer + 1 < layers; layer++)
+                foreach (Guid from in result[layer])
+                    foreach (Guid to in result[layer + 1])
+                        AddSearchLink(core, from, to, weight);
+            return result;
+        }
+
+        /// <summary>Chain where every consecutive pair is joined by several parallel assertions of equal weight.</summary>
+        private static List<Guid> BuildParallelChain(LRD_Core core, int length, int parallel, double weight)
+        {
+            List<Guid> nodes = AddSearchSenses(core, length);
+            for (int i = 0; i + 1 < length; i++)
+                for (int p = 0; p < parallel; p++)
+                    AddSearchLink(core, nodes[i], nodes[i + 1], weight);
+            return nodes;
+        }
+
+        /// <summary>
+        /// Worst-case search benchmark (plan gap 6). Tie-heavy layered graph and parallel-edge chain, both with equal
+        /// weights, so Yen's algorithm must find and truncate many tied routes. Also checks that a MaxHops far above
+        /// the node bound returns the same result as the bounded search. Heavy: runs under --scale-gate.
+        /// </summary>
+        internal static Action RunWorstCaseSearchBenchmark()
+        {
+            return () =>
+            {
+                LRD_Core core = LRD_Core.Instance;
+                ResetCore();
+                try
+                {
+                    using (core.SuspendPresentationRecalculation())
+                    {
+                        List<List<Guid>> layered = BuildLayeredGraph(core, 20, 8, 0.9);
+                        List<Guid> chain = BuildParallelChain(core, 50, 4, 0.9);
+                        int nodeCount = core.GetTrustedNodeCount();
+                        int linkCount = core.GetTrustedLinkCount();
+                        Console.WriteLine($"PERF worst-case graph nodes={nodeCount} links={linkCount}");
+
+                        LinkLearningOptions exact = new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 19, 200_000_000);
+                        LinkLearningOptions loose = new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 100_000, 200_000_000);
+
+                        Stopwatch layeredWatch = Stopwatch.StartNew();
+                        LinkPathSearchResult layeredResult = core.FindBestLinkPath(layered[0][0], layered[19][0], exact);
+                        layeredWatch.Stop();
+                        Program.Assert(layeredResult.Best != null && layeredResult.Truncated && layeredResult.Ties.Count == TieCapForBenchmark,
+                            "Layered tie-heavy search should find a route and truncate ties at the cap.");
+                        Program.Assert(layeredResult.Ties.All(path => path.Hops == 19 && path.AssertionIds.Distinct().Count() == 19),
+                            "Every layered route should be loopless with one assertion per hop.");
+
+                        LinkPathSearchResult layeredLoose = core.FindBestLinkPath(layered[0][0], layered[19][0], loose);
+                        Program.Assert(layeredLoose.Ties.Select(p => string.Join(",", p.AssertionIds)).SequenceEqual(layeredResult.Ties.Select(p => string.Join(",", p.AssertionIds))),
+                            "A MaxHops far above the node bound must return the same ties as the bounded search.");
+
+                        Stopwatch chainWatch = Stopwatch.StartNew();
+                        LinkLearningOptions chainExact = new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 49, 200_000_000);
+                        LinkPathSearchResult chainResult = core.FindBestLinkPath(chain[0], chain[49], chainExact);
+                        chainWatch.Stop();
+                        Program.Assert(chainResult.Best != null && chainResult.Truncated && chainResult.Ties.Count == TieCapForBenchmark,
+                            "Parallel-edge search should find a route and truncate ties at the cap.");
+                        Program.Assert(chainResult.Ties.All(path => path.Hops == 49 && path.AssertionIds.Distinct().Count() == 49),
+                            "Every parallel-edge route should use one distinct parallel assertion per hop.");
+
+                        Stopwatch looseWatch = Stopwatch.StartNew();
+                        LinkPathSearchResult chainLoose = core.FindBestLinkPath(chain[0], chain[49], loose);
+                        looseWatch.Stop();
+                        Program.Assert(chainLoose.Ties.Count == chainResult.Ties.Count,
+                            "A MaxHops far above the node bound must not change the parallel-edge result.");
+
+                        Console.WriteLine($"PERF tie-heavy layered 20x8 maxHops=19 ties={layeredResult.Ties.Count} truncated={layeredResult.Truncated} " +
+                            $"searchMs={layeredWatch.Elapsed.TotalMilliseconds:F1}");
+                        Console.WriteLine($"PERF tie-heavy layered 20x8 maxHops=100000 (clamped to {nodeCount - 1}) searchMs={looseWatch.Elapsed.TotalMilliseconds:F1}");
+                        Console.WriteLine($"PERF parallel chain 50x4 maxHops=49 ties={chainResult.Ties.Count} truncated={chainResult.Truncated} " +
+                            $"searchMs={chainWatch.Elapsed.TotalMilliseconds:F1}");
+                    }
+                }
+                finally
+                {
+                    core.ResetCore();
+                }
+            };
+        }
+
+        private const int TieCapForBenchmark = 16;
+
         private static double ScaleGateBudgetMultiplier()
         {
             string? raw = Environment.GetEnvironmentVariable("OPEN_LRD_SCALE_BUDGET_MULTIPLIER");
@@ -1463,6 +1593,7 @@ namespace OPEN_LRD.SmokeTests
 
                 // Feedback with outcome 0 (below threshold 0.5) adds a penalty step to each path assertion and lowers weights.
                 LinkLearningOptions feedbackOptions = new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 4, 1000);
+                double scoreBeforeFeedback = core.FindBestLinkPath(source, target, feedbackOptions).Score;
                 LinkFeedbackResult feedback = core.ApplyOutcomeFeedback(source, target, 0.0, 0.5, feedbackOptions);
                 Program.Assert(feedback.Applied && feedback.Search.Best != null && feedback.Search.Best.Hops == 2,
                     "Feedback should apply to the selected two-hop path.");
@@ -1476,8 +1607,10 @@ namespace OPEN_LRD.SmokeTests
 
                 // The penalized route now costs more; with lambda 1 the other route wins.
                 LinkPathSearchResult afterPenalty = core.FindBestLinkPath(source, target, feedbackOptions);
-                Program.Assert(afterPenalty.Best != null && !afterPenalty.Best.AssertionIds.Any(penalized.Contains),
-                    "Penalties should steer the next search onto the unpenalized route.");
+                // Both equal two-hop routes tie, so feedback penalizes both. The selected route's score must drop
+                // by the penalty cost it gained (its weights fall a little, its cost rises by two steps).
+                Program.Assert(afterPenalty.Best != null && afterPenalty.Score < scoreBeforeFeedback - 0.35,
+                    "Penalties on the tied routes should lower the selected route's score.");
 
                 // A high outcome decays penalties instead of adding to them: predict the selected path, then check each
                 // of its penalties is halved (decay 0.5).
@@ -1514,6 +1647,305 @@ namespace OPEN_LRD.SmokeTests
                 LinkPathSearchResult capped = LinkPathSelection.Select(equal, 0.0, 16);
                 Program.Assert(capped.Ties.Count == 16 && capped.Truncated,
                     "Ties beyond the cap should be dropped and flagged as truncated.");
+            };
+        }
+
+        private static Guid AddWordNode(LRD_Core core, LexicalFixture fixture, char symbol) =>
+            NodeIdFor(core, NodeTargetKind.Word, AddTrustedWord(core, fixture.SenseId, fixture.UsageId, AddTrustedSymbol(core, fixture.SenseId, symbol)));
+
+        private static Dictionary<Guid, double> WeightsByAssertion(LRD_Core core, NodeRelationType relation, string author) =>
+            core.GetAllTrustedLinks(relation, NodeLinkOrigin.Reasoning, author, 0.0, null)
+                .GroupBy(link => link.Provenance.AssertionId)
+                .ToDictionary(group => group.Key, group => group.First().Weight);
+
+        private static Action ParallelEdgesAndHopBoundSmall()
+        {
+            return () =>
+            {
+                ResetCore();
+                LRD_Core core = LRD_Core.Instance;
+                List<Guid> nodes = AddSearchSenses(core, 3);
+                // Three parallel direct assertions of equal weight, plus a longer route that must not win.
+                for (int p = 0; p < 3; p++) AddSearchLink(core, nodes[0], nodes[2], 0.9);
+                AddSearchLink(core, nodes[0], nodes[1], 0.9);
+                AddSearchLink(core, nodes[1], nodes[2], 0.9);
+
+                LinkLearningOptions bounded = new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 3, 1000);
+                LinkLearningOptions oversized = new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 100_000, 1000);
+                LinkPathSearchResult direct = core.FindBestLinkPath(nodes[0], nodes[2], bounded);
+                Program.Assert(direct.Ties.Count == 3 && !direct.Truncated && direct.Ties.All(p => p.Hops == 1),
+                    "Each parallel assertion should be its own one-hop tie.");
+                Program.Assert(direct.Ties.Select(p => p.AssertionIds[0]).Distinct().Count() == 3,
+                    "Parallel ties should use distinct assertions.");
+
+                LinkPathSearchResult over = core.FindBestLinkPath(nodes[0], nodes[2], oversized);
+                Program.Assert(over.Ties.Select(p => string.Join(",", p.AssertionIds)).SequenceEqual(direct.Ties.Select(p => string.Join(",", p.AssertionIds))),
+                    "MaxHops above the node bound must return the same ties.");
+                ResetCore();
+            };
+        }
+
+        private static Action StageRcAnswerMidStageFailureRollsBack()
+        {
+            return () =>
+            {
+                LRD_Core core = LRD_Core.Instance;
+                ResetCore();
+                Guid sessionId = Guid.NewGuid();
+                Program.Assert(core.AddRcSession(new RcSession(sessionId, new[]
+                    { new RcTurn(Guid.NewGuid(), RcTurnKind.Reasoning, "think", 1, 1, "boxed", null) })),
+                    "Session should be added for the staging test.");
+                // Pre-existing untrusted entries must survive a failed call untouched.
+                core.StageRcAnswer(sessionId, "ab");
+                (int Symbols, int Words, int Sentences) before = core.UntrustedCountsForTest();
+
+                try
+                {
+                    foreach (string failAt in new[] { "symbol", "word", "sentence" })
+                    {
+                        string target = failAt;
+                        ConversationCodec.StageStepHook = step =>
+                        {
+                            if (step == target) throw new InvalidOperationException("injected staging failure at " + step);
+                        };
+                        Program.AssertThrows<InvalidOperationException>(() => core.StageRcAnswer(sessionId, "cd"),
+                            $"A failure at the {failAt} step should propagate.");
+                        ConversationCodec.StageStepHook = null;
+                        (int Symbols, int Words, int Sentences) after = core.UntrustedCountsForTest();
+                        Program.Assert(after == before,
+                            $"A failure at the {failAt} step should remove every entry added by that call.");
+                    }
+                }
+                finally
+                {
+                    ConversationCodec.StageStepHook = null;
+                }
+
+                // With the hook cleared, the same answer stages normally and the session is unchanged.
+                core.StageRcAnswer(sessionId, "cd");
+                (int Symbols, int Words, int Sentences) recovered = core.UntrustedCountsForTest();
+                Program.Assert(recovered.Symbols > before.Symbols && recovered.Sentences > before.Sentences,
+                    "Staging should succeed once the injected failure is removed.");
+                Program.Assert(core.GetRcSession(sessionId)!.Turns.Count == 1,
+                    "Staging must not change the Reasoning Cache session.");
+            };
+        }
+
+        private static Action FeedbackPenaltyCapZeroRateAndSelfPath()
+        {
+            return () =>
+            {
+                LexicalFixture fixture = BuildLexicalChain();
+                LRD_Core core = LRD_Core.Instance;
+                Guid source = fixture.WordNodeId;
+                Guid middle = AddWordNode(core, fixture, 'm');
+                Guid target = AddWordNode(core, fixture, 'q');
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    batch.AddReasoningLink(source, middle, NodeRelationType.Custom, 0.9, "cap-1", "cap");
+                    batch.AddReasoningLink(middle, target, NodeRelationType.Custom, 0.9, "cap-2", "cap");
+                    batch.Commit();
+                }
+
+                // MaxCost 0.3 caps penalties. Step 0.2 gives 0.2, then 0.3 (capped, not 0.4).
+                LinkLearningOptions options = new LinkLearningOptions(1.0, 0.3, 0.5, 0.2, 0.5, 4, 1000);
+                LinkFeedbackResult first = core.ApplyOutcomeFeedback(source, target, 0.0, 0.5, options);
+                List<Guid> path = first.Search.Best!.AssertionIds.ToList();
+                Program.Assert(path.All(id => Math.Abs(core.GetLinkCost(id)!.Value.Penalty - 0.2) < 1e-12),
+                    "The first penalty step should add PenaltyStep.");
+                core.ApplyOutcomeFeedback(source, target, 0.0, 0.5, options);
+                Program.Assert(path.All(id => Math.Abs(core.GetLinkCost(id)!.Value.Penalty - 0.3) < 1e-12),
+                    "A penalty step should saturate at MaxCost.");
+                core.ApplyOutcomeFeedback(source, target, 1.0, 0.5, options);
+                Program.Assert(path.All(id => Math.Abs(core.GetLinkCost(id)!.Value.Penalty - 0.15) < 1e-12),
+                    "Decay should still apply from a capped penalty.");
+
+                // Learning rate 0: weights unchanged, penalty step still applied (and capped).
+                Dictionary<Guid, double> before = WeightsByAssertion(core, NodeRelationType.Custom, "cap");
+                LinkFeedbackResult zeroRate = core.ApplyOutcomeFeedback(source, target, 0.0, 0.0, options);
+                Program.Assert(zeroRate.Applied, "A zero learning rate should still apply.");
+                Dictionary<Guid, double> after = WeightsByAssertion(core, NodeRelationType.Custom, "cap");
+                Program.Assert(path.All(id => Math.Abs(after[id] - before[id]) < 1e-12),
+                    "A zero learning rate should leave weights unchanged.");
+                Program.Assert(path.All(id => Math.Abs(core.GetLinkCost(id)!.Value.Penalty - 0.3) < 1e-12),
+                    "A zero learning rate should still apply the penalty step.");
+
+                // source == target: nothing is searched or applied.
+                LinkFeedbackResult selfPath = core.ApplyOutcomeFeedback(source, source, 0.0, 0.5, options);
+                Program.Assert(!selfPath.Applied && selfPath.Search.Best == null,
+                    "source == target should apply nothing and return an empty result.");
+            };
+        }
+
+        private static Action FeedbackUpdatesTiedPathsOnce()
+        {
+            return () =>
+            {
+                LexicalFixture fixture = BuildLexicalChain();
+                LRD_Core core = LRD_Core.Instance;
+                Guid source = fixture.WordNodeId;
+                Guid first = AddWordNode(core, fixture, 'm');
+                Guid viaX = AddWordNode(core, fixture, 'x');
+                Guid viaY = AddWordNode(core, fixture, 'y');
+                Guid target = AddWordNode(core, fixture, 'q');
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    // Two equal three-hop routes share the first assertion source -> first.
+                    batch.AddReasoningLink(source, first, NodeRelationType.Custom, 0.9, "tie-shared", "tie");
+                    batch.AddReasoningLink(first, viaX, NodeRelationType.Custom, 0.9, "tie-x1", "tie");
+                    batch.AddReasoningLink(viaX, target, NodeRelationType.Custom, 0.9, "tie-x2", "tie");
+                    batch.AddReasoningLink(first, viaY, NodeRelationType.Custom, 0.9, "tie-y1", "tie");
+                    batch.AddReasoningLink(viaY, target, NodeRelationType.Custom, 0.9, "tie-y2", "tie");
+                    batch.Commit();
+                }
+
+                LinkLearningOptions options = new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 4, 1000);
+                LinkPathSearchResult search = core.FindBestLinkPath(source, target, options);
+                Program.Assert(search.Ties.Count == 2, "Both routes should tie before feedback.");
+                Guid shared = search.Ties[0].AssertionIds[0];
+                Program.Assert(search.Ties.All(path => path.AssertionIds[0] == shared),
+                    "Both tied routes should share the first assertion.");
+
+                LinkFeedbackResult feedback = core.ApplyOutcomeFeedback(source, target, 0.0, 1.0, options);
+                Program.Assert(feedback.Applied, "Feedback on tied routes should apply.");
+
+                // Every hop has the same gradient g = c * P_-i * w(1 - w), with c = 0.9^3 and P_-i = 0.9^2.
+                double gradient = Math.Pow(0.9, 3) * Math.Pow(0.9, 2) * 0.9 * 0.1;
+                double expected = LinkLearningMath.Sigmoid(LinkLearningMath.LogitFromWeight(0.9) - gradient);
+                Dictionary<Guid, double> weights = WeightsByAssertion(core, NodeRelationType.Custom, "tie");
+                Program.Assert(weights.Count == 5, "Five distinct assertions should exist.");
+                foreach (KeyValuePair<Guid, double> entry in weights)
+                {
+                    Program.Assert(Math.Abs(entry.Value - expected) < 1e-9,
+                        "Every assertion on every tied route should move once by the same gradient step.");
+                    Program.Assert(Math.Abs(core.GetLinkCost(entry.Key)!.Value.Penalty - 0.2) < 1e-12,
+                        "A shared assertion should receive one penalty step, not one per route.");
+                }
+            };
+        }
+
+        private static Action FeedbackCommitFailureLeavesState()
+        {
+            return () =>
+            {
+                LexicalFixture fixture = BuildLexicalChain();
+                LRD_Core core = LRD_Core.Instance;
+                Guid source = fixture.WordNodeId;
+                Guid middle = AddWordNode(core, fixture, 'm');
+                Guid target = AddWordNode(core, fixture, 'q');
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    batch.AddReasoningLink(source, middle, NodeRelationType.Custom, 0.9, "cf-1", "cf");
+                    batch.AddReasoningLink(middle, target, NodeRelationType.Custom, 0.9, "cf-2", "cf");
+                    batch.Commit();
+                }
+                LinkLearningOptions options = new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 4, 1000);
+                Dictionary<Guid, double> weightsBefore = WeightsByAssertion(core, NodeRelationType.Custom, "cf");
+                Dictionary<Guid, double> logitsBefore = core.LinkLogitSnapshot();
+
+                core.FeedbackBeforeCommitHook = () => throw new InvalidOperationException("injected commit failure");
+                try
+                {
+                    Program.AssertThrows<InvalidOperationException>(() => core.ApplyOutcomeFeedback(source, target, 0.0, 0.5, options),
+                        "The injected commit failure should propagate.");
+                }
+                finally
+                {
+                    core.FeedbackBeforeCommitHook = null;
+                }
+
+                Dictionary<Guid, double> weightsAfter = WeightsByAssertion(core, NodeRelationType.Custom, "cf");
+                Program.Assert(weightsBefore.All(entry => Math.Abs(weightsAfter[entry.Key] - entry.Value) < 1e-12),
+                    "A failed feedback commit should leave weights unchanged.");
+                Dictionary<Guid, double> logitsAfter = core.LinkLogitSnapshot();
+                Program.Assert(logitsAfter.Count == logitsBefore.Count &&
+                    logitsBefore.All(entry => logitsAfter.TryGetValue(entry.Key, out double value) && value == entry.Value),
+                    "A failed feedback commit should leave logits unchanged.");
+                Program.Assert(weightsBefore.Keys.All(id => core.GetLinkCost(id) == null),
+                    "A failed feedback commit should leave link costs unchanged.");
+
+                LinkFeedbackResult retry = core.ApplyOutcomeFeedback(source, target, 0.0, 0.5, options);
+                Program.Assert(retry.Applied, "Feedback should succeed once the failure is removed.");
+            };
+        }
+
+        private static Action RepeatedFeedbackReducesLoss()
+        {
+            return () =>
+            {
+                LexicalFixture fixture = BuildLexicalChain();
+                LRD_Core core = LRD_Core.Instance;
+                Guid source = fixture.WordNodeId;
+                Guid middle = AddWordNode(core, fixture, 'm');
+                Guid target = AddWordNode(core, fixture, 'q');
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    batch.AddReasoningLink(source, middle, NodeRelationType.Custom, 0.5, "loss-1", "loss");
+                    batch.AddReasoningLink(middle, target, NodeRelationType.Custom, 0.5, "loss-2", "loss");
+                    batch.Commit();
+                }
+                LinkLearningOptions options = new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 4, 1000);
+                double previous = double.PositiveInfinity;
+                for (int step = 0; step < 5; step++)
+                {
+                    LinkFeedbackResult result = core.ApplyOutcomeFeedback(source, target, 1.0, 1.0, options);
+                    Program.Assert(result.Applied && result.Loss < previous,
+                        "Repeated feedback toward outcome 1 should strictly reduce loss.");
+                    previous = result.Loss;
+                }
+            };
+        }
+
+        private static Action SynonymLinkUpdatedOnce()
+        {
+            return () =>
+            {
+                LexicalFixture fixture = BuildLexicalChain();
+                LRD_Core core = LRD_Core.Instance;
+                Guid source = fixture.WordNodeId;
+                Guid target = AddWordNode(core, fixture, 'q');
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    // Synonym links are symmetric; one assertion yields two directed edges. Feedback on the
+                    // single-hop route must move the assertion's weight exactly once.
+                    batch.AddReasoningLink(source, target, NodeRelationType.Synonym, 0.8, "syn", "syn");
+                    batch.Commit();
+                }
+                LinkLearningOptions options = new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 4, 1000);
+                LinkFeedbackResult result = core.ApplyOutcomeFeedback(source, target, 0.0, 1.0, options);
+                Program.Assert(result.Applied && result.Search.Best!.Hops == 1, "Feedback should use the single synonym link.");
+
+                double gradient = 0.8 * 0.8 * 0.2;
+                double expected = LinkLearningMath.Sigmoid(LinkLearningMath.LogitFromWeight(0.8) - gradient);
+                Dictionary<Guid, double> weights = WeightsByAssertion(core, NodeRelationType.Synonym, "syn");
+                Program.Assert(weights.Count == 1 && Math.Abs(weights.Values.Single() - expected) < 1e-9,
+                    "A symmetric assertion should be updated exactly once.");
+            };
+        }
+
+        private static Action ResetCoreClearsFeedbackState()
+        {
+            return () =>
+            {
+                LexicalFixture fixture = BuildLexicalChain();
+                LRD_Core core = LRD_Core.Instance;
+                Guid source = fixture.WordNodeId;
+                Guid middle = AddWordNode(core, fixture, 'm');
+                Guid target = AddWordNode(core, fixture, 'q');
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    batch.AddReasoningLink(source, middle, NodeRelationType.Custom, 0.9, "rs-1", "rs");
+                    batch.AddReasoningLink(middle, target, NodeRelationType.Custom, 0.9, "rs-2", "rs");
+                    batch.Commit();
+                }
+                LinkLearningOptions options = new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 4, 1000);
+                List<Guid> path = core.ApplyOutcomeFeedback(source, target, 0.0, 0.5, options).Search.Best!.AssertionIds.ToList();
+                Program.Assert(core.LinkLogitSnapshot().Count > 0 && path.All(id => core.GetLinkCost(id) != null),
+                    "Feedback should populate logits and costs before reset.");
+
+                core.ResetCore();
+                Program.Assert(core.LinkLogitSnapshot().Count == 0, "ResetCore should clear LinkLogits.");
+                Program.Assert(path.All(id => core.GetLinkCost(id) == null), "ResetCore should clear LinkCosts.");
             };
         }
 

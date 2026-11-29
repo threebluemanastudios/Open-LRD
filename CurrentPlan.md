@@ -10,7 +10,7 @@ Phase 6 (answer promotion) of ReasoningLayer2 is out of scope for this pass. Its
 
 ## Progress
 
-Status as of the latest pass. Tests: `dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj`, 324 passed, 0 failed (default run; `--scale-gate` adds one test). `OPEN-LRD.csproj` builds with `-p:EnableWindowsTargeting=true` on WSL.
+Status as of the latest pass. Tests: `dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj`, 336 passed, 0 failed (default run; `--scale-gate` adds two tests: the 10k/100k calibration and the worst-case search benchmark, 338 total). `OPEN-LRD.csproj` builds with `-p:EnableWindowsTargeting=true` on WSL.
 
 | Item | Status | Where |
 |---|---|---|
@@ -27,13 +27,14 @@ Status as of the latest pass. Tests: `dotnet run --project OPEN-LRD.SmokeTests/O
 | Stream 1 Phase 3: partitions 13 to 16 (text and symbolic conversations, `RcSessions`, `LinkCosts`), `RcSession`/`RcTurn`/`RcStore` types, persistence and eager load on open and materialize | Done. Round-trip and merge tests pass. Merge imports conversations and RC sessions by ID (identical content required, conflicts rejected) and costs per the layout merge preference. Format stays 4 (sorted index); v1 to v3 files have no partitions 13 to 16 and load empty, which resets penalties. | `OPEN-LRD/Reasoning/RcStore.cs`, `Persistence/FoundationBinarySerializer.cs`, `OPEN-LRD/LRD_Core.cs` |
 | Stream 1 BP-4 to BP-6: traversable-path search, penalties, `ApplyOutcomeFeedback` | Done. Search is hop-bounded Dijkstra with Yen's algorithm (see the BP-4 to BP-6 section). Exhaustive-enumeration comparison, hop limit, tie cap, and assertion-once tested. Feedback tested for weights, penalties, decay, no-route, budget, and validation. 10k/100k gate: 61.6 ms average per search | `OPEN-LRD/LRD_Core.cs` (`FindBestLinkPath`, `ApplyOutcomeFeedback`), `Reasoning/LinkLearning.cs` (`LinkPathSelection`, `LinkLearningOptions`), `OPEN-LRD.SmokeTests/CoreNodeGraphTests.cs` |
 | Stream 1 Phase 4: `StageRcAnswer(sessionId, boxedContent)` | Done. Stages symbols, words, then sentence as untrusted boxes via `ConversationCodec.StageText`; removes its own additions on failure. Reasoning and summary turns are not staged. Tested: untrusted only, no trusted growth, idempotent restage, unknown session and empty input rejected. Uses `SetUntrusted*` rather than `ReasoningWriteBatch` (see deviation) | `OPEN-LRD/LRD_Core.cs`, `Foundations/ConversationCodec.cs`, `OPEN-LRD.SmokeTests/CoreNodeGraphTests.cs` |
-| Stream 1 status | Complete: BP-1 to BP-2, Phase 3, Phase 4, BP-4 to BP-6. PS-1 is no longer blocked by Stream 1 | |
+| Stream 1 status | Functionally complete: BP-1 to BP-2, Phase 3, Phase 4, BP-4 to BP-6. PS-1 is no longer blocked by Stream 1. Gaps 1-6 done (Stream 1 remaining-gap list complete) (see "Stream 1: Remaining gaps"). Feedback atomicity, penalty cap, all-ties update, dangling-cost warnings done this pass. | `OPEN-LRD/LRD_Core.cs` (`ApplyOutcomeFeedback`, `StoreWarnings`), `OPEN-LRD.SmokeTests/CoreNodeGraphTests.cs`, `CoreDiskStreamingTests.cs` |
 | PS-1: graph bridge, law nodes, run registration, JSON config, `--sim` | Not started. Depends on Stream 1 | `OPEN-LRD/App.xaml*` |
 | Phase 1: A1.3 forward pass, A1.4 sampler, A1.5 `ILocalModel` | Done (Inference port) | `OPEN-LRD/Reasoning/Inference/` |
-| Phase 1: A1.1 BPE tokenizer | Algorithm done: byte-level BPE with a caller-supplied merge table, tested (`BpeTokenizer`). Real 2B vocabulary not defined, so no vocabulary file is loaded | `OPEN-LRD/Reasoning/Inference/BpeTokenizer.cs`, `OPEN-LRD.SmokeTests/RcDecoderTests.cs` |
-| Phase 1: A1.2 versioned weight format | Not started. Blocked on the 2B architecture (open item 1) | |
+| Phase 1: A1.1 BPE tokenizer | Algorithm done: byte-level BPE with a caller-supplied merge table, tested (`BpeTokenizer`). Phi-4-mini-reasoning vocabulary (200k) not yet loaded (Track C, C4) | `OPEN-LRD/Reasoning/Inference/BpeTokenizer.cs`, `OPEN-LRD.SmokeTests/RcDecoderTests.cs` |
+| Phase 1: A1.2 versioned weight format | Not started. Now unblocked: model fixed as Phi-4-mini-reasoning (D1). See Track C, C3 | |
+| Track C: model conversion, LoRA, growth | Planned (see Track C section). Not started | `.plans/ReasoningLayer2.md` |
 | Phase 2 RC decoder: A2.1 loop, A2.2 config, A2.3 answer extraction | Done against `ILocalModel` and a caller-supplied tokenizer. Prompts I_R and I_S are not yet in the repo (paper Figs. 17 and 18; `pdftotext` is not installed, so they could not be extracted). Each turn re-prefills its full context; no prefix reuse yet. The decoder does not stage or store the session itself; callers use `AddRcSession` and `StageRcAnswer` | `OPEN-LRD/Reasoning/RcDecoder.cs`, `OPEN-LRD.SmokeTests/RcDecoderTests.cs` |
-| Phase 5 RC and BP test suites | Done for RC decoder, BPE, and BP-3 math. Stream 1 suites are in `CoreNodeGraphTests` and `CoreDiskStreamingTests`. Remaining: a real-model test once A1.2 and the 2B architecture exist | `OPEN-LRD.SmokeTests/RcDecoderTests.cs` |
+| Phase 5 RC and BP test suites | Done for RC decoder, BPE, and BP-3 math. Stream 1 suites are in `CoreNodeGraphTests` and `CoreDiskStreamingTests`. Remaining: a real-model test once A1.2 (Track C, C3) and the converted model exist | `OPEN-LRD.SmokeTests/RcDecoderTests.cs` |
 
 Notes from this pass:
 - N-body uses a system-level velocity-Verlet loop, not `Integrators.VelocityVerletStep`. Forces couple all particles, so the single-body helper does not apply. The helper is tested on the oscillator.
@@ -71,7 +72,7 @@ Earlier design notes follow.
 Decisions: sampler and `ILocalModel` included now. No `unsafe` code: kernels use managed arrays with `Span`, `ref`, and `Vector256.LoadUnsafe`/`StoreUnsafe`. No `AllowUnsafeBlocks` in any csproj. Batched API signature defined now, batched path implemented in the optimization step. Benchmarks stay in `RCBench/`, which compiles the production sources. Batched decoding is accepted for Phase 6. Int8 weights are kept (D1).
 
 Files (namespace `OPEN_LRD.Reasoning.Inference`):
-- `ModelConfig.cs` record (hidden, layers, heads, KV heads, head dim, FFN, vocab, max context). Tests and RCBench use the benchmark shape until the 2B architecture is fixed.
+- `ModelConfig.cs` record (hidden, layers, heads, KV heads, head dim, FFN, vocab, max context). Tests and RCBench use the benchmark shape until the Phi-4-mini-reasoning shape is wired in (Track C, C1).
 - `QMat.cs` int8 matrix with per-row scales.
 - `Kernels.cs` scalar, AVX2 serial, row-parallel matvec. `MatVec(QMat, ReadOnlySpan<float>, Span<float>)` and `MatMat(QMat, ReadOnlySpan<float> X, int batch, Span<float> Y)` signatures. Reduction order per output element is fixed, so output is identical for any batch size.
 - `KvCache.cs` managed arrays per (layer, KV head), fp32 or int8 with per-row scales.
@@ -220,7 +221,7 @@ Phase 5  tests (RC and BP)
 Rationale:
 - Stream 2 and Stream 3 do not touch `LRD_Core.cs`, so they run while Stream 1 is in progress.
 - BP-3 is pure math, so it is tested first, before any graph code exists.
-- A1.6-A1.11 is gated on the 16k decode target (5 tok/s). It is the most urgent kernel work.
+- A1.6-A1.11 is gated on the 16k decode target (5 tok/s on the benchmark shape; 3.5 tok/s on the real shape, D14). It is the most urgent kernel work.
 - PS-1 (graph bridge) waits for Stream 1, because it depends on `BeginReasoningWriteBatch` and the `LinkCosts` partition conventions.
 
 ## Stream 1: LRD_Core changes
@@ -237,7 +238,7 @@ Rationale:
 
 ### Phase 3: Storage (format v4)
 
-Status: **done.** Round-trip and merge tests cover the new partitions. No real v3 files exist to test against, so no v3 fixture test is planned. The release note for the v3 to v4 penalty reset is deferred until the first release, since no release has been built yet. The v4 key-sorted index is implemented and tested (`PartitionedBinaryStore.cs`, `CoreDiskStreamingTests.SortedIndexFormatIsEnforced`). Partitions 13 to 16, the `RcStore` types, persistence, and merge are implemented and tested (`CoreDiskStreamingTests.AuxiliaryPartitionsRoundTrip`, `AuxiliaryPartitionsMerge`). Formats 1 to 3 still load; their record-order indexes are sorted at load and their missing partitions load empty, which resets penalties. Measurements: `.plans/Benchmark.md`, "Store load benchmark".
+Status: **done.** Round-trip and merge tests cover the new partitions. No real v3 files exist to test against, so the v3 test uses a synthetic fixture (`CoreDiskStreamingTests.FormatThreeLoadResetsPenaltiesOnce`), built from a v4 store by rewriting version fields and the manifest. It also found that the loader rejected v1-v3 stores missing partitions 13-16; fixed. The release note for the v3 to v4 penalty reset is deferred until the first release, since no release has been built yet. The v4 key-sorted index is implemented and tested (`PartitionedBinaryStore.cs`, `CoreDiskStreamingTests.SortedIndexFormatIsEnforced`). Partitions 13 to 16, the `RcStore` types, persistence, and merge are implemented and tested (`CoreDiskStreamingTests.AuxiliaryPartitionsRoundTrip`, `AuxiliaryPartitionsMerge`). Formats 1 to 3 still load; their record-order indexes are sorted at load and their missing partitions load empty, which resets penalties. Measurements: `.plans/Benchmark.md`, "Store load benchmark".
 
 Constraints from the benchmark review:
 - Memory-mapped index lookup is not implemented. If it is added, store files must stay exclusively locked while a save is in progress (saves already write with `FileShare.None`). Readers that map files must be released before a save replaces the store directory.
@@ -284,6 +285,17 @@ Search design (as built, replacing the earlier depth-first enumeration):
   - Stage all weight and penalty changes in one batch. Rebuild the Skills snapshot once at commit. (As built: the batch commit suspends presentation recalculation and runs it once; the Skills graph edges are updated per link within the commit.)
   - Targets: trusted, non-structural links only.
 
+### Stream 1: Remaining gaps
+
+Status key: **Done** = implemented and tested. **Partial** = part done, remainder listed.
+
+1. **Feedback atomicity (`LRD_Core.cs`, `ApplyOutcomeFeedback`).** Done. All logits, weights, and costs are computed before any write. `LinkLogits` is written only after `batch.Commit()` succeeds. The pre-commit read is non-caching (`ResolveLinkLogit`). Tested with the internal `FeedbackBeforeCommitHook` seam (`FeedbackCommitFailureLeavesState`): weights, costs, and logit cache unchanged after a failed commit.
+2. **Penalty overflow.** Done. Penalty steps saturate at `options.MaxCost` (decision b). Tested: `FeedbackPenaltyCapZeroRateAndSelfPath` (cap at 0.3, then decay from the capped value to 0.15).
+3. **Undecided semantics.** Done. `learningRate == 0` is allowed: weights unchanged, penalties still applied (tested). `source == target` returns an empty result with `Applied == false` (tested).
+4. **Load/merge dangling-cost inconsistency.** Done. Load and merge both skip a dangling `LinkCosts` record, call `Debug.WriteLine`, and add the message to `LRD_Core.StoreWarnings` (`DanglingLinkCostsSkippedWithWarning`). Also done: `LinkCostMergePreference` (BaseWins keeps the existing cost, IncomingWins replaces it), `ConversationConflictRejectedOnMerge` (identical content accepted, different text rejected), and `FormatThreeLoadResetsPenaltiesOnce` (a synthetic format 3 store built from a format 4 store). That test found a real bug: the manifest loader rejected any store missing partitions 13 to 16, so format 1 to 3 files could not load. Fixed with `IsOptionalPartition`, which makes those partitions optional only for formats below 4. Format 4 stays strict.
+5. **Feedback scope and failure seams.** Done. Feedback updates every path in `search.Ties`, each assertion once, with one penalty step per assertion (decision a). `LinkFeedbackResult` reports the best path's confidence and loss. Tests added: T5.11 (`SynonymLinkUpdatedOnce`), T5.13 (`RepeatedFeedbackReducesLoss`), T5.16 (`ResetCoreClearsFeedbackState`). `StageRcAnswer` failure seam: `ConversationCodec.StageStepHook` fires before each symbol, word, and sentence stage. `StageRcAnswerMidStageFailureRollsBack` injects a failure at each step and checks that the untrusted symbol, word, and sentence counts return to their pre-call values, and that the session is unchanged.
+6. **Search worst-case coverage.** Done. `CoreNodeGraphTests.RunWorstCaseSearchBenchmark` (under `--scale-gate`) runs a tie-heavy 20x8 layered graph and a 50-node parallel-edge chain. Both truncate at the 16-tie cap in about 30 to 33 ms per search. `FindBestLinkPath` now clamps `MaxHops` to N - 1 (a loopless path cannot be longer), with results unchanged. Small default-run test: `ParallelEdgesAndHopBoundSmall`. Numbers are in `.plans/Benchmark.md`, which this pass created because it did not exist yet.
+
 ## Stream 2: Reasoning Cache inference
 
 ### BP-3: Pure math (`Reasoning/LinkLearning.cs`)
@@ -298,16 +310,48 @@ Search design (as built, replacing the earlier depth-first enumeration):
 - A1.8: KV-cache precision: int8 with per-position scales, or float16. Measure quality against float32 before adopting.
 - A1.9: numerical check of vectorized and quantized attention against the scalar reference. Tolerance about 1e-5.
 - A1.10: remove per-call allocations in the parallel matvec.
-- A1.11: re-run the 16k gate. Pass: 5 tok/s at 16k. Record in `.plans/Benchmark.md`.
-- Can proceed on the benchmark shape (hidden 2560, 28 layers, 20/4 heads, head dim 128). Blocked on the 2B architecture for format work only.
+- A1.11: re-run the 16k gate. Pass: 3.5 tok/s at 16k on the real shape (relaxed from 5, D14, Track C C6). Record in `.plans/Benchmark.md`.
+- Can proceed on the benchmark shape (hidden 2560, 28 layers, 20/4 heads, head dim 128). The gate must be re-measured on the real shape (hidden 3072, 32 layers, 24/8 heads, FFN 8192, context 16384), Track C step C6.
 
 ### Phase 1 remainder: Model runtime (`Reasoning/Inference/`)
-- A1.1 byte-level BPE tokenizer (done: algorithm, merge table caller-supplied). A1.2 versioned weight format (not started; blocked on the 2B architecture). A1.3 forward pass (RMSNorm, RoPE, GQA, SwiGLU, KV cache). A1.4 sampler (temperature 0.7, top-p 0.8, in-repo seeded PRNG). A1.5 `ILocalModel` interface.
+- A1.1 byte-level BPE tokenizer (done: algorithm, merge table caller-supplied). A1.2 versioned weight format (not started; Track C, C3). A1.3 forward pass (RMSNorm, RoPE, GQA, SwiGLU, KV cache). A1.4 sampler (temperature 0.7, top-p 0.8, in-repo seeded PRNG). A1.5 `ILocalModel` interface.
 
 ### Phase 2: RC decoder (`Reasoning/`)
 - A2.1 Loop per paper Eq. 5.1-5.2: reasoning turn, then summary turn. Done. Prompts I_R and I_S are supplied through `RcPrompts` (versioned) until the Figs. 17 and 18 texts are extracted into constants.
 - A2.2 Config: T = 12, H_S = 2048, H_R = 16384. Stop on `\boxed{}`.
 - A2.3 Answer extraction: last `\boxed{}` in the final reasoning turn.
+
+## Track C: Model conversion, LoRA, and growth
+
+Full detail in `.plans/ReasoningLayer2.md` (Track C, decisions D1, D13-D19). Summary:
+
+- **Model (D1):** Phi-4-mini-reasoning, `Phi3ForCausalLM`, about 3.8B, MIT. Source `Phi-4-mini-reasoning-BF16.gguf`. Int8 group-wise weights, group 64. Tied embeddings.
+- **Shape:** hidden 3072, 32 layers, 24 query heads, 8 KV heads, head dim 128, FFN 8192, vocab 200064, context 16384.
+- **Engine additions (C1):** partial RoPE (0.75), LongRoPE long factors at all positions, tied LM head.
+- **Gate (D14):** 16k decode relaxed to 3.5 tok/s, int8 KV.
+- **Growth (D15):** fp32 LoRA rank 16 on Q, V, O, MLP down (frozen int8 base), plus learned links, weights, and penalties.
+- **Training (D16):** allowed in this repo. Manually triggered. Source: live RC sessions or a fixed corpus.
+- **Conversion (D17):** separate project outside this repo. Output loaded by OPEN-LRD.
+- **Corpus (D18):** fixed RC corpus from a separate project.
+- **Fallback (D19):** if rank 16 is poor, test ranks 32 and 8 and report all three.
+
+Steps:
+- C1 Engine shape support (partial RoPE, LongRoPE, tied head, validation).
+- C2 Converter, separate project (BF16 GGUF to group-64 int8, MIT notice, source hash).
+- C3 Format A1.2 reader and writer in repo, with corrupt-file tests.
+- C4 Tokenizer: 200k vocab, merges, pre-tokenizer, specials, golden tests.
+- C5 Logit check vs BF16 reference (reference forced to long factors). Tolerance from measured error.
+- C6 Speed gate at 16k against 3.5 tok/s. Stop and report on failure, before training.
+- C7 RC prompts I_R and I_S (blocked on paper text extraction).
+- C8 Fixed RC corpus from the separate project.
+- C9 Quality gate: math set with reference answers, int8 vs BF16.
+- C10 LoRA training with gradient check, manual trigger, memory and time recorded.
+- C11 Adapter save and load, bound to base checksum.
+- C12 Growth test on the real model.
+
+Order: C1 to C4 in parallel (C2 outside repo). C5 after C1 to C3. C6 gates C10.
+
+Status: planned. Nothing implemented.
 
 ## Stream 3: PhysicsSim
 
@@ -349,22 +393,65 @@ Register new test files in `Program.cs` and the csproj. Run with `dotnet run --p
 5. Phase 3 format v4 with v3 to v4 round-trip test (done).
 6. Phase 4 hook and BP-4 to BP-6 with feedback tests (done).
 7. PS-1 graph bridge and `--sim` mode.
-8. A1.11 16k gate passes (done). A1.3 to A1.5 and the A1.1 algorithm are done. Remaining: A1.2 (blocked on the 2B architecture), the I_R and I_S prompt texts, and a real-model RC test.
+8. A1.11 16k gate passed on the benchmark shape (5 tok/s, done). Must be re-measured on the real shape at 3.5 tok/s (Track C, C6). A1.3 to A1.5 and the A1.1 algorithm are done. Remaining: Track C (A1.2 format, tokenizer vocab, LoRA training, growth test), the I_R and I_S prompt texts, and a real-model RC test.
 9. Phase 5 test suite complete.
 
 ## Open items
 
-1. 2B architecture (blocks Track A format work).
+1. Model fixed (D1): Phi-4-mini-reasoning. Open: fixed RC corpus size and source, and whether it includes reference answers (D18, separate project). Track C steps C1 to C12 are planned.
 2. Phase 6 (answer promotion) is out of scope; design not settled.
 3. Decide whether `.plans/ReasoningCache.md` and `.plans/BackPropagation_Plan.md` are deleted or kept as history.
 4. Physics Phase 3 modules (fields, rigid bodies, fluids, spacetime) need separate approval.
 5. Before the first release, document the v3 to v4 penalty reset in its release notes. No release has been built yet.
 
+## Coverage and edge-case tasks
+
+Added from the plan review. P1 items are correctness or blocking; P2 items are important coverage or design decisions. Low-priority future tests are listed at the end.
+
+### P1: Correctness and blocking
+
+1. **RC context budget.** `RcConfig.Default` sets `H_R = 16384`, equal to the model's `MaxSeq`, so `RcDecoder.Generate` rejects every non-empty prompt (`RcDecoder.cs:196`). `.plans/ReasoningLayer2.md:39` also assumes an 18-20k context, which exceeds the 16384 limit. Define a budget that keeps prompt + generated tokens within `MaxContext` (for example reduce `H_R`, split the reasoning and summary limits, or add a sliding context), and update A2.2 and the paper-config section. Tests: prompt exactly at the limit, one token over, and a full turn that reaches `MaxContext` without throwing.
+2. **Paged prefix-index collision safety.** In `KvPaging.cs:415-428`, when a RAM entry has the same hash but different tokens or parent, the disk-restore branch restores a block, `Insert` is a no-op, the fresh block is released, and the method returns `map[hash].Value.Block` (the mismatched entry). Fix the branch so a collision is either a miss or the new entry replaces the old one, and never return an unverified block. Add a test with an injected collision (internal hash seam) asserting that the returned block matches the requested tokens and parent.
+3. **Feedback atomicity and numeric limits.** `ApplyOutcomeFeedback` writes `LinkLogits` before the batch commits (`LRD_Core.cs:5093-5103`), so a failed stage or commit leaves stale logits. Move the logit writes into the commit/rollback path, or re-derive them on failure. Also saturate `Penalty` at a finite cap (or reject overflow) before `new LinkCost` (`5098-5101`); decide whether `learningRate == 0` is allowed and make the plan and validation agree (`5069`); define `source == target` semantics (`5046-5047`). Tests: penalty overflow, zero learning rate, self-path, and commit-failure rollback through an internal test hook.
+4. **Physics overlap and step atomicity.** `NBody.ComputeAccelerations` throws on coincident particles after positions have advanced (`NBody.cs:212-216`), leaving a half-stepped system. Validate overlaps before mutating state, or document and test the partial-state contract. Add a test that an overlap failure leaves positions, velocities, and accelerations unchanged.
+
+### P2: Coverage and design
+
+5. **Prefix cache collision behavior.** `PrefixCache.Lookup` returns a miss when a RAM hash matches but tokens or parent differ, without checking the disk tier (`PrefixCache.cs:207-218`). Either check the disk tier on a RAM mismatch or document the miss. Add a collision test.
+6. **Physics cutoff consistency.** The potential is not shifted at the cutoff (`NBody.cs:154-166`), so `U` jumps when a pair crosses it. Shift `U` to zero at the cutoff (or smooth the force) and add an energy-drift test with a cutoff. Also add an optional consistency check that a custom `IPairLaw` satisfies `F = -dU/dr` within tolerance.
+7. **Deterministic seed.** `FixedStepLoop` and `NBody` have no RNG (`Integrators.cs:93-123`), but the PS-1 config includes `seed`. Define the seeded RNG type, wire it into the run config and any stochastic module, and test that the same seed reproduces the same run.
+8. **Tokenizer and generation cost/correctness.** `BpeTokenizer` stores a full byte expansion per token and rescans the sequence per merge (`BpeTokenizer.cs:33-84`); set memory and encode-time targets for the 200k vocab. `RcDecoder` re-decodes the whole output on every token to detect `\boxed{}` (`RcDecoder.cs:218-223`); make detection incremental. Add tests for escaped braces, EOS/BOS/special tokens, and the chat template (C4).
+9. **Concurrency and resource limits.** Document that `KvBlockPool`, `PagedKvSequence`, `PagedPrefixIndex`, `PrefixCache`, `Decoder`, `BatchDecoder`, and `RcDecoder` are not thread-safe. Decide how Phase 6's independent passes run (serialized or locked). Add a disk-cache size/cleanup policy, cross-process file locking, and atomic disk writes. Test pool exhaustion and a disk write failure.
+10. **Merge and persistence coverage.** Add a `LinkCosts` merge test for both `BaseWins` and `IncomingWins` (`AuxiliaryPartitionsMerge` currently stages no costs), a conversation-conflict rejection test, and a synthetic v3-to-v4 fixture that checks penalties reset once. Reconcile the load behavior (a dangling cost throws) with the merge behavior (a dangling cost is skipped) and test both.
+11. **Missing Phase 5 tests.** Add T5.11 (a reverse-stored link is updated once), T5.13 (repeated feedback reduces loss), and T5.16 (`ResetCore` clears `LinkLogits` and `LinkCosts`). Extend gradient tests to path lengths 4-6+ and check underflow behavior. Add test seams for `ApplyOutcomeFeedback` commit failure and `StageRcAnswer` mid-stage failure.
+12. **Search worst-case coverage.** The scale benchmark reports at most one tie; add a tie-heavy and parallel-edge benchmark, and validate an upper bound on `MaxHops` relative to node count. Record results in `.plans/Benchmark.md`.
+13. **Adversarial file tests.** C3 covers bad magic, version, checksum, and truncation, but not headers that declare huge layer or vocab counts. Add size caps and tests for both the model format and the store partitions.
+14. **LoRA training design (C10).** Specify backward through the frozen int8 base (dequantized weights versus a straight-through estimator), activation memory and checkpointing, optimizer state, and batch and sequence limits. Record the memory and time budget before implementation.
+15. **PS-1 result files and config.** Specify CSV and binary format, precision, atomic write, path validation, and JSON array and size limits. Define how `--sim` is tested where WPF and Windows are unavailable.
+
+### Low priority: possible future tests
+
+- Test-count and file-name bookkeeping in this document (`ReasoningTests.cs` versus `RcDecoderTests.cs`).
+- `source == target` zero-hop behavior once defined.
+- `learningRate == 0` no-op semantics once decided.
+- `ResetCore` idempotency and repeated clearing of the new maps.
+- `RcSession` alternating-turn and parent-order validation from disk.
+- `RcStore.Add` duplicate-session behavior.
+- Sampler edge cases: `topP = 1`, all-equal logits, one logit, and extreme temperatures.
+- `ModelConfig` validation for vocab and max-sequence bounds.
+- N-body with more than three bodies, large N, and long-run drift with and without a cutoff.
+- FFT length 1 and very large Bluestein inputs; CG on singular and non-SPD operators.
+- Full-context memory measurement, an end-to-end RC run, and int8-KV quality on real model outputs (blocked on the converted model).
+- Phase 6 provenance on staged RC answers (blocked on the Phase 6 design).
+
 ## Risks
 
 - Stream 1 conflicts: serialize edits to the hotspot files listed above.
+- Track C is independent of Stream 1 until C12 (growth test), which needs the BP path.
 - The 16k gate passes with the corrected primed-KV figure (int8 about 7.7 tok/s, fp32 about 5.3 tok/s). The earlier 8 to 9 tok/s figure was optimistic. It was measured with random weights and 4-step samples. Re-check on the real model once the Phase 1 forward pass is in place.
-- A 2B model may not match the paper's quality. Speed is measured; quality is not yet evaluated.
+- Model quality is not evaluated. Phi-4-mini-reasoning is about 3.8B, larger than the earlier 2B placeholder, so the speed budget is tighter. The 3.5 tok/s gate at 16k must be measured on the real shape (C6). Fp32 KV at 16k is expected to miss it (about 4.3 GB KV per sequence).
+- Reference mismatch: the logit check must force the BF16 reference to LongRoPE long factors, or results differ for reasons unrelated to quantization (C5).
+- Training memory: backward through 32 layers needs stored activations. Training is limited to short sessions, and the budget is set by measurement (C10).
 - Dimension-generic physics costs speed. The 3D fast path is required.
 - Graph writes are globally locked. Physics writes only summaries to the graph.
 - Verify `ShouldStoreReverse`, the link removal path, and untrusted staging method names before writing code that depends on them.

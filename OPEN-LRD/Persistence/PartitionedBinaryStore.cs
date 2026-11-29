@@ -230,7 +230,7 @@ namespace OPEN_LRD.Persistence
             {
                 if (!manifest.TryGetValue(partition, out PartitionManifestEntry item))
                 {
-                    if (partition == DiskPartition.NodePresentations || partition == DiskPartition.LayoutSettings)
+                    if (IsOptionalPartition(partition, FormatVersion))
                     {
                         continue;
                     }
@@ -360,7 +360,7 @@ namespace OPEN_LRD.Persistence
                 }
                 _ = reader.ReadInt64();
                 int count = reader.ReadInt32();
-                int minimumCount = AllPartitions.Length - 2;
+                int minimumCount = AllPartitions.Count(partition => !IsOptionalPartition(partition, formatVersion));
                 if (count < minimumCount || count > AllPartitions.Length)
                     throw new InvalidDataException("Manifest partition count is invalid.");
                 Dictionary<DiskPartition, PartitionManifestEntry> result = new Dictionary<DiskPartition, PartitionManifestEntry>();
@@ -379,8 +379,7 @@ namespace OPEN_LRD.Persistence
                 }
                 foreach (DiskPartition partition in AllPartitions)
                 {
-                    if (partition != DiskPartition.NodePresentations && partition != DiskPartition.LayoutSettings &&
-                        !result.ContainsKey(partition))
+                    if (!IsOptionalPartition(partition, formatVersion) && !result.ContainsKey(partition))
                     {
                         throw new InvalidDataException($"Manifest is missing partition {partition}.");
                     }
@@ -392,6 +391,18 @@ namespace OPEN_LRD.Persistence
             {
                 throw new InvalidDataException("Manifest is truncated.", exception);
             }
+        }
+
+        /// <summary>
+        /// Partitions that may be absent from a manifest. NodePresentations and LayoutSettings are always optional.
+        /// Formats 1 to 3 predate partitions 13 to 16, so those load empty when absent (link penalties reset).
+        /// </summary>
+        private static bool IsOptionalPartition(DiskPartition partition, int formatVersion)
+        {
+            if (partition is DiskPartition.NodePresentations or DiskPartition.LayoutSettings) return true;
+            return formatVersion < SortedIndexFormatVersion &&
+                   partition is DiskPartition.TextConversations or DiskPartition.SymbolicConversations
+                       or DiskPartition.RcSessions or DiskPartition.LinkCosts;
         }
 
         private static void ValidateHash(string path, byte[] expected)

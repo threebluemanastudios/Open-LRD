@@ -34,6 +34,10 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Provenance-bearing link trailing bytes follow the v3 and legacy read policy", LinkProvenanceTrailingBytesFollowReadPolicy());
             Program.Run("Provenance-bearing FunctionBox trailing bytes follow the v3 and legacy read policy", FunctionProvenanceTrailingBytesFollowReadPolicy());
             Program.Run("Format v4 auxiliary partitions round-trip conversations, RC sessions, and link costs", AuxiliaryPartitionsRoundTrip());
+            Program.Run("Dangling LinkCosts records are skipped with a warning on load and merge", DanglingLinkCostsSkippedWithWarning());
+            Program.Run("LinkCosts merge honors BaseWins and IncomingWins", LinkCostMergePreference());
+            Program.Run("Merge rejects conflicting conversation content and accepts identical content", ConversationConflictRejectedOnMerge());
+            Program.Run("Format 3 fixture loads with penalties reset once, then persists the upgrade", FormatThreeLoadResetsPenaltiesOnce());
             Program.Run("Merge imports auxiliary partitions and rejects conflicting session content", AuxiliaryPartitionsMerge());
         }
 
@@ -450,6 +454,317 @@ namespace OPEN_LRD.SmokeTests
                 {
                     core.ResetCore();
                     DeleteIfExists(directory);
+                }
+            };
+        }
+
+        private static Action DanglingLinkCostsSkippedWithWarning()
+        {
+            return () =>
+            {
+                string directory = UniqueTempDirectory("open-lrd-dangling-src");
+                string corrupted = UniqueTempDirectory("open-lrd-dangling");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    List<Guid> senseIds = AddSenses(core, 2);
+                    Guid firstNode = core.GetTrustedNodeByTarget(NodeTargetKind.Sense, senseIds[0])!.GetNodeID();
+                    Guid secondNode = core.GetTrustedNodeByTarget(NodeTargetKind.Sense, senseIds[1])!.GetNodeID();
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        batch.AddReasoningLink(firstNode, secondNode, NodeRelationType.Custom, 0.6, "dangling", "tester");
+                        batch.Commit();
+                    }
+                    Guid stored = core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning, "tester", 0.0, null)
+                        .Single().Provenance.AssertionId;
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        batch.StageLinkWeightUpdate(stored, 0.6, new LinkCost(1.5, 0.25));
+                        batch.Commit();
+                    }
+                    core.StreamTrustedDictionariesToDisk(directory);
+
+                    // Copy the store, adding one LinkCosts record for an assertion that does not exist.
+                    Guid unknown = Guid.NewGuid();
+                    Dictionary<DiskPartition, IEnumerable<DiskRecord>> partitions = new Dictionary<DiskPartition, IEnumerable<DiskRecord>>();
+                    using (PartitionedBinaryStore source = PartitionedBinaryStore.Open(directory))
+                    {
+                        foreach (DiskPartition partition in Enum.GetValues<DiskPartition>())
+                        {
+                            if (source.HasPartition(partition)) partitions[partition] = source.ReadAll(partition).ToList();
+                        }
+                    }
+                    List<DiskRecord> costs = partitions.TryGetValue(DiskPartition.LinkCosts, out IEnumerable<DiskRecord>? existing)
+                        ? existing.ToList() : new List<DiskRecord>();
+                    costs.Add(new DiskRecord(unknown, FoundationBinarySerializer.SerializeLinkCost(new LinkCost(2.0, 0.0))));
+                    partitions[DiskPartition.LinkCosts] = costs;
+                    PartitionedBinaryStore.Create(corrupted, partitions).Dispose();
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(corrupted);
+                    Program.Assert(core.StoreWarnings.Count == 1 && core.StoreWarnings[0].Contains(unknown.ToString()),
+                        "Loading a dangling LinkCosts record should produce one warning naming the assertion.");
+                    Program.Assert(core.GetLinkCost(stored) is LinkCost loaded && loaded.Base == 1.5 && loaded.Penalty == 0.25,
+                        "Valid link costs should still load alongside a skipped dangling record.");
+                    Program.Assert(core.GetLinkCost(unknown) == null, "The dangling record should not be loaded.");
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(corrupted, replaceExisting: false);
+                    Program.Assert(core.StoreWarnings.Count == 1 && core.StoreWarnings[0].Contains(unknown.ToString()),
+                        "Merging a dangling LinkCosts record should produce one warning naming the assertion.");
+                    Program.Assert(core.GetLinkCost(unknown) == null, "The dangling record should not be merged.");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    DeleteIfExists(directory);
+                    DeleteIfExists(corrupted);
+                }
+            };
+        }
+
+        /// <summary>Copies a store, replacing the LinkCosts partition with a single record for one assertion.</summary>
+        private static void CopyStoreWithLinkCost(string sourceDirectory, string targetDirectory, Guid assertionId, LinkCost cost)
+        {
+            Dictionary<DiskPartition, IEnumerable<DiskRecord>> partitions = new Dictionary<DiskPartition, IEnumerable<DiskRecord>>();
+            using (PartitionedBinaryStore source = PartitionedBinaryStore.Open(sourceDirectory))
+            {
+                foreach (DiskPartition partition in Enum.GetValues<DiskPartition>())
+                    partitions[partition] = source.ReadAll(partition).ToList();
+            }
+            partitions[DiskPartition.LinkCosts] = new List<DiskRecord>
+            {
+                new DiskRecord(assertionId, FoundationBinarySerializer.SerializeLinkCost(cost))
+            };
+            PartitionedBinaryStore.Create(targetDirectory, partitions).Dispose();
+        }
+
+        private static Action LinkCostMergePreference()
+        {
+            return () =>
+            {
+                string baseDirectory = UniqueTempDirectory("open-lrd-cost-base");
+                string incomingDirectory = UniqueTempDirectory("open-lrd-cost-incoming");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    List<Guid> senseIds = AddSenses(core, 2);
+                    Guid firstNode = core.GetTrustedNodeByTarget(NodeTargetKind.Sense, senseIds[0])!.GetNodeID();
+                    Guid secondNode = core.GetTrustedNodeByTarget(NodeTargetKind.Sense, senseIds[1])!.GetNodeID();
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        batch.AddReasoningLink(firstNode, secondNode, NodeRelationType.Custom, 0.6, "cost-merge", "tester");
+                        batch.Commit();
+                    }
+                    Guid stored = core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning, "tester", 0.0, null)
+                        .Single().Provenance.AssertionId;
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        batch.StageLinkWeightUpdate(stored, 0.6, new LinkCost(1.5, 0.25));
+                        batch.Commit();
+                    }
+                    core.StreamTrustedDictionariesToDisk(baseDirectory);
+                    // Same links and assertion ID, different cost: 2.0 base and 0.5 penalty.
+                    CopyStoreWithLinkCost(baseDirectory, incomingDirectory, stored, new LinkCost(2.0, 0.5));
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(baseDirectory);
+                    core.StreamTrustedDictionariesFromDisk(incomingDirectory, replaceExisting: false,
+                        layoutOptionsMergePreference: LayoutOptionsMergePreference.BaseWins);
+                    LinkCost? kept = core.GetLinkCost(stored);
+                    Program.Assert(kept is LinkCost k && k.Base == 1.5 && k.Penalty == 0.25,
+                        "BaseWins should keep the existing link cost.");
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(baseDirectory);
+                    core.StreamTrustedDictionariesFromDisk(incomingDirectory, replaceExisting: false,
+                        layoutOptionsMergePreference: LayoutOptionsMergePreference.IncomingWins);
+                    LinkCost? replaced = core.GetLinkCost(stored);
+                    Program.Assert(replaced is LinkCost r && r.Base == 2.0 && r.Penalty == 0.5,
+                        "IncomingWins should replace the existing link cost.");
+                    Program.Assert(core.StoreWarnings.Count == 0, "A matching assertion should not produce a warning.");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    DeleteIfExists(baseDirectory);
+                    DeleteIfExists(incomingDirectory);
+                }
+            };
+        }
+
+        private static Action ConversationConflictRejectedOnMerge()
+        {
+            return () =>
+            {
+                string baseDirectory = UniqueTempDirectory("open-lrd-conv-base");
+                string identicalDirectory = UniqueTempDirectory("open-lrd-conv-same");
+                string conflictDirectory = UniqueTempDirectory("open-lrd-conv-conflict");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    Guid conversationId = Guid.NewGuid();
+                    core.ResetCore();
+                    core.InitializeCore();
+                    ConversationText baseText = new ConversationText(conversationId);
+                    baseText.AddText("base");
+                    Program.Assert(core.AddTextConversation(baseText), "Base conversation should be added.");
+                    core.StreamTrustedDictionariesToDisk(baseDirectory);
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    ConversationText sameText = new ConversationText(conversationId);
+                    sameText.AddText("base");
+                    Program.Assert(core.AddTextConversation(sameText), "Identical conversation should be added.");
+                    core.StreamTrustedDictionariesToDisk(identicalDirectory);
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    ConversationText otherText = new ConversationText(conversationId);
+                    otherText.AddText("different");
+                    Program.Assert(core.AddTextConversation(otherText), "Conflicting conversation should be added.");
+                    core.StreamTrustedDictionariesToDisk(conflictDirectory);
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(baseDirectory);
+                    core.StreamTrustedDictionariesFromDisk(identicalDirectory, replaceExisting: false);
+                    Program.Assert(core.GetTextConversation(conversationId)?.GetTextById(0) == "base",
+                        "Merging an identical conversation should be accepted and keep its content.");
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(baseDirectory);
+                    Program.AssertThrows<InvalidDataException>(() =>
+                        core.StreamTrustedDictionariesFromDisk(conflictDirectory, replaceExisting: false),
+                        "Merging a conversation with the same ID and different text should be rejected.");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    DeleteIfExists(baseDirectory);
+                    DeleteIfExists(identicalDirectory);
+                    DeleteIfExists(conflictDirectory);
+                }
+            };
+        }
+
+        /// <summary>
+        /// Writes a format-3 copy of a format-4 store: partitions 1 to 12 only, version fields set to 3, and a
+        /// rebuilt manifest with fresh hashes. Payloads for those partitions are unchanged between formats 3 and 4.
+        /// </summary>
+        private static void WriteFormatThreeCopy(string sourceDirectory, string targetDirectory)
+        {
+            Directory.CreateDirectory(targetDirectory);
+            const int legacyVersion = 3;
+            List<(DiskPartition Partition, int Count, byte[] DataHash, byte[] IndexHash)> entries = new();
+            using (PartitionedBinaryStore source = PartitionedBinaryStore.Open(sourceDirectory))
+            {
+                foreach (DiskPartition partition in Enum.GetValues<DiskPartition>())
+                {
+                    if (partition >= DiskPartition.TextConversations) continue;
+                    string name = partition.ToString().ToLowerInvariant();
+                    byte[] data = File.ReadAllBytes(Path.Combine(sourceDirectory, name + ".lrdpart"));
+                    byte[] index = File.ReadAllBytes(Path.Combine(sourceDirectory, name + ".lrdidx"));
+                    System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(data.AsSpan(4, 4), legacyVersion);
+                    System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(index.AsSpan(4, 4), legacyVersion);
+                    File.WriteAllBytes(Path.Combine(targetDirectory, name + ".lrdpart"), data);
+                    File.WriteAllBytes(Path.Combine(targetDirectory, name + ".lrdidx"), index);
+                    entries.Add((partition, source.GetRecordCount(partition), SHA256.HashData(data), SHA256.HashData(index)));
+                }
+            }
+            using FileStream manifest = new FileStream(Path.Combine(targetDirectory, "manifest.lrdmeta"), FileMode.CreateNew, FileAccess.Write);
+            using BinaryWriter writer = new BinaryWriter(manifest);
+            writer.Write(0x4D524C4F);
+            writer.Write(legacyVersion);
+            writer.Write(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            writer.Write(entries.Count);
+            foreach (var entry in entries)
+            {
+                writer.Write((byte)entry.Partition);
+                writer.Write(entry.Count);
+                writer.Write(entry.DataHash);
+                writer.Write(entry.IndexHash);
+            }
+        }
+
+        private static Action FormatThreeLoadResetsPenaltiesOnce()
+        {
+            return () =>
+            {
+                string v4Directory = UniqueTempDirectory("open-lrd-v3-src");
+                string v3Directory = UniqueTempDirectory("open-lrd-v3");
+                string upgradedDirectory = UniqueTempDirectory("open-lrd-v3-upgraded");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    List<Guid> senseIds = AddSenses(core, 2);
+                    Guid firstNode = core.GetTrustedNodeByTarget(NodeTargetKind.Sense, senseIds[0])!.GetNodeID();
+                    Guid secondNode = core.GetTrustedNodeByTarget(NodeTargetKind.Sense, senseIds[1])!.GetNodeID();
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        batch.AddReasoningLink(firstNode, secondNode, NodeRelationType.Custom, 0.6, "v3", "tester");
+                        batch.Commit();
+                    }
+                    Guid stored = core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning, "tester", 0.0, null)
+                        .Single().Provenance.AssertionId;
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        batch.StageLinkWeightUpdate(stored, 0.75, new LinkCost(1.5, 0.25));
+                        batch.Commit();
+                    }
+                    core.StreamTrustedDictionariesToDisk(v4Directory);
+                    WriteFormatThreeCopy(v4Directory, v3Directory);
+                    using (PartitionedBinaryStore legacy = PartitionedBinaryStore.Open(v3Directory))
+                    {
+                        Program.Assert(legacy.FormatVersion == 3 && !legacy.HasPartition(DiskPartition.LinkCosts),
+                            "The fixture should be a format 3 store without the LinkCosts partition.");
+                    }
+
+                    // Loading the format 3 store succeeds, keeps weights, and resets penalties to none.
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(v3Directory);
+                    Program.Assert(core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning, "tester", 0.0, null)
+                        .All(link => Math.Abs(link.Weight - 0.75) < 1e-12), "Format 3 load should keep link weights.");
+                    Program.Assert(core.GetLinkCost(stored) == null, "Format 3 load should reset penalties (no stored cost).");
+                    Program.Assert(core.StoreWarnings.Count == 0, "A format 3 load should not warn.");
+
+                    // Saving upgrades to format 4. The reset happens once: a cost set after the upgrade persists.
+                    core.MaterializeDiskStore();
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        batch.StageLinkWeightUpdate(stored, 0.75, new LinkCost(1.0, 0.1));
+                        batch.Commit();
+                    }
+                    core.StreamTrustedDictionariesToDisk(upgradedDirectory);
+                    using (PartitionedBinaryStore upgraded = PartitionedBinaryStore.Open(upgradedDirectory))
+                    {
+                        Program.Assert(upgraded.FormatVersion == 4, "Saving should write format 4.");
+                    }
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(upgradedDirectory);
+                    LinkCost? persisted = core.GetLinkCost(stored);
+                    Program.Assert(persisted is LinkCost p && p.Base == 1.0 && p.Penalty == 0.1,
+                        "After the upgrade, a new cost should persist across load.");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    DeleteIfExists(v4Directory);
+                    DeleteIfExists(v3Directory);
+                    DeleteIfExists(upgradedDirectory);
                 }
             };
         }
