@@ -5,6 +5,7 @@ using System.Linq;
 using BigInteger = System.Numerics.BigInteger;
 using OPEN_LRD.Foundations;
 using OPEN_LRD.Persistence;
+using OPEN_LRD.Reasoning;
 using OPEN_LRD.Skills;
 
 namespace OPEN_LRD.SmokeTests
@@ -24,11 +25,164 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Malformed foundation payloads are rejected deterministically", MalformedFoundationPayloadsAreRejected());
             Program.Run("In-memory and disk-paged modes maintain query parity", PagedModeParityMatchesInMemoryMode());
             Program.Run("Index partitions are hashed as written and reject tampering", IndexPartitionsHashAsWrittenAndRejectTampering());
+            Program.Run("Format v4 index is key-sorted; v3 record-order indexes load; unsorted v4 and duplicate v3 keys are rejected", SortedIndexFormatIsEnforced());
+            Program.Run("Materialized node presentations match the in-memory core and are a recalculation fixed point", MaterializedPresentationsMatchInMemoryCore());
+            Program.Run("Merged presentations are a recalculation fixed point and reopen identically", MergedPresentationsAreRecalculationFixedPoint());
             Program.Run("Compaction rewrites the attached store", CompactRewritesAttachedStore());
             Program.Run("Failed store rewrites preserve the original v3 and legacy stores", FailedRewritePreservesOriginalStores());
             Program.Run("Structural index and data-header corruption is rejected", StructuralPartitionCorruptionIsRejected());
             Program.Run("Provenance-bearing link trailing bytes follow the v3 and legacy read policy", LinkProvenanceTrailingBytesFollowReadPolicy());
             Program.Run("Provenance-bearing FunctionBox trailing bytes follow the v3 and legacy read policy", FunctionProvenanceTrailingBytesFollowReadPolicy());
+            Program.Run("Format v4 auxiliary partitions round-trip conversations, RC sessions, and link costs", AuxiliaryPartitionsRoundTrip());
+            Program.Run("Merge imports auxiliary partitions and rejects conflicting session content", AuxiliaryPartitionsMerge());
+        }
+
+        private static Action AuxiliaryPartitionsMerge()
+        {
+            return () =>
+            {
+                string baseDirectory = UniqueTempDirectory("open-lrd-aux-base");
+                string incomingDirectory = UniqueTempDirectory("open-lrd-aux-incoming");
+                string conflictDirectory = UniqueTempDirectory("open-lrd-aux-conflict");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    Guid baseText = Guid.NewGuid();
+                    ConversationText baseConversation = new ConversationText(baseText);
+                    baseConversation.AddText("base");
+                    Program.Assert(core.AddTextConversation(baseConversation), "Base conversation should be added.");
+                    Guid baseSession = Guid.NewGuid();
+                    Program.Assert(core.AddRcSession(new RcSession(baseSession, new[]
+                        { new RcTurn(Guid.NewGuid(), RcTurnKind.Reasoning, "base", 1, 1, "boxed", null) })),
+                        "Base session should be added.");
+                    core.StreamTrustedDictionariesToDisk(baseDirectory);
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    Guid incomingText = Guid.NewGuid();
+                    ConversationText incomingConversation = new ConversationText(incomingText);
+                    incomingConversation.AddText("incoming");
+                    Program.Assert(core.AddTextConversation(incomingConversation), "Incoming conversation should be added.");
+                    Guid incomingSession = Guid.NewGuid();
+                    Program.Assert(core.AddRcSession(new RcSession(incomingSession, new[]
+                        { new RcTurn(Guid.NewGuid(), RcTurnKind.Summary, "incoming", 2, 2, "length", null) })),
+                        "Incoming session should be added.");
+                    core.StreamTrustedDictionariesToDisk(incomingDirectory);
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(baseDirectory);
+                    core.StreamTrustedDictionariesFromDisk(incomingDirectory, replaceExisting: false);
+                    Program.Assert(core.GetTextConversation(baseText) != null && core.GetTextConversation(incomingText) != null,
+                        "Merge should keep base and import incoming text conversations.");
+                    Program.Assert(core.GetRcSession(baseSession) != null && core.GetRcSession(incomingSession) != null,
+                        "Merge should keep base and import incoming Reasoning Cache sessions.");
+
+                    // A store that reuses a base session ID with different turns must be rejected by the merge.
+                    core.ResetCore();
+                    core.InitializeCore();
+                    Program.Assert(core.AddRcSession(new RcSession(baseSession, new[]
+                        { new RcTurn(Guid.NewGuid(), RcTurnKind.Reasoning, "conflicting", 9, 9, "boxed", null) })),
+                        "Conflicting session should be added to its own store.");
+                    core.StreamTrustedDictionariesToDisk(conflictDirectory);
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(baseDirectory);
+                    Program.AssertThrows<InvalidDataException>(() =>
+                        core.StreamTrustedDictionariesFromDisk(conflictDirectory, replaceExisting: false),
+                        "A merge with a conflicting session ID should be rejected.");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    DeleteIfExists(baseDirectory);
+                    DeleteIfExists(incomingDirectory);
+                    DeleteIfExists(conflictDirectory);
+                }
+            };
+        }
+
+        private static Action AuxiliaryPartitionsRoundTrip()
+        {
+            return () =>
+            {
+                string directory = UniqueTempDirectory("open-lrd-aux");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    List<Guid> senseIds = AddSenses(core, 2);
+                    Guid firstNode = core.GetTrustedNodeByTarget(NodeTargetKind.Sense, senseIds[0])!.GetNodeID();
+                    Guid secondNode = core.GetTrustedNodeByTarget(NodeTargetKind.Sense, senseIds[1])!.GetNodeID();
+                    Guid assertionId = Guid.NewGuid();
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        batch.AddReasoningLink(firstNode, secondNode, NodeRelationType.Custom, 0.6, "aux", "tester");
+                        batch.Commit();
+                    }
+                    Guid stored = core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning, "tester", 0.0, null)
+                        .Single().Provenance.AssertionId;
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        batch.StageLinkWeightUpdate(stored, 0.75, new LinkCost(1.5, 0.25));
+                        batch.Commit();
+                    }
+
+                    Guid textId = Guid.NewGuid();
+                    ConversationText text = new ConversationText(textId);
+                    text.AddText("first line");
+                    Program.Assert(core.AddTextConversation(text), "Text conversation should be added.");
+                    Guid symbolicId = Guid.NewGuid();
+                    ConversationSymbolic symbolic = new ConversationSymbolic(symbolicId);
+                    symbolic.AddSymbolic(new List<Guid> { senseIds[0], senseIds[1] });
+                    Program.Assert(core.AddSymbolicConversation(symbolic), "Symbolic conversation should be added.");
+
+                    Guid sessionId = Guid.NewGuid();
+                    Guid reasoningTurn = Guid.NewGuid();
+                    Guid summaryTurn = Guid.NewGuid();
+                    Program.Assert(core.AddRcSession(new RcSession(sessionId, new[]
+                    {
+                        new RcTurn(reasoningTurn, RcTurnKind.Reasoning, "think", 3, 5, "boxed", null),
+                        new RcTurn(summaryTurn, RcTurnKind.Summary, "summary", 1, 2, "length", reasoningTurn)
+                    })), "RC session should be added.");
+
+                    core.StreamTrustedDictionariesToDisk(directory);
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(directory);
+
+                    Program.Assert(core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning, "tester", 0.0, null)
+                        .All(link => Math.Abs(link.Weight - 0.75) < 1e-12), "Weight update should survive the round trip.");
+                    LinkCost? cost = core.GetLinkCost(stored);
+                    Program.Assert(cost is LinkCost c && c.Base == 1.5 && c.Penalty == 0.25,
+                        "Link costs should be persisted and restored.");
+                    Program.Assert(core.GetTextConversation(textId)?.GetTextById(0) == "first line",
+                        "Text conversations should be restored.");
+                    Program.Assert(core.GetSymbolicConversation(symbolicId)?.GetSymbolicArray().Count == 1,
+                        "Symbolic conversations should be restored.");
+                    RcSession? session = core.GetRcSession(sessionId);
+                    Program.Assert(session != null && session.Turns.Count == 2 &&
+                        session.Turns[1].ParentTurnId == reasoningTurn && session.Turns[1].Kind == RcTurnKind.Summary,
+                        "Reasoning Cache sessions and turn order should be restored.");
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(directory);
+                    core.MaterializeDiskStore();
+                    core.RemoveTrustedLink(stored);
+                    Program.Assert(core.GetLinkCost(stored) == null,
+                        "Removing an assertion should drop its stored cost.");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    DeleteIfExists(directory);
+                }
+            };
         }
 
         private static Action CompactRewritesAttachedStore()
@@ -426,6 +580,315 @@ namespace OPEN_LRD.SmokeTests
             };
         }
 
+        private static Action MaterializedPresentationsMatchInMemoryCore()
+        {
+            return () =>
+            {
+                string directory = UniqueTempDirectory("open-lrd-presentation-parity");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    // Seeded IDs: layout orders nodes by ID, so fixed IDs make the presentation output reproducible across runs.
+                    Random random = new Random(20240601);
+                    List<Guid> senseIds = new List<Guid>();
+                    for (int i = 0; i < 40; i++)
+                    {
+                        byte[] idBytes = new byte[16];
+                        random.NextBytes(idBytes);
+                        Guid senseId = new Guid(idBytes);
+                        Program.Assert(core.AddTrustedSense(new SenseBox(senseId)), "Sense should be trusted.");
+                        senseIds.Add(senseId);
+                    }
+                    for (int i = 0; i < 80; i++)
+                    {
+                        Guid source = senseIds[random.Next(senseIds.Count)];
+                        Guid target = senseIds[random.Next(senseIds.Count)];
+                        if (source == target) continue;
+                        core.AddTrustedLink(
+                            core.GetTrustedNodeByTarget(NodeTargetKind.Sense, source)!.GetNodeID(),
+                            core.GetTrustedNodeByTarget(NodeTargetKind.Sense, target)!.GetNodeID(),
+                            NodeRelationType.Custom, 0.5 + random.NextDouble() * 0.5, "rel" + i);
+                    }
+                    string inMemory = PresentationFingerprint(core, senseIds);
+
+                    core.StreamTrustedDictionariesToDisk(directory);
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.OpenDiskStore(directory, 0);
+                    core.MaterializeDiskStore();
+                    string materialized = PresentationFingerprint(core, senseIds);
+
+                    AssertPresentationsMatch(inMemory, materialized, "Materialized");
+
+                    // The paged open path must produce the same presentations as well.
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.OpenDiskStore(directory, 0);
+                    AssertPresentationsMatch(inMemory, PresentationFingerprint(core, senseIds), "Paged-open");
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.OpenDiskStore(directory, 0);
+                    core.MaterializeDiskStore();
+                    core.RecalculateAllNodePresentations();
+                    Program.Assert(PresentationFingerprint(core, senseIds) == materialized,
+                        "Presentations must be a fixed point of recalculation after materialize.");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    DeleteIfExists(directory);
+                }
+            };
+        }
+
+        private static Action MergedPresentationsAreRecalculationFixedPoint()
+        {
+            return () =>
+            {
+                string directoryA = UniqueTempDirectory("open-lrd-merge-a");
+                string directoryB = UniqueTempDirectory("open-lrd-merge-b");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    // Two disjoint stores, each with its own links, so the merge has to recalculate presentations
+                    // for nodes that came from both sides.
+                    List<Guid> senseIdsA = WriteLinkedSenseStore(core, 24, 0x51, directoryA);
+                    List<Guid> senseIdsB = WriteLinkedSenseStore(core, 24, 0x52, directoryB);
+                    List<Guid> allSenseIds = senseIdsA.Concat(senseIdsB).ToList();
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.OpenDiskStore(directoryA, 0);
+                    core.StreamTrustedDictionariesFromDisk(directoryB, replaceExisting: false);
+
+                    foreach (Guid senseId in allSenseIds)
+                    {
+                        Program.Assert(core.GetTrustedSenseBox(senseId) != null, "Merged core should contain every sense from both stores.");
+                    }
+                    string merged = PresentationFingerprint(core, allSenseIds);
+
+                    // The merge's final pass must cover every node. If any presentation were left stale by the
+                    // skipped passes, a full recalculation would change it.
+                    core.RecalculateAllNodePresentations();
+                    Program.Assert(PresentationFingerprint(core, allSenseIds) == merged,
+                        "Merged presentations must be a fixed point of recalculation (no stale values from skipped passes).");
+
+                    // Reopening the merged result from a fresh checkpoint must match too.
+                    string mergedDirectory = UniqueTempDirectory("open-lrd-merge-result");
+                    try
+                    {
+                        core.StreamTrustedDictionariesToDisk(mergedDirectory);
+                        core.ResetCore();
+                        core.InitializeCore();
+                        core.OpenDiskStore(mergedDirectory, 0);
+                        AssertPresentationsMatch(merged, PresentationFingerprint(core, allSenseIds), "Reopened-merge");
+                    }
+                    finally
+                    {
+                        DeleteIfExists(mergedDirectory);
+                    }
+                }
+                finally
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    DeleteIfExists(directoryA);
+                    DeleteIfExists(directoryB);
+                }
+            };
+        }
+
+        // Writes a checkpoint of seeded senses with links among them. Returns the sense IDs in creation order.
+        private static List<Guid> WriteLinkedSenseStore(LRD_Core core, int count, int seed, string directory)
+        {
+            core.ResetCore();
+            core.InitializeCore();
+            Random random = new Random(20240601 + seed);
+            List<Guid> senseIds = new List<Guid>();
+            for (int i = 0; i < count; i++)
+            {
+                byte[] idBytes = new byte[16];
+                random.NextBytes(idBytes);
+                Guid senseId = new Guid(idBytes);
+                Program.Assert(core.AddTrustedSense(new SenseBox(senseId)), "Sense should be trusted.");
+                senseIds.Add(senseId);
+            }
+            for (int i = 0; i < count * 2; i++)
+            {
+                Guid source = senseIds[random.Next(senseIds.Count)];
+                Guid target = senseIds[random.Next(senseIds.Count)];
+                if (source == target) continue;
+                core.AddTrustedLink(
+                    core.GetTrustedNodeByTarget(NodeTargetKind.Sense, source)!.GetNodeID(),
+                    core.GetTrustedNodeByTarget(NodeTargetKind.Sense, target)!.GetNodeID(),
+                    NodeRelationType.Custom, 0.5 + random.NextDouble() * 0.5, "rel" + i);
+            }
+            core.StreamTrustedDictionariesToDisk(directory);
+            return senseIds;
+        }
+
+        // The in-memory core updates presentations incrementally, while load paths recompute them in one pass, so
+        // size and position can differ in the last floating-point bits. IDs, color, and label must match exactly.
+        private static void AssertPresentationsMatch(string expectedDump, string actualDump, string label)
+        {
+            string[] expectedLines = expectedDump.Split('\n');
+            string[] actualLines = actualDump.Split('\n');
+            Program.Assert(expectedLines.Length == actualLines.Length, $"{label} presentation row counts must match.");
+            for (int row = 0; row < expectedLines.Length; row++)
+            {
+                string[] expected = expectedLines[row].Split('|');
+                string[] actual = actualLines[row].Split('|');
+                Program.Assert(expected[0] == actual[0] && expected[1] == actual[1] && expected[3] == actual[3],
+                    $"{label} node identity, color, or label differs from the in-memory core at row {row}.");
+                Program.AssertEqual(double.Parse(actual[2]), double.Parse(expected[2]),
+                    $"{label} size differs from the in-memory core at row {row}", 1e-9);
+                string[] expectedPosition = expected[4].Split(',');
+                string[] actualPosition = actual[4].Split(',');
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    Program.AssertEqual(double.Parse(actualPosition[axis]), double.Parse(expectedPosition[axis]),
+                        $"{label} position differs from the in-memory core at row {row}", 1e-9);
+                }
+            }
+        }
+
+        // One line per sense node: node ID, color, size, label, and position, using round-trip formatting.
+        private static string PresentationFingerprint(LRD_Core core, List<Guid> senseIds)
+        {
+            IReadOnlyDictionary<UInt128, NodeRepresentation> presentations = core.GetNodePresentations();
+            return string.Join("\n", senseIds.Select(senseId =>
+            {
+                Guid nodeId = core.GetTrustedNodeByTarget(NodeTargetKind.Sense, senseId)!.GetNodeID();
+                UInt128 presentationId = core.GetNodePresentationId(nodeId)
+                    ?? throw new InvalidOperationException("Sense node has no presentation.");
+                NodeRepresentation representation = presentations[presentationId];
+                Vector3 position = representation.GetPosition();
+                return string.Join("|",
+                    nodeId.ToString("N"),
+                    representation.GetColor().ToString("X8"),
+                    representation.GetSize().ToString("R"),
+                    representation.GetTextLabel() ?? "",
+                    position.X.ToString("R") + "," + position.Y.ToString("R") + "," + position.Z.ToString("R"));
+            }));
+        }
+
+        private static Action SortedIndexFormatIsEnforced()
+        {
+            return () =>
+            {
+                string directory = UniqueTempDirectory("open-lrd-sorted-index");
+                string reversedDirectory = directory + "-v4-unsorted";
+                string legacyDirectory = directory + "-v3-unsorted";
+                string duplicateDirectory = directory + "-v3-duplicate";
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    List<Guid> senseIds = AddSenses(core, 64);
+                    core.StreamTrustedDictionariesToDisk(directory);
+
+                    string indexPath = Path.Combine(directory, "senses.lrdidx");
+                    Program.Assert(ReadInt32(File.ReadAllBytes(indexPath), 4) == 4, "New checkpoints should write index format v4.");
+                    Program.Assert(IndexKeysAreStrictlySorted(indexPath), "Format v4 index entries should be sorted by key bytes.");
+
+                    CopyDirectory(directory, reversedDirectory);
+                    SwapIndexEntries(Path.Combine(reversedDirectory, "senses.lrdidx"), 0, 1);
+                    RehashAllPartitions(reversedDirectory);
+                    core.ResetCore();
+                    core.InitializeCore();
+                    Program.AssertThrows<InvalidDataException>(() => core.StreamTrustedDictionariesFromDisk(reversedDirectory),
+                        "A format v4 index that is not sorted by key must be rejected.");
+
+                    CopyDirectory(directory, legacyDirectory);
+                    SetFormatVersion(legacyDirectory, 3);
+                    SwapIndexEntries(Path.Combine(legacyDirectory, "senses.lrdidx"), 0, 1);
+                    RehashAllPartitions(legacyDirectory);
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(legacyDirectory);
+                    Program.Assert(senseIds.All(id => core.GetTrustedSenseBox(id) != null) && !core.IsLegacyDiskStoreReadOnly,
+                        "A format v3 index in record order should load and be sorted in memory.");
+
+                    CopyDirectory(directory, duplicateDirectory);
+                    SetFormatVersion(duplicateDirectory, 3);
+                    CopyIndexEntry(Path.Combine(duplicateDirectory, "senses.lrdidx"), 0, 1);
+                    RehashAllPartitions(duplicateDirectory);
+                    core.ResetCore();
+                    core.InitializeCore();
+                    Program.AssertThrows<InvalidDataException>(() => core.StreamTrustedDictionariesFromDisk(duplicateDirectory),
+                        "A format v3 index with a duplicate key must be rejected.");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    DeleteIfExists(directory);
+                    DeleteIfExists(reversedDirectory);
+                    DeleteIfExists(legacyDirectory);
+                    DeleteIfExists(duplicateDirectory);
+                }
+            };
+        }
+
+        // Index layout: magic(4) version(4) count(4), then 28-byte entries of key(16) offset(8) length(4).
+        private static bool IndexKeysAreStrictlySorted(string indexPath)
+        {
+            byte[] bytes = File.ReadAllBytes(indexPath);
+            int count = ReadInt32(bytes, 8);
+            for (int i = 1; i < count; i++)
+            {
+                ReadOnlySpan<byte> previous = bytes.AsSpan(12 + (i - 1) * 28, 16);
+                ReadOnlySpan<byte> current = bytes.AsSpan(12 + i * 28, 16);
+                if (previous.SequenceCompareTo(current) >= 0) return false;
+            }
+            return true;
+        }
+
+        private static void SwapIndexEntries(string indexPath, int first, int second)
+        {
+            byte[] bytes = File.ReadAllBytes(indexPath);
+            byte[] a = bytes.AsSpan(12 + first * 28, 28).ToArray();
+            byte[] b = bytes.AsSpan(12 + second * 28, 28).ToArray();
+            b.CopyTo(bytes, 12 + first * 28);
+            a.CopyTo(bytes, 12 + second * 28);
+            File.WriteAllBytes(indexPath, bytes);
+        }
+
+        private static void CopyIndexEntry(string indexPath, int from, int to)
+        {
+            byte[] bytes = File.ReadAllBytes(indexPath);
+            bytes.AsSpan(12 + from * 28, 28).CopyTo(bytes.AsSpan(12 + to * 28, 28));
+            File.WriteAllBytes(indexPath, bytes);
+        }
+
+        // Rewrites the format version in every partition header and in the manifest.
+        private static void SetFormatVersion(string directory, int version)
+        {
+            IEnumerable<string> files = Directory.GetFiles(directory, "*.lrdpart")
+                .Concat(Directory.GetFiles(directory, "*.lrdidx"))
+                .Append(Path.Combine(directory, "manifest.lrdmeta"));
+            foreach (string file in files)
+            {
+                byte[] bytes = File.ReadAllBytes(file);
+                WriteInt32(bytes, 4, version);
+                File.WriteAllBytes(file, bytes);
+            }
+        }
+
+        private static void RehashAllPartitions(string directory)
+        {
+            foreach (DiskPartition partition in Enum.GetValues<DiskPartition>())
+            {
+                if (File.Exists(Path.Combine(directory, partition.ToString().ToLowerInvariant() + ".lrdidx")))
+                    RehashPartitionInManifest(directory, partition);
+            }
+        }
+
         private static Action CheckpointRoundTripsAndPagesTrustedData()
         {
             return () =>
@@ -570,7 +1033,7 @@ namespace OPEN_LRD.SmokeTests
                         "Weighted labeled link provenance should round-trip exactly.");
                     core.ValidateDiskStore();
                     DiskStoreDiagnostics diagnostics = core.GetDiskStoreDiagnostics()!;
-                    Program.Assert(diagnostics.FormatVersion == 3 && diagnostics.CacheMisses > 0 &&
+                    Program.Assert(diagnostics.FormatVersion == 4 && diagnostics.CacheMisses > 0 &&
                                    diagnostics.Partitions.Any(partition => partition.Partition == DiskPartition.Links &&
                                        partition.RecordCount >= 1 && partition.DataBytes > 0 && partition.IndexBytes > 0),
                         "Disk diagnostics should report checkpoint version, paged cache activity, and partition sizes.");

@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using BigInteger = System.Numerics.BigInteger;
 using Complex = System.Numerics.Complex;
 using OPEN_LRD.Foundations;
+using OPEN_LRD.Reasoning;
 
 namespace OPEN_LRD.Persistence
 {
@@ -354,6 +356,146 @@ namespace OPEN_LRD.Persistence
                 : ReadProvenance(reader);
             return new NodeLink(sourceNodeId, targetNodeId, relationType, weight, label, provenance);
         });
+
+        internal static byte[] SerializeLinkCost(LinkCost cost) => Write(writer =>
+        {
+            writer.Write(cost.Base);
+            writer.Write(cost.Penalty);
+        });
+
+        internal static LinkCost DeserializeLinkCost(byte[] payload) => Read(payload, reader =>
+        {
+            double baseCost = reader.ReadDouble();
+            double penalty = reader.ReadDouble();
+            try
+            {
+                return new LinkCost(baseCost, penalty);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new InvalidDataException("Stored link cost is invalid.", exception);
+            }
+        });
+
+        internal static byte[] SerializeTextConversation(Guid conversationId, IReadOnlyDictionary<UInt128, string> entries) => Write(writer =>
+        {
+            writer.Write(conversationId.ToByteArray());
+            writer.Write(entries.Count);
+            foreach (KeyValuePair<UInt128, string> entry in entries.OrderBy(pair => pair.Key))
+            {
+                WriteUInt128(writer, entry.Key);
+                WriteNullableString(writer, entry.Value);
+            }
+        });
+
+        internal static (Guid ConversationId, Dictionary<UInt128, string> Entries) DeserializeTextConversation(byte[] payload) => Read(payload, reader =>
+        {
+            Guid conversationId = ReadGuid(reader);
+            int count = ReadCount(reader);
+            Dictionary<UInt128, string> entries = new Dictionary<UInt128, string>(count);
+            for (int index = 0; index < count; index++)
+            {
+                UInt128 key = ReadUInt128(reader);
+                string? value = ReadNullableString(reader);
+                if (value == null || !entries.TryAdd(key, value))
+                    throw new InvalidDataException("Text conversation contains a null or duplicate entry.");
+            }
+            return (conversationId, entries);
+        });
+
+        internal static byte[] SerializeSymbolicConversation(Guid conversationId, IReadOnlyDictionary<UInt128, List<Guid>> entries) => Write(writer =>
+        {
+            writer.Write(conversationId.ToByteArray());
+            writer.Write(entries.Count);
+            foreach (KeyValuePair<UInt128, List<Guid>> entry in entries.OrderBy(pair => pair.Key))
+            {
+                WriteUInt128(writer, entry.Key);
+                writer.Write(entry.Value.Count);
+                foreach (Guid symbol in entry.Value) writer.Write(symbol.ToByteArray());
+            }
+        });
+
+        internal static (Guid ConversationId, Dictionary<UInt128, List<Guid>> Entries) DeserializeSymbolicConversation(byte[] payload) => Read(payload, reader =>
+        {
+            Guid conversationId = ReadGuid(reader);
+            int count = ReadCount(reader);
+            Dictionary<UInt128, List<Guid>> entries = new Dictionary<UInt128, List<Guid>>(count);
+            for (int index = 0; index < count; index++)
+            {
+                UInt128 key = ReadUInt128(reader);
+                int symbolCount = ReadCount(reader);
+                List<Guid> symbols = new List<Guid>(symbolCount);
+                for (int symbol = 0; symbol < symbolCount; symbol++) symbols.Add(ReadGuid(reader));
+                if (!entries.TryAdd(key, symbols))
+                    throw new InvalidDataException("Symbolic conversation contains a duplicate entry.");
+            }
+            return (conversationId, entries);
+        });
+
+        internal static byte[] SerializeRcSession(RcSession session) => Write(writer =>
+        {
+            writer.Write(session.SessionId.ToByteArray());
+            IReadOnlyList<RcTurn> turns = session.Turns;
+            writer.Write(turns.Count);
+            foreach (RcTurn turn in turns)
+            {
+                writer.Write(turn.TurnId.ToByteArray());
+                writer.Write((byte)turn.Kind);
+                WriteNullableGuid(writer, turn.ParentTurnId);
+                writer.Write(turn.PromptTokens);
+                writer.Write(turn.CompletionTokens);
+                WriteNullableString(writer, turn.FinishReason);
+                WriteNullableString(writer, turn.Text);
+            }
+        });
+
+        internal static RcSession DeserializeRcSession(byte[] payload) => Read(payload, reader =>
+        {
+            Guid sessionId = ReadGuid(reader);
+            int count = ReadCount(reader);
+            List<RcTurn> turns = new List<RcTurn>(count);
+            for (int index = 0; index < count; index++)
+            {
+                Guid turnId = ReadGuid(reader);
+                byte kind = reader.ReadByte();
+                Guid? parent = ReadNullableGuid(reader);
+                int promptTokens = reader.ReadInt32();
+                int completionTokens = reader.ReadInt32();
+                string? finishReason = ReadNullableString(reader);
+                string? text = ReadNullableString(reader);
+                if (finishReason == null || text == null)
+                    throw new InvalidDataException("Reasoning Cache turn contains a null field.");
+                try
+                {
+                    turns.Add(new RcTurn(turnId, (RcTurnKind)kind, text, promptTokens, completionTokens, finishReason, parent));
+                }
+                catch (ArgumentException exception)
+                {
+                    throw new InvalidDataException("Reasoning Cache turn is invalid.", exception);
+                }
+            }
+            try
+            {
+                return new RcSession(sessionId, turns);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new InvalidDataException("Reasoning Cache session is invalid.", exception);
+            }
+        });
+
+        private static void WriteUInt128(BinaryWriter writer, UInt128 value)
+        {
+            writer.Write((ulong)value);
+            writer.Write((ulong)(value >> 64));
+        }
+
+        private static UInt128 ReadUInt128(BinaryReader reader)
+        {
+            ulong low = reader.ReadUInt64();
+            ulong high = reader.ReadUInt64();
+            return ((UInt128)high << 64) | low;
+        }
 
         private static void WriteProvenance(BinaryWriter writer, NodeLinkProvenance provenance)
         {

@@ -65,6 +65,9 @@
     <Compile Include="../OPEN-LRD/Skills/GraphAlgorithms.cs" />
     <Compile Include="../OPEN-LRD/Skills/LinearAlgebraAdvanced.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/LinkLearning.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/RcStore.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/RcDecoder.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Inference/BpeTokenizer.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Core/VecN.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Numerics/Integrators.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Numerics/Solvers.cs" />

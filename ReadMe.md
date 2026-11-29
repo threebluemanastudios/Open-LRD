@@ -17,6 +17,7 @@ physics, statistics, and graph algorithms.
 6. [Persistence](#6-persistence)
 7. [Tools and UI](#7-tools-and-ui)
 8. [Skills library](#8-skills-library)
+   - [Local inference runtime](#8a-local-inference-runtime)
 9. [Core API](#9-core-api)
 10. [Smoke tests](#10-smoke-tests)
 
@@ -72,8 +73,11 @@ The application project contains:
   physical function libraries.
 - `Tools/`: lossless character-grid file parsing and
   writing.
-- `Reasoning/`, `IngestionPipeline/`, and
-  `ExGenPipeline/`: currently empty expansion scaffolds.
+- `Reasoning/`: link learning (`LinkLearning.cs`) and the
+  local inference runtime (`Inference/`, see section 8a).
+- `IngestionPipeline/`, `ExGenPipeline/`, and
+  `Reasoning/Reasoning_1.cs`: empty placeholder classes.
+  No ingestion or generation logic exists yet.
 
 `GraphSynchronization` protects core state and mutable
 foundation objects with a shared synchronization lock.
@@ -311,8 +315,14 @@ knowledge-link confidence remains in `[0, 1]`.
 `PartitionedBinaryStore` and
 `FoundationBinarySerializer` persist trusted state in
 versioned binary records. New writes use checkpoint format
-v3; v1 legacy and v2 checkpoints remain readable, while
+v4; v1 legacy, v2, and v3 checkpoints remain readable, while
 unsupported future versions are rejected.
+
+Format v4 writes each partition's index sorted by key bytes.
+The loader reads the index in chunks into flat key, offset,
+and length arrays and binary-searches them. Formats 1 to 3
+store index entries in record order; they are sorted once
+at load and rejected if they contain duplicate keys.
 
 ### Checkpoint contents
 
@@ -512,6 +522,35 @@ and direct calls to registered functions.
 
 ---
 
+## 8a. Local inference runtime
+
+`OPEN_LRD.Reasoning.Inference` is a pure C# decoder for a
+small transformer shape (RMSNorm, RoPE, GQA, SwiGLU).
+Weights are int8 with per-row scales (`QMat`). No external
+packages and no `unsafe` code are used.
+
+- `Kernels`: scalar, AVX2, and row-parallel matvec/matmat.
+  Output is bit-identical across batch sizes.
+- `KvCache` and `Attention`: contiguous or paged KV storage
+  in fp32 or int8. `KvPolicy` selects int8 when the maximum
+  context is 4096 positions or more.
+- `KvPaging`: fixed-size block pool with reference counts,
+  copy-on-write forks, and a shared prefix index.
+- `PrefixCache`: RAM and disk tiers for prefix blocks.
+  Hits are verified and are bit-identical to cold prefill.
+- `Decoder` (single sequence, with `PrefillBatched`) and
+  `BatchDecoder` (several paged sequences in one pool).
+- `Sampler`: seeded xoshiro256**, temperature 0.7, top-p 0.8.
+- `ILocalModel`: interface used by tests and callers.
+
+Not yet present: the byte-level BPE tokenizer and the
+versioned weight-file loader. The runtime cannot yet run a
+real model end to end. Benchmarks live in `RCBench/`, which
+compiles the production sources. Its `*.cs.old` files are
+superseded copies kept for reference.
+
+---
+
 ## 9. Core API
 
 ```csharp
@@ -573,7 +612,22 @@ test framework. It covers:
 - lossless file parsing and writing;
 - mathematics, numerical methods, statistics,
   optimization, and graph algorithms;
-- units, measurement, physics, and extreme scalars.
+- units, measurement, physics, and extreme scalars;
+- link learning, physics simulation (VecN, integrators,
+  FFT, N-body), and the inference runtime (kernels,
+  attention, KV paging, prefix caching, batched decoding).
+
+The suite currently reports 308 passed, 0 failed.
+
+Store load benchmark (opt-in, Release recommended):
+
+```bash
+dotnet run -c Release --project \
+  OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj -- \
+  --store-bench 1000000 5
+```
+
+Results are recorded in `.plans/Benchmark.md`.
 
 Run the suite with:
 

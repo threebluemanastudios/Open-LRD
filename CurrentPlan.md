@@ -10,7 +10,7 @@ Phase 6 (answer promotion) of ReasoningLayer2 is out of scope for this pass. Its
 
 ## Progress
 
-Status as of this pass. Tests: `dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj`, 273 passed, 0 failed (unchanged in this pass; attention work is in `RCBench/`). `OPEN-LRD.csproj` builds with `-p:EnableWindowsTargeting=true` on WSL.
+Status as of the latest pass. Tests: `dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj`, 324 passed, 0 failed (default run; `--scale-gate` adds one test). `OPEN-LRD.csproj` builds with `-p:EnableWindowsTargeting=true` on WSL.
 
 | Item | Status | Where |
 |---|---|---|
@@ -22,10 +22,18 @@ Status as of this pass. Tests: `dotnet run --project OPEN-LRD.SmokeTests/OPEN-LR
 | A1.8 int8 KV quality | Measured: 0.6% relative RMS vs fp32 on random data. Output quality on real model not measured. Int8 gives no speed gain, halves KV memory only at 0.48 GB vs 1.88 GB | `.plans/Benchmark.md` |
 | A1.11 16k gate (5 tok/s) | **Passes, with a smaller margin than first reported.** Earlier 8 to 9 tok/s figure used an unprimed KV cache. With primed KV: scratch fp32 about 6.8 tok/s, production int8 about 7.7, production fp32 about 5.3 (see Inference port) | `.plans/Benchmark.md` (correction and port sections) |
 | Milestone 2 (A1.6-A1.9 checks pass) | Done | |
-| Stream 1: BP-1, BP-2, Phase 3 (v4), Phase 4 hook, BP-4 to BP-6 | Not started. Requires `LRD_Core.cs` edits; each needs its own review | `OPEN-LRD/LRD_Core.cs` |
+| Stream 1 BP-1: `LinkLogits` and `LinkCosts` maps, cleanup on assertion removal and `ResetCore()` | Done. `LinkCosts` persisted in Phase 3. Smoke suite 316 passed (current count) | `OPEN-LRD/LRD_Core.cs`, `Reasoning/LinkLearning.cs` (`LinkCost`) |
+| Stream 1 BP-2: `StageLinkWeightUpdate` on transaction and batch, applied after links, rolled back on failure | Done. Commit-time validation, rollback tested | `OPEN-LRD/LRD_Core.cs`, `OPEN-LRD.SmokeTests/CoreNodeGraphTests.cs` |
+| Stream 1 Phase 3: partitions 13 to 16 (text and symbolic conversations, `RcSessions`, `LinkCosts`), `RcSession`/`RcTurn`/`RcStore` types, persistence and eager load on open and materialize | Done. Round-trip and merge tests pass. Merge imports conversations and RC sessions by ID (identical content required, conflicts rejected) and costs per the layout merge preference. Format stays 4 (sorted index); v1 to v3 files have no partitions 13 to 16 and load empty, which resets penalties. | `OPEN-LRD/Reasoning/RcStore.cs`, `Persistence/FoundationBinarySerializer.cs`, `OPEN-LRD/LRD_Core.cs` |
+| Stream 1 BP-4 to BP-6: traversable-path search, penalties, `ApplyOutcomeFeedback` | Done. Search is hop-bounded Dijkstra with Yen's algorithm (see the BP-4 to BP-6 section). Exhaustive-enumeration comparison, hop limit, tie cap, and assertion-once tested. Feedback tested for weights, penalties, decay, no-route, budget, and validation. 10k/100k gate: 61.6 ms average per search | `OPEN-LRD/LRD_Core.cs` (`FindBestLinkPath`, `ApplyOutcomeFeedback`), `Reasoning/LinkLearning.cs` (`LinkPathSelection`, `LinkLearningOptions`), `OPEN-LRD.SmokeTests/CoreNodeGraphTests.cs` |
+| Stream 1 Phase 4: `StageRcAnswer(sessionId, boxedContent)` | Done. Stages symbols, words, then sentence as untrusted boxes via `ConversationCodec.StageText`; removes its own additions on failure. Reasoning and summary turns are not staged. Tested: untrusted only, no trusted growth, idempotent restage, unknown session and empty input rejected. Uses `SetUntrusted*` rather than `ReasoningWriteBatch` (see deviation) | `OPEN-LRD/LRD_Core.cs`, `Foundations/ConversationCodec.cs`, `OPEN-LRD.SmokeTests/CoreNodeGraphTests.cs` |
+| Stream 1 status | Complete: BP-1 to BP-2, Phase 3, Phase 4, BP-4 to BP-6. PS-1 is no longer blocked by Stream 1 | |
 | PS-1: graph bridge, law nodes, run registration, JSON config, `--sim` | Not started. Depends on Stream 1 | `OPEN-LRD/App.xaml*` |
-| Phase 1 remainder, Phase 2 RC decoder | Not started | `OPEN-LRD/Reasoning/` |
-| Phase 5 RC and BP test suites | BP-3 math tests done. Remaining tests depend on Stream 1 | |
+| Phase 1: A1.3 forward pass, A1.4 sampler, A1.5 `ILocalModel` | Done (Inference port) | `OPEN-LRD/Reasoning/Inference/` |
+| Phase 1: A1.1 BPE tokenizer | Algorithm done: byte-level BPE with a caller-supplied merge table, tested (`BpeTokenizer`). Real 2B vocabulary not defined, so no vocabulary file is loaded | `OPEN-LRD/Reasoning/Inference/BpeTokenizer.cs`, `OPEN-LRD.SmokeTests/RcDecoderTests.cs` |
+| Phase 1: A1.2 versioned weight format | Not started. Blocked on the 2B architecture (open item 1) | |
+| Phase 2 RC decoder: A2.1 loop, A2.2 config, A2.3 answer extraction | Done against `ILocalModel` and a caller-supplied tokenizer. Prompts I_R and I_S are not yet in the repo (paper Figs. 17 and 18; `pdftotext` is not installed, so they could not be extracted). Each turn re-prefills its full context; no prefix reuse yet. The decoder does not stage or store the session itself; callers use `AddRcSession` and `StageRcAnswer` | `OPEN-LRD/Reasoning/RcDecoder.cs`, `OPEN-LRD.SmokeTests/RcDecoderTests.cs` |
+| Phase 5 RC and BP test suites | Done for RC decoder, BPE, and BP-3 math. Stream 1 suites are in `CoreNodeGraphTests` and `CoreDiskStreamingTests`. Remaining: a real-model test once A1.2 and the 2B architecture exist | `OPEN-LRD.SmokeTests/RcDecoderTests.cs` |
 
 Notes from this pass:
 - N-body uses a system-level velocity-Verlet loop, not `Integrators.VelocityVerletStep`. Forces couple all particles, so the single-body helper does not apply. The helper is tested on the oscillator.
@@ -36,7 +44,7 @@ Notes from this pass:
 
 ## Inference port (`OPEN-LRD/Reasoning/Inference/`)
 
-Status: **implemented; int8 KV is the long-context default; prefix caching, two-tier KV storage, and paged KV with shared prefix blocks (steps 1-3), batched decoding over paged sequences, batched prefill, batched attention across tokens, and a disk tier for paged prefix blocks added.** Smoke tests: 307 passed, 0 failed (34 tests in `ReasoningInferenceTests.cs`). No `unsafe` code in the new files. WPF project builds.
+Status: **implemented; int8 KV is the long-context default; prefix caching, two-tier KV storage, and paged KV with shared prefix blocks (steps 1-3), batched decoding over paged sequences, batched prefill, batched attention across tokens, and a disk tier for paged prefix blocks added.** Smoke tests: 312 passed, 0 failed in total (34 tests in `ReasoningInferenceTests.cs`). No `unsafe` code in the new files. WPF project builds.
 
 | Item | Status |
 |---|---|
@@ -82,6 +90,14 @@ Optimization steps after the port, each measured and checked against the scalar 
 
 ## Recent changes (since the last plan update)
 
+- **Store format v4 (sorted index):** new checkpoints write each partition's index sorted by key. The loader reads it in chunks into flat arrays and binary-searches them. Formats 1 to 3 still load; their indexes are sorted at load and rejected on duplicate keys.
+- **Store load performance (1M senses, `--store-bench`):** store open 3.5 s to 2.8 s. Materialize reduced from 31.0 s to 19.3 s median by running the presentation recalculation once instead of twice (`MaterializeDiskStore`). Allocation per materialize 13.0 GB to 7.9 GB.
+- **Open path:** tried the same single-recalc change on `OpenDiskStore`. It saved nothing, because open already recalculates once. Reverted. The open cost is the one recalculation itself (about 15 to 18 s at 1M senses).
+- **Merge path (500k + 500k senses, `--merge-bench`):** removed two redundant presentation passes. The merge's paged build no longer recalculates, and merge materialize uses an internal overload that skips its own pass. Median merge 99.4 s to 35.7 s; allocation 40.8 GB to 13.2 GB.
+- **Parity tests added:** materialized, paged-open, and merged presentations are checked against the in-memory core or a recalculation fixed point (IDs, color, and label exact; size and position within 1e-9). Layout is seeded, so the fixture is reproducible.
+- **Presentation recalc allocation:** `BuildNodeDerivationSnapshots`, `NodeLayoutCalculator`, and `CalculateClass` allocate much less. Layout sorts the snapshot set once instead of about eight times, and the link-clearance pass no longer re-sorts all nodes per link. Snapshot building reuses one scratch map and allocates nothing for nodes without links. At 200 nodes with links, recalc drops from 33 ms to 17 ms per call and allocation from 9.3 MB to 0.7 MB. At 50,000 nodes, allocation drops from 400 MB to 131 MB per call; time gain there is within machine noise. Output was verified bit-identical in-process against the pre-change code (temporary verifier, removed). Recorded in `.plans/Benchmark.md`.
+- **Known limits:** cross-process byte comparison of presentations is not possible, because node GUIDs are generated per run. The remaining cost (open recalc, GC pauses from gen0 and gen1 promotion of the large live graph) is next on the list. Recorded in `.plans/Benchmark.md`.
+
 - **KV precision policy:** int8 KV is the default for long-context RC sessions (`KvPolicy`, MaxSeq >= 4096). Fp32 stays for short context and explicit use.
 - **fp32 gap at 16k investigated, not closed.** Matvec is not slow in isolation, and serial attention does not help. Decode at 16k is DRAM-bandwidth bound. fp32 reads about 3.9 GB per token, int8 about 2.5 GB. Recorded in Benchmark.md.
 - **Automatic prefix caching and two-tier KV storage:** `PrefixCache` (RAM LRU tier and disk tier) and `Decoder.Prefill`. Hits are bit-identical to cold prefill. Warm 1024-token prompt takes 0.01 s, against 112 s cold. Tests: 291 passed.
@@ -108,7 +124,7 @@ Status:
 - Step 2, done: `Attention.RunPaged` reads K and V rows through the block table. Output is bit-identical to the contiguous kernel.
 - Step 3, done: `PagedPrefixIndex` (in `KvPaging.cs`). It maps chain hash to a physical pool block and holds one reference per entry, so prefixes are shared by reference, not copied. `Decoder.Prefill(tokens, index)` appends shared blocks with `PagedKvSequence.AppendShared`. Entries evict LRU and release their reference. `PrefixCache` (copy-based, RAM and disk) is unchanged for contiguous decoders.
 - Measured: paged int8 prefill of 512 tokens takes 48.9 s against 48.0 s contiguous (within noise), and logits are identical (Benchmark.md).
-- Not done: batched decoding over paged sequences, disk paging of pool blocks, and tuning the paged attention kernel (it still does a table lookup per position). The paged prefix index is not yet connected to the disk tier.
+- Superseded: batched decoding, batched prefill, and the disk tier for paged prefix blocks were completed in later sections. Still open: tuning the paged attention kernel (it does a table lookup per position).
 
 Tests (smoke suite, 298 passed, 0 failed; paged tests added in steps 1-3):
 - Paged logits bit-identical to contiguous, fp32 and int8, across 40 positions in 16-position blocks.
@@ -154,7 +170,7 @@ Tests: 305 passed, 0 failed (3 new). Not done: batched attention across tokens (
 
 Measured (`PREFILL_BENCH=1`, 512 tokens, int8): batched chunk 64 18.6 s (previously 18.2 s, within noise, so attention was not the bottleneck). Disk tier: first prefill 18.6 s; a second prefill with both blocks restored from disk takes 0.04 s with identical logits.
 
-Tests: 307 passed, 0 failed. New: batched attention across the 1024-position boundary (fp32 and int8, plus decode afterwards); disk-tier batched prefill (fp32 and int8), with a disk hit, shared restored block, and every pool block returned.
+Tests at that point: 307 passed, 0 failed. New: batched attention across the 1024-position boundary (fp32 and int8, plus decode afterwards); disk-tier batched prefill (fp32 and int8), with a disk hit, shared restored block, and every pool block returned.
 
 Not done: batching attention across layers or across sequences; disk tier for `BatchDecoder`; compression of disk blocks.
 
@@ -220,6 +236,13 @@ Rationale:
 - `UpdateTrustedLinkWeight` writes immediately and cannot roll back. Feedback never calls it during a batch.
 
 ### Phase 3: Storage (format v4)
+
+Status: **done.** Round-trip and merge tests cover the new partitions. No real v3 files exist to test against, so no v3 fixture test is planned. The release note for the v3 to v4 penalty reset is deferred until the first release, since no release has been built yet. The v4 key-sorted index is implemented and tested (`PartitionedBinaryStore.cs`, `CoreDiskStreamingTests.SortedIndexFormatIsEnforced`). Partitions 13 to 16, the `RcStore` types, persistence, and merge are implemented and tested (`CoreDiskStreamingTests.AuxiliaryPartitionsRoundTrip`, `AuxiliaryPartitionsMerge`). Formats 1 to 3 still load; their record-order indexes are sorted at load and their missing partitions load empty, which resets penalties. Measurements: `.plans/Benchmark.md`, "Store load benchmark".
+
+Constraints from the benchmark review:
+- Memory-mapped index lookup is not implemented. If it is added, store files must stay exclusively locked while a save is in progress (saves already write with `FileShare.None`). Readers that map files must be released before a save replaces the store directory.
+- The index sort holds one 48-byte entry per record in memory during a write.
+
 - Types: `RcSession`, `RcTurn` (Reasoning or Summary, text, token counts, finish reason, parent ID), `RcStore`.
 - New `DiskPartition` values:
 
@@ -230,24 +253,35 @@ Rationale:
   | `RcSessions` | 15 | `RcStore` sessions and turns |
   | `LinkCosts` | 16 | Per-assertion base cost and penalty |
 
-- Bump `CurrentFormatVersion` 3 to 4. Readers accept v1-v3. New partitions load empty. Penalties reset once on upgrade. Document in the release notes.
+- Bump `CurrentFormatVersion` 3 to 4. Readers accept v1-v3. New partitions load empty. Penalties reset once on upgrade. Document in release notes at first release.
 - Update `StreamTrustedDictionariesToDisk`, `StreamTrustedDictionariesFromDisk`, and `OpenDiskStore`. Check whether the paged cache needs entries for the new partitions.
 - `LinkLogits` is not persisted. It is re-derived from weights on load.
 
-### Phase 4: Final-answer hook
-- `StageRcAnswer(sessionId, boxedContent)` stages extracted content as an untrusted `SentenceBox`. Order: symbols, words, sentence. Uses `ReasoningWriteBatch`.
-- Verify the existing untrusted staging method names before writing it.
-- Reasoning and summary turns never enter the graph.
+### Phase 4: Final-answer hook (done)
+- `StageRcAnswer(sessionId, boxedContent)` stages extracted content as an untrusted `SentenceBox`. Order: symbols, words, sentence.
+- Verified names: `SetUntrustedSymbol`, `SetUntrustedWord`, `SetUntrustedSentence`, and the removal methods `RemoveUntrustedSymbol/Word/Sentence`. Staging reuses `ConversationCodec`'s text path.
+- Deviation: the plan said to use `ReasoningWriteBatch`. Its `StageSymbol/Word/Sentence` promote to trusted, so they cannot stage untrusted content. Staging therefore calls the `SetUntrusted*` methods directly, and undoes its own additions if a later step fails.
+- Reasoning and summary turns are never staged; only the answer is.
 
 ### BP-4 to BP-6: Path search, penalties, feedback
 - Traversable edges: non-structural links only. Each assertion is used at most once per simple path.
 - Edge score `s(e) = log w(e) - λ · cost(e)`. Skip `w = 0`.
-- Dinkelbach iteration with Bellman-Ford. Ties within 1e-9. Tie cap 16, with a `Truncated` flag.
+- Ties within 1e-9. Tie cap 16, with a `Truncated` flag.
+
+Search design (as built, replacing the earlier depth-first enumeration):
+- Edge cost `c(e) = -log w(e) + lambda * cost(e)`, nonnegative for `w` in (0, 1] and cost >= 0. Edges with `w = 0` and structural links are skipped.
+- Best path: Dijkstra over `(node, hops)` states, so `MaxHops` is a hard constraint. Any walk returned is reduced to a loopless path by removing cycles. That never raises cost, and it keeps every ban that held for the walk.
+- Ties and alternatives: Yen's algorithm for up to K = 17 loopless paths in cost order (TieCap + 1). Search stops early once the next path falls outside the 1e-9 tie band. Results are capped at 16 ties; `Truncated` is set when more than 16 tie.
+- Assertion-once: a symmetric link gives two directed edges with one assertion. A loopless path cannot use both, so the rule holds without a separate check (tested).
+- Budget: `MaxRelaxations` caps edge relaxations per search. Exceeding it throws. It never returns a partial answer.
+- Verification: a randomized comparison against exhaustive simple-path enumeration (40 graphs, 6 nodes, two hop limits) agrees on best score, tie set and order, and truncation. Edge cases cover the hop limit, the zero-cost tie cap, and assertion-once.
+- Benchmark (10k nodes, 100k links, seeded, `--scale-gate`, MaxHops 6, 20 searches): average 61.6 ms per search, all found, no truncation, max ties 1. Hop-2 comparison: 1.0 ms average.
+- Ties are sorted by fewest hops, then lexicographic assertion IDs. The first is the selected path; at most 16 are returned.
 - Effective cost `min(base + penalty, maxCost)`.
 - Penalties (Option A): if `y < threshold`, add `penaltyStep` to the path; if `y ≥ threshold`, multiply by `decay`. All parameters come from a required `LinkLearningOptions` record.
 - Feedback call: `LinkFeedbackResult ApplyOutcomeFeedback(Guid sourceNodeId, Guid targetNodeId, double observedOutcome, double learningRate, LinkLearningOptions options)`.
   - Validate inputs. Tie-break: fewest hops, then lexicographic assertion IDs. Return all ties.
-  - Stage all weight and penalty changes in one batch. Rebuild the Skills snapshot once at commit.
+  - Stage all weight and penalty changes in one batch. Rebuild the Skills snapshot once at commit. (As built: the batch commit suspends presentation recalculation and runs it once; the Skills graph edges are updated per link within the commit.)
   - Targets: trusted, non-structural links only.
 
 ## Stream 2: Reasoning Cache inference
@@ -268,10 +302,10 @@ Rationale:
 - Can proceed on the benchmark shape (hidden 2560, 28 layers, 20/4 heads, head dim 128). Blocked on the 2B architecture for format work only.
 
 ### Phase 1 remainder: Model runtime (`Reasoning/Inference/`)
-- A1.1 byte-level BPE tokenizer. A1.2 versioned weight format. A1.3 forward pass (RMSNorm, RoPE, GQA, SwiGLU, KV cache). A1.4 sampler (temperature 0.7, top-p 0.8, in-repo seeded PRNG). A1.5 `ILocalModel` interface.
+- A1.1 byte-level BPE tokenizer (done: algorithm, merge table caller-supplied). A1.2 versioned weight format (not started; blocked on the 2B architecture). A1.3 forward pass (RMSNorm, RoPE, GQA, SwiGLU, KV cache). A1.4 sampler (temperature 0.7, top-p 0.8, in-repo seeded PRNG). A1.5 `ILocalModel` interface.
 
 ### Phase 2: RC decoder (`Reasoning/`)
-- A2.1 Loop per paper Eq. 5.1-5.2: reasoning turn, then summary turn. Prompts I_R and I_S as versioned constants.
+- A2.1 Loop per paper Eq. 5.1-5.2: reasoning turn, then summary turn. Done. Prompts I_R and I_S are supplied through `RcPrompts` (versioned) until the Figs. 17 and 18 texts are extracted into constants.
 - A2.2 Config: T = 12, H_S = 2048, H_R = 16384. Stop on `\boxed{}`.
 - A2.3 Answer extraction: last `\boxed{}` in the final reasoning turn.
 
@@ -312,10 +346,10 @@ Register new test files in `Program.cs` and the csproj. Run with `dotnet run --p
 2. A1.6-A1.9 kernel and numerical checks pass (Stream 2).
 3. PS-0 and PS-2 tests pass (Stream 3).
 4. BP-1 and BP-2 merged (Stream 1).
-5. Phase 3 format v4 with v3 to v4 round-trip test.
-6. Phase 4 hook and BP-4 to BP-6 with feedback tests.
+5. Phase 3 format v4 with v3 to v4 round-trip test (done).
+6. Phase 4 hook and BP-4 to BP-6 with feedback tests (done).
 7. PS-1 graph bridge and `--sim` mode.
-8. A1.11 16k gate passes (done). Phase 1 remainder (A1.1-A1.5) and Phase 2 RC decoder remain.
+8. A1.11 16k gate passes (done). A1.3 to A1.5 and the A1.1 algorithm are done. Remaining: A1.2 (blocked on the 2B architecture), the I_R and I_S prompt texts, and a real-model RC test.
 9. Phase 5 test suite complete.
 
 ## Open items
@@ -324,12 +358,12 @@ Register new test files in `Program.cs` and the csproj. Run with `dotnet run --p
 2. Phase 6 (answer promotion) is out of scope; design not settled.
 3. Decide whether `.plans/ReasoningCache.md` and `.plans/BackPropagation_Plan.md` are deleted or kept as history.
 4. Physics Phase 3 modules (fields, rigid bodies, fluids, spacetime) need separate approval.
-5. Release note required for the v3 to v4 penalty reset.
+5. Before the first release, document the v3 to v4 penalty reset in its release notes. No release has been built yet.
 
 ## Risks
 
 - Stream 1 conflicts: serialize edits to the hotspot files listed above.
-- The 16k gate passed in this pass (8 to 9 tok/s). It was measured with random weights and 4-step samples. Re-check on the real model once the Phase 1 forward pass is in place.
+- The 16k gate passes with the corrected primed-KV figure (int8 about 7.7 tok/s, fp32 about 5.3 tok/s). The earlier 8 to 9 tok/s figure was optimistic. It was measured with random weights and 4-step samples. Re-check on the real model once the Phase 1 forward pass is in place.
 - A 2B model may not match the paper's quality. Speed is measured; quality is not yet evaluated.
 - Dimension-generic physics costs speed. The 3D fast path is required.
 - Graph writes are globally locked. Physics writes only summaries to the graph.

@@ -1,4 +1,6 @@
 using System;
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -19,7 +21,15 @@ namespace OPEN_LRD.Persistence
         Nodes = 9,
         Links = 10,
         NodePresentations = 11,
-        LayoutSettings = 12
+        LayoutSettings = 12,
+        /// <summary>ConversationText dictionaries, keyed by conversation ID. Absent in formats 1 to 3, which load empty.</summary>
+        TextConversations = 13,
+        /// <summary>ConversationSymbolic dictionaries, keyed by conversation ID. Absent in formats 1 to 3, which load empty.</summary>
+        SymbolicConversations = 14,
+        /// <summary>Reasoning Cache sessions and their turns, keyed by session ID.</summary>
+        RcSessions = 15,
+        /// <summary>Per-assertion base cost and penalty, keyed by assertion ID. Absent in formats 1 to 3, so penalties reset on upgrade.</summary>
+        LinkCosts = 16
     }
 
     internal readonly record struct DiskRecord(Guid Key, byte[] Payload);
@@ -46,9 +56,18 @@ namespace OPEN_LRD.Persistence
 
     internal sealed class PartitionedBinaryStore : IDisposable
     {
-        private const int CurrentFormatVersion = 3;
+        // Format 4 writes index entries sorted by key. Formats 1 to 3 store record order and are sorted at load.
+        private const int CurrentFormatVersion = 4;
         private const int LegacyFormatVersion = 1;
         private const int PreviousFormatVersion = 2;
+        private const int ThirdFormatVersion = 3;
+        private const int SortedIndexFormatVersion = 4;
+        private const int HeaderLength = 9;
+        private const int KeyLength = 16;
+        private const int RecordHeaderLength = KeyLength + 4;
+        private const int IndexHeaderLength = 12;
+        private const int IndexEntryLength = KeyLength + 8 + 4;
+        private const int IndexChunkEntries = 4096;
         private const int MaximumRecordPayloadLength = 64 * 1024 * 1024;
         private const int MaximumRecordsPerPartition = 5_000_000;
         private const int MaximumCachedRecordsPerPartition = 4_096;
@@ -143,9 +162,9 @@ namespace OPEN_LRD.Persistence
         {
             ThrowIfDisposed();
             if (!readers.TryGetValue(partition, out PartitionReader? reader)) yield break;
-            foreach (KeyValuePair<Guid, IndexEntry> entry in reader.Index.OrderBy(pair => pair.Value.Offset))
+            foreach ((Guid key, IndexEntry entry) in reader.Index.EnumerateByOffset())
             {
-                yield return new DiskRecord(entry.Key, reader.Read(entry.Key, entry.Value, maxCachedRecords));
+                yield return new DiskRecord(key, reader.Read(key, entry, maxCachedRecords));
             }
         }
 
@@ -187,9 +206,9 @@ namespace OPEN_LRD.Persistence
             ThrowIfDisposed();
             foreach (KeyValuePair<DiskPartition, PartitionReader> reader in readers)
             {
-                foreach (KeyValuePair<Guid, IndexEntry> entry in reader.Value.Index)
+                foreach ((Guid key, IndexEntry entry) in reader.Value.Index.EnumerateByOffset())
                 {
-                    _ = reader.Value.Read(entry.Key, entry.Value, 0);
+                    _ = reader.Value.Read(key, entry, 0);
                 }
             }
         }
@@ -236,80 +255,71 @@ namespace OPEN_LRD.Persistence
         {
             string dataPath = DataPath(directory, partition);
             string indexPath = IndexPath(directory, partition);
-            string bodyPath = indexPath + ".body";
             int count = 0;
             byte[] dataDigest;
             byte[] indexDigest;
             HashSet<Guid> keys = new HashSet<Guid>();
-            try
+            List<IndexRecord> entries = new List<IndexRecord>();
+
+            // Pass 1: stream data records and collect their index entries in memory. Index entries are
+            // sorted by key before the index is written (format v4), so the record count must be known
+            // before the index is produced. Entries are small fixed-size structs, not per-record arrays.
+            using (FileStream data = new FileStream(dataPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.SequentialScan))
+            using (IncrementalHash dataHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            using (HashingWriteStream hashingData = new HashingWriteStream(data, dataHash))
+            using (BinaryWriter writer = new BinaryWriter(hashingData))
             {
-                // Pass 1: stream data records and index entries. The record count is unknown until the
-                // end, so index entries go to a temporary body file that follows the final header.
-                using (FileStream data = new FileStream(dataPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.SequentialScan))
-                using (IncrementalHash dataHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-                using (HashingWriteStream hashingData = new HashingWriteStream(data, dataHash))
-                using (BinaryWriter writer = new BinaryWriter(hashingData))
-                using (FileStream body = new FileStream(bodyPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan))
-                using (BinaryWriter bodyWriter = new BinaryWriter(body))
+                writer.Write(DataMagic);
+                writer.Write(CurrentFormatVersion);
+                writer.Write((byte)partition);
+                writer.Flush();
+                foreach (DiskRecord record in records)
                 {
-                    writer.Write(DataMagic);
-                    writer.Write(CurrentFormatVersion);
-                    writer.Write((byte)partition);
-                    writer.Flush();
-                    foreach (DiskRecord record in records)
-                    {
-                        if (count >= MaximumRecordsPerPartition)
-                            throw new InvalidDataException($"Partition {partition} exceeds the record-count limit.");
-                        if (record.Key == Guid.Empty || !keys.Add(record.Key))
-                            throw new InvalidDataException($"Partition {partition} contains an empty or duplicate key.");
-                        if (record.Payload == null || record.Payload.Length > MaximumRecordPayloadLength)
-                            throw new InvalidDataException($"Partition {partition} contains an invalid payload.");
-                        long recordOffset = data.Position;
-                        writer.Write(record.Key.ToByteArray());
-                        writer.Write(record.Payload.Length);
-                        writer.Write(record.Payload);
-                        writer.Write(Crc32(record.Payload));
-                        bodyWriter.Write(record.Key.ToByteArray());
-                        bodyWriter.Write(recordOffset);
-                        bodyWriter.Write(record.Payload.Length);
-                        count++;
-                    }
-                    writer.Flush();
-                    bodyWriter.Flush();
-                    data.Flush(true);
-                    body.Flush(true);
-                    dataDigest = dataHash.GetHashAndReset();
+                    if (count >= MaximumRecordsPerPartition)
+                        throw new InvalidDataException($"Partition {partition} exceeds the record-count limit.");
+                    if (record.Key == Guid.Empty || !keys.Add(record.Key))
+                        throw new InvalidDataException($"Partition {partition} contains an empty or duplicate key.");
+                    if (record.Payload == null || record.Payload.Length > MaximumRecordPayloadLength)
+                        throw new InvalidDataException($"Partition {partition} contains an invalid payload.");
+                    long recordOffset = data.Position;
+                    writer.Write(record.Key.ToByteArray());
+                    writer.Write(record.Payload.Length);
+                    writer.Write(record.Payload);
+                    writer.Write(Crc32(record.Payload));
+                    entries.Add(new IndexRecord(record.Key, recordOffset, record.Payload.Length));
+                    count++;
                 }
-
-                // Pass 2: write the final index (header with the known count, then the body) and hash
-                // every byte as it is written. The file is never reopened or re-read.
-                using (FileStream index = new FileStream(indexPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan))
-                using (IncrementalHash indexHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-                using (HashingWriteStream hashingIndex = new HashingWriteStream(index, indexHash))
-                using (BinaryWriter indexWriter = new BinaryWriter(hashingIndex))
-                {
-                    indexWriter.Write(IndexMagic);
-                    indexWriter.Write(CurrentFormatVersion);
-                    indexWriter.Write(count);
-                    indexWriter.Flush();
-
-                    using (FileStream body = new FileStream(bodyPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan))
-                    {
-                        byte[] buffer = new byte[65536];
-                        int read;
-                        while ((read = body.Read(buffer, 0, buffer.Length)) > 0)
-                        {
-                            hashingIndex.Write(buffer, 0, read);
-                        }
-                    }
-                    hashingIndex.Flush();
-                    index.Flush(true);
-                    indexDigest = indexHash.GetHashAndReset();
-                }
+                writer.Flush();
+                data.Flush(true);
+                dataDigest = dataHash.GetHashAndReset();
             }
-            finally
+
+            // Sort by key bytes. The reader binary-searches this order directly, so no index is
+            // rebuilt in memory at load time.
+            entries.Sort();
+
+            // Pass 2: write the header and the sorted fixed-width entries, hashing every byte as written.
+            using (FileStream index = new FileStream(indexPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan))
+            using (IncrementalHash indexHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            using (HashingWriteStream hashingIndex = new HashingWriteStream(index, indexHash))
             {
-                if (File.Exists(bodyPath)) File.Delete(bodyPath);
+                Span<byte> header = stackalloc byte[IndexHeaderLength];
+                BinaryPrimitives.WriteInt32LittleEndian(header.Slice(0, 4), IndexMagic);
+                BinaryPrimitives.WriteInt32LittleEndian(header.Slice(4, 4), CurrentFormatVersion);
+                BinaryPrimitives.WriteInt32LittleEndian(header.Slice(8, 4), count);
+                hashingIndex.Write(header);
+
+                Span<byte> entry = stackalloc byte[IndexEntryLength];
+                foreach (IndexRecord record in entries)
+                {
+                    record.Key.TryWriteBytes(entry.Slice(0, 16));
+                    BinaryPrimitives.WriteInt64LittleEndian(entry.Slice(16, 8), record.Offset);
+                    BinaryPrimitives.WriteInt32LittleEndian(entry.Slice(24, 4), record.PayloadLength);
+                    hashingIndex.Write(entry);
+                }
+                hashingIndex.Flush();
+                index.Flush(true);
+                indexDigest = indexHash.GetHashAndReset();
             }
             return new PartitionManifestEntry(count, dataDigest, indexDigest);
         }
@@ -344,7 +354,7 @@ namespace OPEN_LRD.Persistence
             {
                 int magic = reader.ReadInt32();
                 int formatVersion = reader.ReadInt32();
-                if (magic != ManifestMagic || formatVersion is not (LegacyFormatVersion or PreviousFormatVersion or CurrentFormatVersion))
+                if (magic != ManifestMagic || formatVersion is not (LegacyFormatVersion or PreviousFormatVersion or ThirdFormatVersion or CurrentFormatVersion))
                 {
                     throw new InvalidDataException("Unsupported or invalid disk-store manifest.");
                 }
@@ -471,56 +481,221 @@ namespace OPEN_LRD.Persistence
             }
         }
 
+        /// <summary>
+        /// Index record used while writing. Sorted by key bytes (lexicographic order of the 16-byte
+        /// <see cref="Guid.TryWriteBytes(Span{byte})"/> layout), which matches the reader's binary search.
+        /// </summary>
+        private readonly struct IndexRecord : IComparable<IndexRecord>
+        {
+            internal IndexRecord(Guid key, long offset, int payloadLength)
+            {
+                Span<byte> bytes = stackalloc byte[KeyLength];
+                key.TryWriteBytes(bytes);
+                High = BinaryPrimitives.ReadUInt64BigEndian(bytes);
+                Low = BinaryPrimitives.ReadUInt64BigEndian(bytes.Slice(8));
+                Key = key;
+                Offset = offset;
+                PayloadLength = payloadLength;
+            }
+
+            internal Guid Key { get; }
+            internal long Offset { get; }
+            internal int PayloadLength { get; }
+            private ulong High { get; }
+            private ulong Low { get; }
+
+            public int CompareTo(IndexRecord other)
+            {
+                int high = High.CompareTo(other.High);
+                return high != 0 ? high : Low.CompareTo(other.Low);
+            }
+        }
+
+        /// <summary>
+        /// Flat, allocation-free index: keys are stored back to back in byte order, with parallel
+        /// offset and length arrays. Lookups are binary searches over the sorted key bytes.
+        /// </summary>
+        private sealed class PartitionIndex
+        {
+            private readonly byte[] keys;
+            private readonly long[] offsets;
+            private readonly int[] payloadLengths;
+
+            internal PartitionIndex(byte[] keys, long[] offsets, int[] payloadLengths)
+            {
+                this.keys = keys;
+                this.offsets = offsets;
+                this.payloadLengths = payloadLengths;
+            }
+
+            internal int Count => offsets.Length;
+
+            internal bool TryGetValue(Guid key, out IndexEntry entry)
+            {
+                Span<byte> probe = stackalloc byte[KeyLength];
+                key.TryWriteBytes(probe);
+                int low = 0;
+                int high = offsets.Length - 1;
+                while (low <= high)
+                {
+                    int middle = low + ((high - low) >> 1);
+                    int comparison = keys.AsSpan(middle * KeyLength, KeyLength).SequenceCompareTo(probe);
+                    if (comparison == 0)
+                    {
+                        entry = new IndexEntry(offsets[middle], payloadLengths[middle]);
+                        return true;
+                    }
+                    if (comparison < 0) low = middle + 1;
+                    else high = middle - 1;
+                }
+                entry = default;
+                return false;
+            }
+
+            internal bool ContainsKey(Guid key) => TryGetValue(key, out _);
+
+            /// <summary>Enumerates entries in data-file offset order, so paged reads move forward through the file.</summary>
+            internal IEnumerable<(Guid Key, IndexEntry Entry)> EnumerateByOffset()
+            {
+                long[] sortedOffsets = (long[])offsets.Clone();
+                int[] order = new int[offsets.Length];
+                for (int i = 0; i < order.Length; i++) order[i] = i;
+                Array.Sort(sortedOffsets, order);
+                for (int i = 0; i < order.Length; i++)
+                {
+                    int slot = order[i];
+                    yield return (new Guid(keys.AsSpan(slot * KeyLength, KeyLength)),
+                        new IndexEntry(offsets[slot], payloadLengths[slot]));
+                }
+            }
+        }
+
         private sealed class PartitionReader : IDisposable
         {
-            private const int HeaderLength = 9;
             private readonly FileStream data;
             private readonly Dictionary<Guid, byte[]> cache = new Dictionary<Guid, byte[]>();
             private readonly LinkedList<Guid> lru = new LinkedList<Guid>();
             private readonly Dictionary<Guid, LinkedListNode<Guid>> lruNodes = new Dictionary<Guid, LinkedListNode<Guid>>();
-            internal Dictionary<Guid, IndexEntry> Index { get; } = new Dictionary<Guid, IndexEntry>();
+            internal PartitionIndex Index { get; }
 
             internal PartitionReader(string dataPath, string indexPath, DiskPartition partition, int formatVersion)
             {
                 data = new FileStream(dataPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.RandomAccess);
                 try
                 {
-                    using BinaryReader dataReader = new BinaryReader(data, System.Text.Encoding.UTF8, true);
-                    if (dataReader.ReadInt32() != DataMagic || dataReader.ReadInt32() != formatVersion || dataReader.ReadByte() != (byte)partition)
+                    using (BinaryReader dataReader = new BinaryReader(data, System.Text.Encoding.UTF8, true))
                     {
-                        throw new InvalidDataException($"Invalid data header for {partition} partition.");
-                    }
-                    using FileStream indexStream = new FileStream(indexPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                    using BinaryReader indexReader = new BinaryReader(indexStream);
-                    if (indexReader.ReadInt32() != IndexMagic || indexReader.ReadInt32() != formatVersion)
-                    {
-                        throw new InvalidDataException($"Invalid index header for {partition} partition.");
-                    }
-                    int count = indexReader.ReadInt32();
-                    if (count < 0 || count > MaximumRecordsPerPartition || count > (indexStream.Length - 12) / 28 ||
-                        indexStream.Length != 12L + (long)count * 28)
-                    {
-                        throw new InvalidDataException($"Invalid index length for {partition} partition.");
-                    }
-                    for (int i = 0; i < count; i++)
-                    {
-                        byte[] guidBytes = indexReader.ReadBytes(16);
-                        if (guidBytes.Length != 16) throw new EndOfStreamException();
-                        Guid key = new Guid(guidBytes);
-                        long offset = indexReader.ReadInt64();
-                        int payloadLength = indexReader.ReadInt32();
-                        if (key == Guid.Empty || offset < HeaderLength || payloadLength < 0 || payloadLength > MaximumRecordPayloadLength ||
-                            offset > data.Length - payloadLength - 24 || !Index.TryAdd(key, new IndexEntry(offset, payloadLength)))
+                        if (dataReader.ReadInt32() != DataMagic || dataReader.ReadInt32() != formatVersion || dataReader.ReadByte() != (byte)partition)
                         {
-                            throw new InvalidDataException($"Invalid index entry in {partition} partition.");
+                            throw new InvalidDataException($"Invalid data header for {partition} partition.");
                         }
                     }
+                    Index = LoadIndex(indexPath, partition, formatVersion, data.Length);
                 }
                 catch
                 {
                     data.Dispose();
                     throw;
                 }
+            }
+
+            /// <summary>
+            /// Reads the index in fixed-size chunks into flat arrays. Format v4 indexes are sorted by key and
+            /// must be strictly increasing. Older indexes are sorted in memory once at load.
+            /// </summary>
+            private static PartitionIndex LoadIndex(string indexPath, DiskPartition partition, int formatVersion, long dataLength)
+            {
+                using FileStream indexStream = new FileStream(indexPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+                int count;
+                byte[] keys;
+                long[] offsets;
+                int[] payloadLengths;
+                try
+                {
+                    Span<byte> header = stackalloc byte[IndexHeaderLength];
+                    indexStream.ReadExactly(header);
+                    if (BinaryPrimitives.ReadInt32LittleEndian(header.Slice(0, 4)) != IndexMagic ||
+                        BinaryPrimitives.ReadInt32LittleEndian(header.Slice(4, 4)) != formatVersion)
+                    {
+                        throw new InvalidDataException($"Invalid index header for {partition} partition.");
+                    }
+                    count = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(8, 4));
+                    if (count < 0 || count > MaximumRecordsPerPartition ||
+                        indexStream.Length != IndexHeaderLength + (long)count * IndexEntryLength)
+                    {
+                        throw new InvalidDataException($"Invalid index length for {partition} partition.");
+                    }
+
+                    keys = new byte[count * KeyLength];
+                    offsets = new long[count];
+                    payloadLengths = new int[count];
+                    byte[] chunk = ArrayPool<byte>.Shared.Rent(IndexChunkEntries * IndexEntryLength);
+                    try
+                    {
+                        for (int start = 0; start < count;)
+                        {
+                            int batch = Math.Min(IndexChunkEntries, count - start);
+                            indexStream.ReadExactly(chunk, 0, batch * IndexEntryLength);
+                            for (int j = 0; j < batch; j++)
+                            {
+                                ReadOnlySpan<byte> record = chunk.AsSpan(j * IndexEntryLength, IndexEntryLength);
+                                int slot = start + j;
+                                ReadOnlySpan<byte> keyBytes = record.Slice(0, KeyLength);
+                                long offset = BinaryPrimitives.ReadInt64LittleEndian(record.Slice(16, 8));
+                                int payloadLength = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(24, 4));
+                                if (keyBytes.IndexOfAnyExcept((byte)0) < 0 || offset < HeaderLength || payloadLength < 0 ||
+                                    payloadLength > MaximumRecordPayloadLength || offset > dataLength - payloadLength - 24)
+                                {
+                                    throw new InvalidDataException($"Invalid index entry in {partition} partition.");
+                                }
+                                keyBytes.CopyTo(keys.AsSpan(slot * KeyLength, KeyLength));
+                                offsets[slot] = offset;
+                                payloadLengths[slot] = payloadLength;
+                            }
+                            start += batch;
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(chunk);
+                    }
+                }
+                catch (EndOfStreamException exception)
+                {
+                    throw new InvalidDataException($"Index for {partition} partition is truncated.", exception);
+                }
+
+                if (formatVersion >= SortedIndexFormatVersion)
+                {
+                    for (int i = 1; i < count; i++)
+                    {
+                        if (keys.AsSpan((i - 1) * KeyLength, KeyLength).SequenceCompareTo(keys.AsSpan(i * KeyLength, KeyLength)) >= 0)
+                        {
+                            throw new InvalidDataException($"Index entries in {partition} partition are not strictly sorted by key.");
+                        }
+                    }
+                    return new PartitionIndex(keys, offsets, payloadLengths);
+                }
+
+                // Legacy indexes (formats 1 to 3) are stored in record order. Sort once here.
+                int[] order = new int[count];
+                for (int i = 0; i < count; i++) order[i] = i;
+                Array.Sort(order, (a, b) => keys.AsSpan(a * KeyLength, KeyLength).SequenceCompareTo(keys.AsSpan(b * KeyLength, KeyLength)));
+                byte[] sortedKeys = new byte[keys.Length];
+                long[] sortedOffsets = new long[count];
+                int[] sortedLengths = new int[count];
+                for (int i = 0; i < count; i++)
+                {
+                    int source = order[i];
+                    keys.AsSpan(source * KeyLength, KeyLength).CopyTo(sortedKeys.AsSpan(i * KeyLength, KeyLength));
+                    sortedOffsets[i] = offsets[source];
+                    sortedLengths[i] = payloadLengths[source];
+                    if (i > 0 && sortedKeys.AsSpan((i - 1) * KeyLength, KeyLength).SequenceEqual(sortedKeys.AsSpan(i * KeyLength, KeyLength)))
+                    {
+                        throw new InvalidDataException($"Index for {partition} partition contains a duplicate key.");
+                    }
+                }
+                return new PartitionIndex(sortedKeys, sortedOffsets, sortedLengths);
             }
 
             internal byte[] Read(Guid key, IndexEntry entry, int cacheLimit)
@@ -532,21 +707,35 @@ namespace OPEN_LRD.Persistence
                 }
                 lock (data)
                 {
-                    data.Position = entry.Offset;
-                    using BinaryReader reader = new BinaryReader(data, System.Text.Encoding.UTF8, true);
-                    byte[] recordKeyBytes = reader.ReadBytes(16);
-                    if (recordKeyBytes.Length != 16 || new Guid(recordKeyBytes) != key)
+                    byte[] payload;
+                    try
                     {
-                        throw new InvalidDataException("Record key does not match its offset index.");
+                        data.Position = entry.Offset;
+                        Span<byte> header = stackalloc byte[RecordHeaderLength];
+                        data.ReadExactly(header);
+                        if (new Guid(header.Slice(0, KeyLength)) != key)
+                        {
+                            throw new InvalidDataException("Record key does not match its offset index.");
+                        }
+                        int length = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(KeyLength, 4));
+                        if (length != entry.PayloadLength || length < 0 || length > MaximumRecordPayloadLength)
+                        {
+                            throw new InvalidDataException("Record length does not match its offset index or exceeds the payload limit.");
+                        }
+                        payload = new byte[length];
+                        data.ReadExactly(payload);
+                        Span<byte> checksum = stackalloc byte[4];
+                        data.ReadExactly(checksum);
+                        if (BinaryPrimitives.ReadUInt32LittleEndian(checksum) != Crc32(payload))
+                        {
+                            throw new InvalidDataException("Record payload has an invalid CRC32 checksum.");
+                        }
                     }
-                    int length = reader.ReadInt32();
-                    if (length != entry.PayloadLength || length < 0 || length > MaximumRecordPayloadLength)
-                        throw new InvalidDataException("Record length does not match its offset index or exceeds the payload limit.");
-                    byte[] payload = reader.ReadBytes(length);
-                    if (payload.Length != length || reader.ReadUInt32() != Crc32(payload))
+                    catch (EndOfStreamException exception)
                     {
-                        throw new InvalidDataException("Record payload is truncated or has an invalid CRC32 checksum.");
+                        throw new InvalidDataException("Record payload is truncated.", exception);
                     }
+
                     if (cacheLimit > 0)
                     {
                         cache.Add(key, payload);

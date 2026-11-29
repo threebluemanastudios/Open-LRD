@@ -1,7 +1,197 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace OPEN_LRD.Reasoning
 {
+    /// <summary>Per-assertion path cost. Effective cost is min(Base + Penalty, MaxCost).</summary>
+    public readonly struct LinkCost : IEquatable<LinkCost>
+    {
+        /// <summary>Base cost, finite and non-negative.</summary>
+        public double Base { get; }
+        /// <summary>Accumulated penalty, finite and non-negative.</summary>
+        public double Penalty { get; }
+
+        /// <summary>Creates a validated cost.</summary>
+        public LinkCost(double baseCost, double penalty)
+        {
+            if (!double.IsFinite(baseCost) || baseCost < 0.0) throw new ArgumentOutOfRangeException(nameof(baseCost), "Base cost must be finite and non-negative.");
+            if (!double.IsFinite(penalty) || penalty < 0.0) throw new ArgumentOutOfRangeException(nameof(penalty), "Penalty must be finite and non-negative.");
+            Base = baseCost;
+            Penalty = penalty;
+        }
+
+        /// <summary>Value equality.</summary>
+        public bool Equals(LinkCost other) => Base == other.Base && Penalty == other.Penalty;
+        /// <summary>Value equality.</summary>
+        public override bool Equals(object? obj) => obj is LinkCost other && Equals(other);
+        /// <summary>Hash code from both components.</summary>
+        public override int GetHashCode() => HashCode.Combine(Base, Penalty);
+    }
+
+    /// <summary>Parameters for path search and outcome feedback. Required; there are no hidden defaults.</summary>
+    public sealed class LinkLearningOptions
+    {
+        /// <summary>Creates validated options.</summary>
+        /// <param name="costWeight">Lambda: score of a path is sum(log w) - lambda * sum(cost). Finite, non-negative.</param>
+        /// <param name="maxCost">Cap on effective cost min(base + penalty, maxCost). Finite, positive.</param>
+        /// <param name="penaltyThreshold">Outcome below this adds a penalty step; otherwise penalties decay. In [0, 1].</param>
+        /// <param name="penaltyStep">Amount added to each path assertion's penalty on a low outcome. Finite, non-negative.</param>
+        /// <param name="penaltyDecay">Multiplier applied to penalties on a high outcome. In [0, 1].</param>
+        /// <param name="maxHops">Maximum number of links in a path. At least 1.</param>
+        /// <param name="maxRelaxations">Budget of edge relaxations per search. Search throws rather than return a partial answer. At least 1.</param>
+        public LinkLearningOptions(double costWeight, double maxCost, double penaltyThreshold, double penaltyStep,
+            double penaltyDecay, int maxHops, long maxRelaxations)
+        {
+            if (!double.IsFinite(costWeight) || costWeight < 0.0) throw new ArgumentOutOfRangeException(nameof(costWeight));
+            if (!double.IsFinite(maxCost) || maxCost <= 0.0) throw new ArgumentOutOfRangeException(nameof(maxCost));
+            if (!double.IsFinite(penaltyThreshold) || penaltyThreshold < 0.0 || penaltyThreshold > 1.0) throw new ArgumentOutOfRangeException(nameof(penaltyThreshold));
+            if (!double.IsFinite(penaltyStep) || penaltyStep < 0.0) throw new ArgumentOutOfRangeException(nameof(penaltyStep));
+            if (!double.IsFinite(penaltyDecay) || penaltyDecay < 0.0 || penaltyDecay > 1.0) throw new ArgumentOutOfRangeException(nameof(penaltyDecay));
+            if (maxHops < 1) throw new ArgumentOutOfRangeException(nameof(maxHops));
+            if (maxRelaxations < 1) throw new ArgumentOutOfRangeException(nameof(maxRelaxations));
+            CostWeight = costWeight;
+            MaxCost = maxCost;
+            PenaltyThreshold = penaltyThreshold;
+            PenaltyStep = penaltyStep;
+            PenaltyDecay = penaltyDecay;
+            MaxHops = maxHops;
+            MaxRelaxations = maxRelaxations;
+        }
+
+        /// <summary>Lambda in the path score.</summary>
+        public double CostWeight { get; }
+        /// <summary>Cap on effective per-assertion cost.</summary>
+        public double MaxCost { get; }
+        /// <summary>Outcome threshold for penalty step versus decay.</summary>
+        public double PenaltyThreshold { get; }
+        /// <summary>Penalty added on a low outcome.</summary>
+        public double PenaltyStep { get; }
+        /// <summary>Penalty multiplier on a high outcome.</summary>
+        public double PenaltyDecay { get; }
+        /// <summary>Maximum links per path.</summary>
+        public int MaxHops { get; }
+        /// <summary>Edge relaxation budget per search.</summary>
+        public long MaxRelaxations { get; }
+    }
+
+    /// <summary>One simple path from source to target, with its aggregate values.</summary>
+    public sealed class LinkPathCandidate
+    {
+        /// <summary>Creates a candidate. Assertion IDs and weights are in path order.</summary>
+        public LinkPathCandidate(IReadOnlyList<Guid> assertionIds, IReadOnlyList<double> weights, IReadOnlyList<double> costs)
+        {
+            if (assertionIds.Count == 0 || assertionIds.Count != weights.Count || assertionIds.Count != costs.Count)
+                throw new ArgumentException("A path needs one assertion, weight, and cost per link.");
+            AssertionIds = assertionIds.ToArray();
+            Weights = weights.ToArray();
+            Costs = costs.ToArray();
+            LogConfidence = Weights.Sum(Math.Log);
+            Cost = Costs.Sum();
+        }
+
+        /// <summary>Assertions in path order. Each appears once.</summary>
+        public IReadOnlyList<Guid> AssertionIds { get; }
+        /// <summary>Stored weights in path order, each in (0, 1].</summary>
+        public IReadOnlyList<double> Weights { get; }
+        /// <summary>Effective per-link costs in path order.</summary>
+        public IReadOnlyList<double> Costs { get; }
+        /// <summary>Sum of log weights, which is the log of path confidence.</summary>
+        public double LogConfidence { get; }
+        /// <summary>Sum of effective costs.</summary>
+        public double Cost { get; }
+        /// <summary>Number of links.</summary>
+        public int Hops => AssertionIds.Count;
+    }
+
+    /// <summary>Result of selecting the best path. Ties are sorted by the tie-break order and capped.</summary>
+    public sealed class LinkPathSearchResult
+    {
+        /// <summary>Creates a result.</summary>
+        public LinkPathSearchResult(LinkPathCandidate? best, IReadOnlyList<LinkPathCandidate> ties, bool truncated, double score)
+        {
+            Best = best;
+            Ties = ties;
+            Truncated = truncated;
+            Score = score;
+        }
+
+        /// <summary>Selected path, or null when no path exists.</summary>
+        public LinkPathCandidate? Best { get; }
+        /// <summary>Paths tied with the best within tolerance, in tie-break order, up to the cap.</summary>
+        public IReadOnlyList<LinkPathCandidate> Ties { get; }
+        /// <summary>True when more paths tied than the cap allowed.</summary>
+        public bool Truncated { get; }
+        /// <summary>Best path score, sum(log w) - lambda * sum(cost).</summary>
+        public double Score { get; }
+    }
+
+    /// <summary>Outcome of applying feedback to the selected path.</summary>
+    public sealed class LinkFeedbackResult
+    {
+        /// <summary>Creates a result.</summary>
+        public LinkFeedbackResult(bool applied, LinkPathSearchResult search, double confidence, double loss)
+        {
+            Applied = applied;
+            Search = search;
+            Confidence = confidence;
+            Loss = loss;
+        }
+
+        /// <summary>True when a path existed and its weights and penalties were committed.</summary>
+        public bool Applied { get; }
+        /// <summary>Search result, including all tied paths.</summary>
+        public LinkPathSearchResult Search { get; }
+        /// <summary>Path confidence before the update.</summary>
+        public double Confidence { get; }
+        /// <summary>Loss before the update.</summary>
+        public double Loss { get; }
+    }
+
+    /// <summary>Pure path selection (BP-4 and BP-5). No graph access.</summary>
+    public static class LinkPathSelection
+    {
+        /// <summary>Tolerance for treating two path scores as tied.</summary>
+        public const double TieTolerance = 1e-9;
+
+        /// <summary>
+        /// Chooses the best candidate by score = log confidence - lambda * cost. Candidates within
+        /// <see cref="TieTolerance"/> of the best are ties. Ties sort by fewest hops, then by lexicographic
+        /// assertion IDs; the first one is Best. At most <paramref name="tieCap"/> ties are returned.
+        /// </summary>
+        public static LinkPathSearchResult Select(IReadOnlyList<LinkPathCandidate> candidates, double costWeight, int tieCap)
+        {
+            ArgumentNullException.ThrowIfNull(candidates);
+            if (tieCap < 1) throw new ArgumentOutOfRangeException(nameof(tieCap));
+            if (candidates.Count == 0) return new LinkPathSearchResult(null, Array.Empty<LinkPathCandidate>(), false, double.NegativeInfinity);
+
+            double best = candidates.Max(c => Score(c, costWeight));
+            List<LinkPathCandidate> ties = candidates
+                .Where(c => Score(c, costWeight) >= best - TieTolerance)
+                .ToList();
+            ties.Sort(CompareTieBreak);
+            bool truncated = ties.Count > tieCap;
+            List<LinkPathCandidate> capped = ties.Take(tieCap).ToList();
+            return new LinkPathSearchResult(capped[0], capped, truncated, best);
+        }
+
+        /// <summary>Score of one path: sum(log w) - lambda * sum(cost).</summary>
+        public static double Score(LinkPathCandidate candidate, double costWeight) =>
+            candidate.LogConfidence - costWeight * candidate.Cost;
+
+        private static int CompareTieBreak(LinkPathCandidate left, LinkPathCandidate right)
+        {
+            int byHops = left.Hops.CompareTo(right.Hops);
+            if (byHops != 0) return byHops;
+            for (int index = 0; index < left.Hops; index++)
+            {
+                int byId = left.AssertionIds[index].CompareTo(right.AssertionIds[index]);
+                if (byId != 0) return byId;
+            }
+            return 0;
+        }
+    }
+
     /// <summary>
     /// Pure math for link-weight learning along a path (BP-3). No graph access.
     /// Path confidence c = product of weights w_i, loss L = 1/2 (c - y)^2, and

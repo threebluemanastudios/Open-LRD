@@ -10,6 +10,40 @@ namespace OPEN_LRD.SmokeTests
 
         private static void Main(string[] args)
         {
+            int benchmarkIndex = Array.FindIndex(args, arg => string.Equals(arg, "--store-bench", StringComparison.OrdinalIgnoreCase));
+            if (benchmarkIndex >= 0)
+            {
+                int senseCount = args.Length > benchmarkIndex + 1 && int.TryParse(args[benchmarkIndex + 1], out int parsedCount) ? parsedCount : 1_000_000;
+                int iterations = args.Length > benchmarkIndex + 2 && int.TryParse(args[benchmarkIndex + 2], out int parsedIterations) ? parsedIterations : 5;
+                StoreLoadBenchmark.Run(senseCount, iterations);
+                return;
+            }
+
+            int mergeIndex = Array.FindIndex(args, arg => string.Equals(arg, "--merge-bench", StringComparison.OrdinalIgnoreCase));
+            if (mergeIndex >= 0)
+            {
+                int senses = args.Length > mergeIndex + 1 && int.TryParse(args[mergeIndex + 1], out int parsedSenses) ? parsedSenses : 500_000;
+                int runs = args.Length > mergeIndex + 2 && int.TryParse(args[mergeIndex + 2], out int parsedRuns) ? parsedRuns : 3;
+                MergeLoadBenchmark.Run(senses, runs);
+                return;
+            }
+
+            int recalcIndex = Array.FindIndex(args, arg => string.Equals(arg, "--recalc-bench", StringComparison.OrdinalIgnoreCase));
+            if (recalcIndex >= 0)
+            {
+                int senses = args.Length > recalcIndex + 1 && int.TryParse(args[recalcIndex + 1], out int parsedSenses) ? parsedSenses : 200;
+                int perSense = args.Length > recalcIndex + 2 && int.TryParse(args[recalcIndex + 2], out int parsedPer) ? parsedPer : 2;
+                int calls = args.Length > recalcIndex + 3 && int.TryParse(args[recalcIndex + 3], out int parsedCalls) ? parsedCalls : 20;
+                RecalcBenchmark.Run(senses, perSense, calls);
+                return;
+            }
+
+            if (Array.Exists(args, arg => string.Equals(arg, "--link-path-bench", StringComparison.OrdinalIgnoreCase)))
+            {
+                CoreNodeGraphTests.RunLinkPathBenchmark();
+                return;
+            }
+
             bool runScaleGate = Array.Exists(args, arg =>
                 string.Equals(arg, "--scale-gate", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(arg, "--scale", StringComparison.OrdinalIgnoreCase)) ||
@@ -51,6 +85,7 @@ namespace OPEN_LRD.SmokeTests
             LinkLearningTests.RunAll();
             PhysicsSimTests.RunAll();
             ReasoningInferenceTests.RunAll();
+            RcDecoderTests.RunAll();
 
             Console.WriteLine($"{passed} passed, {failed} failed");
             Environment.ExitCode = failed == 0 ? 0 : 1;

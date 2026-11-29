@@ -43,6 +43,22 @@ namespace OPEN_LRD.Foundations
             }
         }
 
+        /// <summary>
+        /// Rebuilds a conversation from a checkpoint. Skips the registry check that public constructors apply,
+        /// because the record is already the registered state being loaded.
+        /// </summary>
+        internal ConversationText(Guid conversationId, Dictionary<UInt128, string> textArray, bool fromCheckpoint)
+        {
+            if (!fromCheckpoint) throw new ArgumentException("Use the public constructors for new conversations.", nameof(fromCheckpoint));
+            if (conversationId == Guid.Empty) throw new ArgumentException("Conversation identifiers cannot be Guid.Empty.", nameof(conversationId));
+            ArgumentNullException.ThrowIfNull(textArray);
+            KeyValuePair<UInt128, string>[] snapshot = textArray.ToArray();
+            ValidateTextEntries(snapshot, nameof(textArray));
+            this.conversationId = conversationId;
+            this.textArray = snapshot.ToDictionary(entry => entry.Key, entry => entry.Value);
+            SetNextIdFromExistingKeys(snapshot.Select(entry => entry.Key).DefaultIfEmpty().Max());
+        }
+
         public void AddText(string text)
         {
             ArgumentNullException.ThrowIfNull(text);

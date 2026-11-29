@@ -42,6 +42,21 @@ namespace OPEN_LRD.Foundations
             }
         }
 
+        /// <summary>
+        /// Rebuilds a conversation from a checkpoint. Skips the registry check that public constructors apply,
+        /// because the record is already the registered state being loaded.
+        /// </summary>
+        internal ConversationSymbolic(Guid conversationId, Dictionary<UInt128, List<Guid>> symbolicArray, bool fromCheckpoint)
+        {
+            if (!fromCheckpoint) throw new ArgumentException("Use the public constructors for new conversations.", nameof(fromCheckpoint));
+            if (conversationId == Guid.Empty) throw new ArgumentException("Conversation identifiers cannot be Guid.Empty.", nameof(conversationId));
+            ArgumentNullException.ThrowIfNull(symbolicArray);
+            KeyValuePair<UInt128, List<Guid>>[] snapshot = SnapshotAndValidate(symbolicArray, nameof(symbolicArray));
+            this.conversationId = conversationId;
+            this.symbolicArray = snapshot.ToDictionary(entry => entry.Key, entry => new List<Guid>(entry.Value));
+            SetNextIdFromExistingKeys(snapshot.Select(entry => entry.Key).DefaultIfEmpty().Max());
+        }
+
         public void AddSymbolic(List<Guid> symbols)
         {
             ArgumentNullException.ThrowIfNull(symbols);

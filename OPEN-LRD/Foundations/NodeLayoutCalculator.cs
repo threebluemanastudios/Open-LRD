@@ -89,13 +89,16 @@ namespace OPEN_LRD.Foundations
             ArgumentNullException.ThrowIfNull(splitKinds);
             ArgumentNullException.ThrowIfNull(options);
 
-            Dictionary<Guid, string> nodeBuckets = new Dictionary<Guid, string>();
+            // Sorted once; every pass below iterates this array instead of re-sorting the snapshot dictionary.
+            KeyValuePair<Guid, NodeDerivationSnapshot>[] ordered = SortByKey(snapshots);
+
+            Dictionary<Guid, string> nodeBuckets = new Dictionary<Guid, string>(ordered.Length);
             Dictionary<string, int> nodeCounts = new Dictionary<string, int>();
             Dictionary<string, int> internalLinkCounts = new Dictionary<string, int>();
             HashSet<(string Bucket, Guid AssertionId)> countedInternalAssertions = new HashSet<(string, Guid)>();
             HashSet<NodeTargetKind> splitSet = new HashSet<NodeTargetKind>(splitKinds);
 
-            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in snapshots.OrderBy(pair => pair.Key))
+            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in ordered)
             {
                 NodeDerivationSnapshot snapshot = entry.Value;
                 bool? trust = splitSet.Contains(snapshot.TargetKind) ? snapshot.IsTrusted : null;
@@ -105,12 +108,13 @@ namespace OPEN_LRD.Foundations
                 nodeCounts[key] = count + 1;
             }
 
-            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in snapshots.OrderBy(pair => pair.Key))
+            // Counts distinct (bucket, assertion) pairs for internal links. The result does not depend on the
+            // order links are visited, so no per-node sort is needed.
+            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in ordered)
             {
                 NodeDerivationSnapshot snapshot = entry.Value;
                 if (!nodeBuckets.TryGetValue(snapshot.NodeId, out string? sourceBucket)) continue;
-                foreach (NodeDerivationLink link in snapshot.Links.OrderBy(value => value.AssertionId)
-                             .ThenBy(value => value.OtherNodeId).ThenBy(value => value.RelationType))
+                foreach (NodeDerivationLink link in snapshot.Links)
                 {
                     if (!nodeBuckets.TryGetValue(link.OtherNodeId, out string? targetBucket)) continue;
                     if (sourceBucket != targetBucket) continue;
@@ -158,9 +162,9 @@ namespace OPEN_LRD.Foundations
 
             AssignBucketCenters(groups, buckets);
             Dictionary<string, NodeLayoutBucket> bucketByKey = buckets.ToDictionary(bucket => bucket.Key);
-            Dictionary<Guid, Vector3> positions = new Dictionary<Guid, Vector3>();
+            Dictionary<Guid, Vector3> positions = new Dictionary<Guid, Vector3>(ordered.Length);
 
-            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in snapshots.OrderBy(pair => pair.Key))
+            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in ordered)
             {
                 NodeDerivationSnapshot snapshot = entry.Value;
                 NodeLayoutBucket bucket = bucketByKey[nodeBuckets[entry.Key]];
@@ -170,15 +174,25 @@ namespace OPEN_LRD.Foundations
                 positions[entry.Key] = ClampToSphere(bucket.Center + offset, bucket.Center, bucket.Radius * PositionFill - size);
             }
 
-            ApplyNeighborPasses(snapshots, positions, bucketByKey, nodeBuckets, options, sizes);
-            if (snapshots.Count <= MaxNodesForQuadraticRefinement)
+            ApplyNeighborPasses(ordered, positions, bucketByKey, nodeBuckets, options, sizes);
+            if (ordered.Length <= MaxNodesForQuadraticRefinement)
             {
-                ApplySpacingPasses(snapshots, positions, bucketByKey, nodeBuckets, sizes);
-                ApplyLinkClearancePasses(snapshots, positions, bucketByKey, nodeBuckets, options, sizes);
+                ApplySpacingPasses(ordered, positions, bucketByKey, nodeBuckets, sizes);
+                ApplyLinkClearancePasses(ordered, positions, bucketByKey, nodeBuckets, options, sizes);
             }
-            ApplyFinalClamp(snapshots, positions, bucketByKey, nodeBuckets, sizes);
+            ApplyFinalClamp(ordered, positions, bucketByKey, nodeBuckets, sizes);
 
             return new NodeLayoutResult(positions, buckets, nodeBuckets, CoreAnchor);
+        }
+
+        private static KeyValuePair<Guid, NodeDerivationSnapshot>[] SortByKey(
+            IReadOnlyDictionary<Guid, NodeDerivationSnapshot> snapshots)
+        {
+            KeyValuePair<Guid, NodeDerivationSnapshot>[] ordered = new KeyValuePair<Guid, NodeDerivationSnapshot>[snapshots.Count];
+            int index = 0;
+            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in snapshots) ordered[index++] = entry;
+            Array.Sort(ordered, static (left, right) => left.Key.CompareTo(right.Key));
+            return ordered;
         }
 
         internal static string BucketKey(NodeTargetKind kind, bool? isTrusted)
@@ -224,8 +238,9 @@ namespace OPEN_LRD.Foundations
                 bool groupPlaced = false;
                 for (int attempt = 0; attempt < 512; attempt++)
                 {
-                    Vector3[] centers = group.Definitions
-                        .Select(definition => CoreAnchor + definition.Direction * distance).ToArray();
+                    Vector3[] centers = new Vector3[group.Definitions.Length];
+                    for (int i = 0; i < centers.Length; i++)
+                        centers[i] = CoreAnchor + group.Definitions[i].Direction * distance;
                     double overlap = 0.0;
 
                     for (int i = 0; i < group.Definitions.Length; i++)
@@ -273,17 +288,19 @@ namespace OPEN_LRD.Foundations
         }
 
         private static void ApplyNeighborPasses(
-            IReadOnlyDictionary<Guid, NodeDerivationSnapshot> snapshots,
+            KeyValuePair<Guid, NodeDerivationSnapshot>[] ordered,
             Dictionary<Guid, Vector3> positions,
             IReadOnlyDictionary<string, NodeLayoutBucket> buckets,
             IReadOnlyDictionary<Guid, string> nodeBuckets,
             NodeLayoutOptions options,
             IReadOnlyDictionary<Guid, double> sizes)
         {
+            Dictionary<Guid, Vector3> previous = new Dictionary<Guid, Vector3>(positions.Count);
             for (int pass = 0; pass < 2; pass++)
             {
-                Dictionary<Guid, Vector3> previous = new Dictionary<Guid, Vector3>(positions);
-                foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in snapshots.OrderBy(pair => pair.Key))
+                previous.Clear();
+                foreach (KeyValuePair<Guid, Vector3> position in positions) previous[position.Key] = position.Value;
+                foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in ordered)
                 {
                     NodeDerivationSnapshot snapshot = entry.Value;
                     Vector3 weightedSum = Vector3.Zero;
@@ -306,36 +323,44 @@ namespace OPEN_LRD.Foundations
         }
 
         private static void ApplySpacingPasses(
-            IReadOnlyDictionary<Guid, NodeDerivationSnapshot> snapshots,
+            KeyValuePair<Guid, NodeDerivationSnapshot>[] ordered,
             Dictionary<Guid, Vector3> positions,
             IReadOnlyDictionary<string, NodeLayoutBucket> buckets,
             IReadOnlyDictionary<Guid, string> nodeBuckets,
             IReadOnlyDictionary<Guid, double> sizes)
         {
+            // Bucket membership and sizes do not change between passes, so both are resolved once.
+            List<(string Key, NodeLayoutBucket Bucket, Guid[] Ids, double[] Sizes)> groups = new();
+            foreach (IGrouping<string, KeyValuePair<Guid, NodeDerivationSnapshot>> bucketNodes in ordered
+                         .GroupBy(pair => nodeBuckets[pair.Key])
+                         .OrderBy(group => group.Key))
+            {
+                Guid[] ids = bucketNodes.Select(pair => pair.Key).ToArray();
+                double[] idSizes = new double[ids.Length];
+                for (int i = 0; i < ids.Length; i++)
+                    idSizes[i] = sizes.TryGetValue(ids[i], out double value) ? Math.Max(0.1, value) : 1.0;
+                groups.Add((bucketNodes.Key, buckets[bucketNodes.Key], ids, idSizes));
+            }
+
             for (int pass = 0; pass < 4; pass++)
             {
-                foreach (IGrouping<string, KeyValuePair<Guid, NodeDerivationSnapshot>> bucketNodes in snapshots
-                             .OrderBy(pair => pair.Key)
-                             .GroupBy(pair => nodeBuckets[pair.Key])
-                             .OrderBy(group => group.Key))
+                foreach ((string key, NodeLayoutBucket bucket, Guid[] ids, double[] idSizes) in groups)
                 {
-                    NodeLayoutBucket bucket = buckets[bucketNodes.Key];
-                    List<Guid> ids = bucketNodes.Select(pair => pair.Key).ToList();
-                    for (int i = 0; i < ids.Count; i++)
+                    for (int i = 0; i < ids.Length; i++)
                     {
-                        for (int j = i + 1; j < ids.Count; j++)
+                        for (int j = i + 1; j < ids.Length; j++)
                         {
                             Guid firstId = ids[i];
                             Guid secondId = ids[j];
-                            double firstSize = sizes.TryGetValue(firstId, out double firstValue) ? Math.Max(0.1, firstValue) : 1.0;
-                            double secondSize = sizes.TryGetValue(secondId, out double secondValue) ? Math.Max(0.1, secondValue) : 1.0;
+                            double firstSize = idSizes[i];
+                            double secondSize = idSizes[j];
                             double required = SpacingFactor * (firstSize + secondSize) + 0.4;
                             Vector3 delta = positions[secondId] - positions[firstId];
                             double distance = delta.Length();
                             if (distance >= required) continue;
                             Vector3 direction = distance > 1e-9
                                 ? delta / distance
-                                : DeterministicDirection(bucketNodes.Key, firstId, secondId);
+                                : DeterministicDirection(key, firstId, secondId);
                             double move = (required - distance) / 2.0;
                             positions[firstId] = ClampToSphere(positions[firstId] - direction * move, bucket.Center,
                                 bucket.Radius * PositionFill - firstSize);
@@ -348,7 +373,7 @@ namespace OPEN_LRD.Foundations
         }
 
         private static void ApplyLinkClearancePasses(
-            IReadOnlyDictionary<Guid, NodeDerivationSnapshot> snapshots,
+            KeyValuePair<Guid, NodeDerivationSnapshot>[] ordered,
             Dictionary<Guid, Vector3> positions,
             IReadOnlyDictionary<string, NodeLayoutBucket> buckets,
             IReadOnlyDictionary<Guid, string> nodeBuckets,
@@ -357,7 +382,7 @@ namespace OPEN_LRD.Foundations
         {
             Dictionary<(Guid AssertionId, Guid First, Guid Second), NodeDerivationLink> uniqueLinks =
                 new Dictionary<(Guid, Guid, Guid), NodeDerivationLink>();
-            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in snapshots.OrderBy(pair => pair.Key))
+            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in ordered)
             {
                 foreach (NodeDerivationLink link in entry.Value.Links)
                 {
@@ -367,20 +392,20 @@ namespace OPEN_LRD.Foundations
                 }
             }
 
-            List<KeyValuePair<(Guid AssertionId, Guid First, Guid Second), NodeDerivationLink>> ordered =
+            List<KeyValuePair<(Guid AssertionId, Guid First, Guid Second), NodeDerivationLink>> orderedLinks =
                 uniqueLinks.OrderBy(pair => pair.Key.First).ThenBy(pair => pair.Key.Second)
                     .ThenBy(pair => pair.Key.AssertionId).ToList();
 
             for (int pass = 0; pass < 2; pass++)
             {
-                foreach (KeyValuePair<(Guid AssertionId, Guid First, Guid Second), NodeDerivationLink> item in ordered)
+                foreach (KeyValuePair<(Guid AssertionId, Guid First, Guid Second), NodeDerivationLink> item in orderedLinks)
                 {
                     if (!positions.TryGetValue(item.Key.First, out Vector3 start) ||
                         !positions.TryGetValue(item.Key.Second, out Vector3 end))
                     {
                         continue;
                     }
-                    foreach (KeyValuePair<Guid, NodeDerivationSnapshot> node in snapshots.OrderBy(pair => pair.Key))
+                    foreach (KeyValuePair<Guid, NodeDerivationSnapshot> node in ordered)
                     {
                         Guid otherId = node.Key;
                         if (otherId == item.Key.First || otherId == item.Key.Second) continue;
@@ -402,13 +427,13 @@ namespace OPEN_LRD.Foundations
         }
 
         private static void ApplyFinalClamp(
-            IReadOnlyDictionary<Guid, NodeDerivationSnapshot> snapshots,
+            KeyValuePair<Guid, NodeDerivationSnapshot>[] ordered,
             Dictionary<Guid, Vector3> positions,
             IReadOnlyDictionary<string, NodeLayoutBucket> buckets,
             IReadOnlyDictionary<Guid, string> nodeBuckets,
             IReadOnlyDictionary<Guid, double> sizes)
         {
-            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in snapshots.OrderBy(pair => pair.Key))
+            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in ordered)
             {
                 NodeLayoutBucket bucket = buckets[nodeBuckets[entry.Key]];
                 double size = sizes.TryGetValue(entry.Key, out double value) ? Math.Max(0.1, value) : 1.0;
@@ -420,8 +445,8 @@ namespace OPEN_LRD.Foundations
         private static Vector3 SampleInSphere(string bucketKey, Guid nodeId, Vector3 center, double radius)
         {
             ulong first = StableHash(bucketKey, nodeId);
-            ulong second = StableHash(bucketKey + ":polar", nodeId);
-            ulong third = StableHash(bucketKey + ":radius", nodeId);
+            ulong second = StableHash(bucketKey, ":polar", nodeId);
+            ulong third = StableHash(bucketKey, ":radius", nodeId);
             double azimuth = UnitInterval(first) * Math.PI * 2.0;
             double polar = UnitInterval(second) * 2.0 - 1.0;
             double distance = Math.Cbrt(UnitInterval(third)) * radius * PositionFill;
@@ -431,7 +456,7 @@ namespace OPEN_LRD.Foundations
 
         private static Vector3 DeterministicDirection(string bucketKey, Guid first, Guid second)
         {
-            ulong hash = StableHash(bucketKey + ":direction", first) ^ StableHash(bucketKey + ":direction", second);
+            ulong hash = StableHash(bucketKey, ":direction", first) ^ StableHash(bucketKey, ":direction", second);
             double x = UnitInterval(hash) * 2.0 - 1.0;
             double y = UnitInterval(hash ^ 0x9E3779B97F4A7C15UL) * 2.0 - 1.0;
             double z = UnitInterval(hash ^ 0xC2B2AE3D27D4EB4FUL) * 2.0 - 1.0;
@@ -458,22 +483,42 @@ namespace OPEN_LRD.Foundations
             return start + segment * clamped;
         }
 
-        private static ulong StableHash(string value, Guid id)
+        private const ulong FnvOffset = 14695981039346656037UL;
+        private const ulong FnvPrime = 1099511628211UL;
+
+        // FNV-1a over UTF-8(value) followed by the 16 bytes of id. The two-part overload hashes
+        // UTF-8(prefix) then UTF-8(suffix), which equals hashing UTF-8(prefix + suffix) for these ASCII keys,
+        // so no concatenated string is built.
+        private static ulong StableHash(string value, Guid id) => StableHash(value, string.Empty, id);
+
+        private static ulong StableHash(string prefix, string suffix, Guid id)
         {
-            const ulong offset = 14695981039346656037UL;
-            const ulong prime = 1099511628211UL;
-            ulong hash = offset;
-            foreach (byte valueByte in Encoding.UTF8.GetBytes(value))
-            {
-                hash ^= valueByte;
-                hash *= prime;
-            }
-            foreach (byte idByte in id.ToByteArray())
+            ulong hash = FnvOffset;
+            hash = HashText(hash, prefix);
+            hash = HashText(hash, suffix);
+            Span<byte> idBytes = stackalloc byte[16];
+            id.TryWriteBytes(idBytes);
+            foreach (byte idByte in idBytes)
             {
                 hash ^= idByte;
-                hash *= prime;
+                hash *= FnvPrime;
             }
             return hash == 0UL ? 0x9E3779B97F4A7C15UL : hash;
+        }
+
+        private static ulong HashText(ulong hash, string text)
+        {
+            if (text.Length == 0) return hash;
+            Span<byte> utf8 = text.Length <= 128
+                ? stackalloc byte[Encoding.UTF8.GetMaxByteCount(text.Length)]
+                : new byte[Encoding.UTF8.GetMaxByteCount(text.Length)];
+            int written = Encoding.UTF8.GetBytes(text, utf8);
+            for (int i = 0; i < written; i++)
+            {
+                hash ^= utf8[i];
+                hash *= FnvPrime;
+            }
+            return hash;
         }
 
         private static double UnitInterval(ulong hash)

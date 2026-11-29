@@ -112,6 +112,16 @@ namespace OPEN_LRD.Foundations
             return sense;
         }
 
+        /// <summary>
+        /// Stages free text as untrusted symbols, words, and one sentence (in that order) and returns the sentence ID.
+        /// Reuses trusted or already-staged matches. Callers that need atomicity must undo new untrusted entries on failure.
+        /// </summary>
+        internal static Guid StageText(string text, Guid? senseId = null)
+        {
+            ArgumentNullException.ThrowIfNull(text);
+            return ResolveSentence(text, ResolveSense(senseId));
+        }
+
         /// <summary>Resolves a row to a sentence Guid: trusted match, then staged match, then a newly staged sentence.</summary>
         private static Guid ResolveSentence(string row, Guid sense)
         {

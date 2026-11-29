@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using OPEN_LRD.Foundations;
+using OPEN_LRD.Reasoning;
 using OPEN_LRD.Skills;
 
 namespace OPEN_LRD.SmokeTests
@@ -35,6 +36,10 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Subgraph identity collisions do not partially promote", SubgraphIdentityCollisionsAreAtomic());
             Program.Run("Trusted graph membership and link lifecycle are hardened", TrustedMembershipAndLinkLifecycleAreHardened());
             Program.Run("Reasoning links support provenance and validity queries", ReasoningLinksSupportProvenanceAndTimeQueries());
+            Program.Run("Link path search, penalties, and outcome feedback (BP-4 to BP-6)", LinkPathSearchPenaltiesAndFeedback());
+            Program.Run("Link path search matches exhaustive simple-path enumeration", LinkPathSearchMatchesExhaustiveEnumeration());
+            Program.Run("Reasoning Cache final answers stage untrusted only and reject bad input", RcAnswerStagesUntrustedOnly());
+            Program.Run("Link path search honors the hop limit, tie cap, and assertion-once rule", LinkPathSearchEdgeCases());
             Program.Run("Paged link and by-target queries return deterministic pages", PagedLinkAndTargetQueriesAreDeterministic());
             Program.Run("Link removal keeps the skills graph synchronized", LinkRemovalKeepsSkillsGraphSynchronized());
             Program.Run("Conversation and function APIs return validated snapshots", ConversationAndFunctionApisAreHardened());
@@ -737,6 +742,35 @@ namespace OPEN_LRD.SmokeTests
                 Program.Assert(core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning).Count == customReasoningAfterFailure + 2,
                     "successful reasoning batches should atomically commit all assertions");
 
+                // BP-2: staged weight updates apply atomically with the batch and roll back with it.
+                using (LRD_Core.ReasoningWriteBatch nanBatch = core.BeginReasoningWriteBatch())
+                {
+                    Program.AssertThrows<ArgumentOutOfRangeException>(() =>
+                        nanBatch.StageLinkWeightUpdate(reasoningAssertionId, double.NaN),
+                        "staged weights must be finite");
+                }
+                Program.AssertThrows<ArgumentOutOfRangeException>(() => _ = new LinkCost(-1.0, 0.0),
+                    "link costs must be non-negative");
+                using (LRD_Core.ReasoningWriteBatch weightBatch = core.BeginReasoningWriteBatch())
+                {
+                    weightBatch.StageLinkWeightUpdate(reasoningAssertionId, 0.35, new LinkCost(0.5, 0.25));
+                    weightBatch.Commit();
+                }
+                Program.Assert(core.GetAllTrustedLinks(NodeRelationType.Synonym, NodeLinkOrigin.Reasoning,
+                        "researcher", 0.0, now).All(link => Math.Abs(link.Weight - 0.35) < 1e-12),
+                    "a committed staged weight update should apply to both symmetric edges");
+                using (LRD_Core.ReasoningWriteBatch rollbackBatch = core.BeginReasoningWriteBatch())
+                {
+                    rollbackBatch.StageLinkWeightUpdate(reasoningAssertionId, 0.05);
+                    rollbackBatch.AddReasoningLink(firstNodeId, secondNodeId, NodeRelationType.Custom, 0.6, "weight-rollback-bad", "r");
+                    rollbackBatch.AddReasoningLink(Guid.NewGuid(), secondNodeId, NodeRelationType.Custom, 0.6, "weight-rollback-invalid");
+                    Program.AssertThrows<InvalidOperationException>(rollbackBatch.Commit,
+                        "a failing batch should abort when it includes a staged weight update");
+                }
+                Program.Assert(core.GetAllTrustedLinks(NodeRelationType.Synonym, NodeLinkOrigin.Reasoning,
+                        "researcher", 0.0, now).All(link => Math.Abs(link.Weight - 0.35) < 1e-12),
+                    "a failed batch should roll back staged weight updates");
+
                 // Two-phase ReasoningTransaction staging boxes, nodes, and links atomically + epoch snapshot isolation
                 TrustedKnowledgeGraphSnapshot preTxSnapshot = core.BuildTrustedKnowledgeGraphSnapshot();
                 long epochBeforeTx = core.CurrentGraphEpoch;
@@ -922,14 +956,28 @@ namespace OPEN_LRD.SmokeTests
         private const double ScaleFullPresentationRecalcBudgetMs = 1000.0;
         private const double ScaleCheckpointWriteBudgetMs = 5000.0;
 
-        internal static Action RunSeededScaleCalibrationGate(int targetNodeCount = 10_000, int targetLinkCount = 100_000)
+        /// <summary>Runs the seeded scale gate across several graph sizes and seeds for link-path search timing.</summary>
+        internal static void RunLinkPathBenchmark()
+        {
+            (int Nodes, int Links)[] sizes = { (1_000, 10_000), (5_000, 50_000), (10_000, 100_000), (20_000, 200_000) };
+            int[] seeds = { 42, 7, 99 };
+            foreach ((int nodes, int links) in sizes)
+            {
+                foreach (int seed in seeds)
+                {
+                    RunSeededScaleCalibrationGate(nodes, links, seed, enforceBudgets: false)();
+                }
+            }
+        }
+
+        internal static Action RunSeededScaleCalibrationGate(int targetNodeCount = 10_000, int targetLinkCount = 100_000, int seed = 42, bool enforceBudgets = true)
         {
             return () =>
             {
                 LRD_Core core = LRD_Core.Instance;
                 ResetCore();
                 int baselineLinkCount = core.GetTrustedLinkCount();
-                Random rng = new Random(42);
+                Random rng = new Random(seed);
                 string directory = Path.Combine(Path.GetTempPath(), "open-lrd-scale-gate-" + Guid.NewGuid().ToString("N"));
                 try
                 {
@@ -983,6 +1031,39 @@ namespace OPEN_LRD.SmokeTests
                     Program.Assert(core.GetTrustedLinkCount() - baselineLinkCount == targetLinkCount,
                         $"Scale gate should add exactly {targetLinkCount} seeded links on top of the baseline.");
 
+                    // Link path search latency on the seeded graph (MaxHops 6, Yen K = 17), reported as averages per search.
+                    LinkLearningOptions searchOptions = new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 6, 200_000_000);
+                    Stopwatch bestWatch = new Stopwatch();
+                    Stopwatch yenWatch = new Stopwatch();
+                    int searches = 0, found = 0, truncatedCount = 0, maximumTies = 0;
+                    for (int attempt = 0; attempt < 20; attempt++)
+                    {
+                        Guid from = nodeIds[rng.Next(nodeIds.Count)];
+                        Guid to = nodeIds[rng.Next(nodeIds.Count)];
+                        if (from == to) continue;
+                        searches++;
+                        bestWatch.Start();
+                        LinkPathSearchResult result = core.FindBestLinkPath(from, to, searchOptions);
+                        bestWatch.Stop();
+                        if (result.Best != null) found++;
+                        if (result.Truncated) truncatedCount++;
+                        maximumTies = Math.Max(maximumTies, result.Ties.Count);
+                    }
+                    // Comparison timing with MaxHops 2, which bounds the search space. Not the same workload as bestPathMsAvg.
+                    for (int attempt = 0; attempt < 20; attempt++)
+                    {
+                        Guid from = nodeIds[rng.Next(nodeIds.Count)];
+                        Guid to = nodeIds[rng.Next(nodeIds.Count)];
+                        if (from == to) continue;
+                        yenWatch.Start();
+                        core.FindBestLinkPath(from, to, new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 2, 200_000_000));
+                        yenWatch.Stop();
+                    }
+                    Console.WriteLine($"PERF link-path search nodes={targetNodeCount} links={targetLinkCount} seed={seed} searches={searches} " +
+                        $"found={found} truncated={truncatedCount} maxTies={maximumTies} " +
+                        $"searchMsAvg={bestWatch.Elapsed.TotalMilliseconds / Math.Max(1, searches):F2} " +
+                        $"maxHops2MsAvg={yenWatch.Elapsed.TotalMilliseconds / Math.Max(1, searches):F2}");
+
                     // 1. O(1) link lookup & reverse provenance lookup
                     Stopwatch provenanceLookupTimer = Stopwatch.StartNew();
                     List<NodeLink> byProvenance = core.GetTrustedLinksByProvenanceTarget(primarySourceId);
@@ -1028,8 +1109,11 @@ namespace OPEN_LRD.SmokeTests
                     AddBudgetViolation(violations, "incremental link weight update", incrementalMs, ScaleIncrementalUpdateBudgetMs * multiplier);
                     AddBudgetViolation(violations, "full presentation recalculation", fullRecalcMs, ScaleFullPresentationRecalcBudgetMs * multiplier);
                     AddBudgetViolation(violations, "checkpoint write", checkpointMs, ScaleCheckpointWriteBudgetMs * multiplier);
-                    Program.Assert(violations.Count == 0,
-                        "Scale gate budget exceeded: " + string.Join("; ", violations));
+                    if (enforceBudgets)
+                    {
+                        Program.Assert(violations.Count == 0,
+                            "Scale gate budget exceeded: " + string.Join("; ", violations));
+                    }
                 }
                 finally
                 {
@@ -1143,6 +1227,294 @@ namespace OPEN_LRD.SmokeTests
             {
                 violations.Add($"{operation} took {measuredMs:F3}ms (budget {budgetMs:F1}ms)");
             }
+        }
+
+        private static Action RcAnswerStagesUntrustedOnly()
+        {
+            return () =>
+            {
+                LRD_Core core = LRD_Core.Instance;
+                core.ResetCore();
+                core.InitializeCore();
+                Guid sessionId = Guid.NewGuid();
+                Program.Assert(core.AddRcSession(new RcSession(sessionId, new[]
+                    { new RcTurn(Guid.NewGuid(), RcTurnKind.Reasoning, "think", 1, 1, "boxed", null) })),
+                    "Session should be added before staging an answer.");
+
+                int trustedNodesBefore = core.GetTrustedNodeCount();
+                int trustedSentencesBefore = core.GetTrustedNodeIds(NodeTargetKind.Sentence).Count;
+                Guid sentenceId = core.StageRcAnswer(sessionId, "x4");
+                Program.Assert(core.GetUntrustedSentenceBox(sentenceId) != null,
+                    "The answer should be staged as an untrusted sentence.");
+                Program.Assert(core.GetTrustedSentenceBox(sentenceId) == null,
+                    "The answer must not be trusted by staging.");
+                Program.Assert(core.GetTrustedNodeCount() == trustedNodesBefore &&
+                    core.GetTrustedNodeIds(NodeTargetKind.Sentence).Count == trustedSentencesBefore,
+                    "Staging an answer must not add trusted nodes or sentences.");
+                Program.Assert(core.StageRcAnswer(sessionId, "x4") == sentenceId,
+                    "Staging the same answer again should reuse the staged sentence.");
+
+                Program.AssertThrows<KeyNotFoundException>(() => core.StageRcAnswer(Guid.NewGuid(), "x4"),
+                    "Staging for an unknown session should be rejected.");
+                Program.AssertThrows<ArgumentException>(() => core.StageRcAnswer(sessionId, "   "),
+                    "An empty answer should be rejected.");
+            };
+        }
+
+        private static Action LinkPathSearchMatchesExhaustiveEnumeration()
+        {
+            return () =>
+            {
+                LRD_Core core = LRD_Core.Instance;
+                LexicalFixture fixture = BuildLexicalChain();
+                Random rng = new Random(7);
+                const double lambda = 0.7;
+                int comparisons = 0;
+                for (int iteration = 0; iteration < 40; iteration++)
+                {
+                    Guid senseId = Guid.NewGuid();
+                    Program.Assert(core.AddTrustedSense(new SenseBox(senseId)), "Brute-force sense should be trusted.");
+                    List<Guid> nodes = new List<Guid>();
+                    for (int index = 0; index < 6; index++)
+                    {
+                        Guid symbolId = AddTrustedSymbol(core, senseId, (char)('A' + index));
+                        Guid wordId = AddTrustedWord(core, senseId, fixture.UsageId, symbolId);
+                        nodes.Add(NodeIdFor(core, NodeTargetKind.Word, wordId));
+                    }
+
+                    string author = "brute-" + iteration;
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        for (int from = 0; from < nodes.Count; from++)
+                        for (int to = 0; to < nodes.Count; to++)
+                        {
+                            if (from == to || rng.NextDouble() > 0.35) continue;
+                            // One in four edges has weight 1, which gives zero log-weight; costs below may be zero too.
+                            double weight = rng.Next(4) == 0 ? 1.0 : 0.2 + 0.8 * rng.NextDouble();
+                            batch.AddReasoningLink(nodes[from], nodes[to], NodeRelationType.Custom, weight,
+                                $"e-{from}-{to}", author);
+                        }
+                        batch.Commit();
+                    }
+
+                    List<NodeLink> links = core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning, author, 0.0, null);
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        foreach (NodeLink link in links)
+                        {
+                            double baseCost = rng.Next(3) == 0 ? 0.0 : rng.NextDouble();
+                            batch.StageLinkWeightUpdate(link.Provenance.AssertionId, link.Weight, new LinkCost(baseCost, 0.0));
+                        }
+                        batch.Commit();
+                    }
+
+                    Dictionary<Guid, List<NodeLink>> adjacency = links.GroupBy(link => link.SourceNodeId)
+                        .ToDictionary(group => group.Key, group => group.ToList());
+                    for (int pair = 0; pair < 6; pair++)
+                    {
+                        Guid source = nodes[pair];
+                        Guid target = nodes[(pair + 3) % nodes.Count];
+                        foreach (int maxHops in new[] { 2, 4 })
+                        {
+                            LinkLearningOptions options = new LinkLearningOptions(lambda, 10.0, 0.5, 0.2, 0.5, maxHops, 10_000_000);
+                            LinkPathSearchResult yen = core.FindBestLinkPath(source, target, options);
+
+                            List<LinkPathCandidate> brute = new List<LinkPathCandidate>();
+                            List<(Guid Assertion, double Weight, double Cost)> stack = new List<(Guid, double, double)>();
+                            void Enumerate(Guid node, HashSet<Guid> visited)
+                            {
+                                if (!adjacency.TryGetValue(node, out List<NodeLink>? outgoing)) return;
+                                foreach (NodeLink link in outgoing)
+                                {
+                                    if (!(link.Weight > 0.0) || visited.Contains(link.TargetNodeId)) continue;
+                                    double cost = Math.Min(core.GetLinkCost(link.Provenance.AssertionId)?.Base ?? 0.0, 10.0);
+                                    stack.Add((link.Provenance.AssertionId, link.Weight, cost));
+                                    if (link.TargetNodeId == target)
+                                    {
+                                        brute.Add(new LinkPathCandidate(stack.Select(e => e.Assertion).ToList(),
+                                            stack.Select(e => e.Weight).ToList(), stack.Select(e => e.Cost).ToList()));
+                                    }
+                                    else if (stack.Count < maxHops)
+                                    {
+                                        visited.Add(link.TargetNodeId);
+                                        Enumerate(link.TargetNodeId, visited);
+                                        visited.Remove(link.TargetNodeId);
+                                    }
+                                    stack.RemoveAt(stack.Count - 1);
+                                }
+                            }
+                            Enumerate(source, new HashSet<Guid> { source });
+                            LinkPathSearchResult reference = LinkPathSelection.Select(brute, lambda, 16);
+
+                            comparisons++;
+                            Program.Assert((reference.Best == null) == (yen.Best == null),
+                                "Yen and exhaustive search should agree on whether a path exists.");
+                            if (reference.Best == null) continue;
+                            Program.Assert(Math.Abs(reference.Score - yen.Score) < 1e-9,
+                                "Yen and exhaustive search should find the same best score.");
+                            Program.Assert(reference.Truncated == yen.Truncated,
+                                "Yen and exhaustive search should agree on tie truncation.");
+                            if (!reference.Truncated)
+                            {
+                                Program.Assert(reference.Ties.Select(t => string.Join(",", t.AssertionIds))
+                                    .SequenceEqual(yen.Ties.Select(t => string.Join(",", t.AssertionIds))),
+                                    "Yen and exhaustive search should report the same ties in the same order.");
+                            }
+                        }
+                    }
+                }
+                Program.Assert(comparisons >= 200, "The randomized comparison should cover many searches.");
+            };
+        }
+
+        private static Action LinkPathSearchEdgeCases()
+        {
+            return () =>
+            {
+                LRD_Core core = LRD_Core.Instance;
+                LexicalFixture fixture = BuildLexicalChain();
+                Guid senseId = Guid.NewGuid();
+                Program.Assert(core.AddTrustedSense(new SenseBox(senseId)), "Edge-case sense should be trusted.");
+                List<Guid> nodes = Enumerable.Range(0, 24).Select(index =>
+                    NodeIdFor(core, NodeTargetKind.Word, AddTrustedWord(core, senseId, fixture.UsageId,
+                        AddTrustedSymbol(core, senseId, (char)('A' + index))))).ToList();
+                Guid source = nodes[0];
+                Guid target = nodes[1];
+
+                // Hop limit is hard: a cheaper two-hop route must lose to the direct link when only one hop is allowed.
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    batch.AddReasoningLink(source, target, NodeRelationType.Custom, 0.5, "hop-direct", "edge");
+                    batch.AddReasoningLink(source, nodes[2], NodeRelationType.Custom, 0.99, "hop-a", "edge");
+                    batch.AddReasoningLink(nodes[2], target, NodeRelationType.Custom, 0.99, "hop-b", "edge");
+                    batch.Commit();
+                }
+                LinkPathSearchResult oneHop = core.FindBestLinkPath(source, target, new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 1, 1000));
+                Program.Assert(oneHop.Best != null && oneHop.Best.Hops == 1,
+                    "With MaxHops 1 the direct link must be chosen even though a two-hop route is more likely.");
+                LinkPathSearchResult twoHop = core.FindBestLinkPath(source, target, new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 2, 1000));
+                Program.Assert(twoHop.Best != null && twoHop.Best.Hops == 2,
+                    "With MaxHops 2 the more likely two-hop route must be chosen.");
+
+                // Zero-cost ties: 24 parallel two-hop routes with w = 1 and cost 0 all score 0. The cap keeps 16 and flags truncation.
+                Guid zeroSource = nodes[3];
+                Guid zeroTarget = nodes[4];
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    for (int index = 5; index < 24; index++)
+                    {
+                        batch.AddReasoningLink(zeroSource, nodes[index], NodeRelationType.Custom, 1.0, $"zero-a-{index}", "edge");
+                        batch.AddReasoningLink(nodes[index], zeroTarget, NodeRelationType.Custom, 1.0, $"zero-b-{index}", "edge");
+                    }
+                    batch.Commit();
+                }
+                LinkPathSearchResult zero = core.FindBestLinkPath(zeroSource, zeroTarget, new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 2, 1_000_000));
+                Program.Assert(zero.Ties.Count == 16 && zero.Truncated,
+                    "Zero-cost ties beyond the cap should keep 16 paths and set Truncated.");
+                Program.Assert(zero.Ties.All(path => path.Hops == 2 && path.AssertionIds.Distinct().Count() == 2),
+                    "Each reported path should be loopless with distinct assertions.");
+
+                // Assertion-once: a symmetric synonym pair yields two directed edges with one assertion. The search
+                // must find the single link and never a walk that bounces back over it.
+                Guid symmetricFrom = nodes[5];
+                Guid symmetricTo = nodes[6];
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    batch.AddReasoningLink(symmetricFrom, symmetricTo, NodeRelationType.Synonym, 0.8, "pair", "edge");
+                    batch.Commit();
+                }
+                LinkPathSearchResult pair = core.FindBestLinkPath(symmetricFrom, symmetricTo, new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 5, 1000));
+                Program.Assert(pair.Best != null && pair.Best.Hops == 1 && pair.Ties.Count == 1,
+                    "A symmetric pair should yield exactly one one-hop path, not a path that reuses its assertion.");
+            };
+        }
+
+        private static Action LinkPathSearchPenaltiesAndFeedback()
+        {
+            return () =>
+            {
+                LexicalFixture fixture = BuildLexicalChain();
+                LRD_Core core = LRD_Core.Instance;
+                Guid source = fixture.WordNodeId;
+                Guid target = NodeIdFor(core, NodeTargetKind.Word,
+                    AddTrustedWord(core, fixture.SenseId, fixture.UsageId, AddTrustedSymbol(core, fixture.SenseId, 'q')));
+                Guid firstMiddle = NodeIdFor(core, NodeTargetKind.Word,
+                    AddTrustedWord(core, fixture.SenseId, fixture.UsageId, AddTrustedSymbol(core, fixture.SenseId, 'z')));
+                Guid secondMiddle = NodeIdFor(core, NodeTargetKind.Word,
+                    AddTrustedWord(core, fixture.SenseId, fixture.UsageId, AddTrustedSymbol(core, fixture.SenseId, 'x')));
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    batch.AddReasoningLink(source, target, NodeRelationType.Custom, 0.5, "direct", "t");
+                    batch.AddReasoningLink(source, firstMiddle, NodeRelationType.Custom, 0.9, "a1", "t");
+                    batch.AddReasoningLink(firstMiddle, target, NodeRelationType.Custom, 0.9, "a2", "t");
+                    batch.AddReasoningLink(source, secondMiddle, NodeRelationType.Custom, 0.9, "b1", "t");
+                    batch.AddReasoningLink(secondMiddle, target, NodeRelationType.Custom, 0.9, "b2", "t");
+                    batch.Commit();
+                }
+
+                // Lambda 0: confidence alone. Two-hop 0.9 * 0.9 beats the direct 0.5 link, and the two
+                // two-hop routes tie, so both are reported in tie-break order.
+                LinkLearningOptions options = new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 4, 1000);
+                LinkPathSearchResult search = core.FindBestLinkPath(source, target, options);
+                Program.Assert(search.Best != null && search.Best.Hops == 2 && search.Ties.Count == 2 && !search.Truncated,
+                    "Best path should be a two-hop route, with both equal routes reported as ties.");
+                Program.Assert(search.Ties[0].AssertionIds[0].CompareTo(search.Ties[1].AssertionIds[0]) < 0,
+                    "Tied paths should be ordered by lexicographic assertion ID.");
+
+                // Feedback with outcome 0 (below threshold 0.5) adds a penalty step to each path assertion and lowers weights.
+                LinkLearningOptions feedbackOptions = new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 4, 1000);
+                LinkFeedbackResult feedback = core.ApplyOutcomeFeedback(source, target, 0.0, 0.5, feedbackOptions);
+                Program.Assert(feedback.Applied && feedback.Search.Best != null && feedback.Search.Best.Hops == 2,
+                    "Feedback should apply to the selected two-hop path.");
+                List<Guid> penalized = feedback.Search.Best!.AssertionIds.ToList();
+                Program.Assert(penalized.All(id => core.GetLinkCost(id) is LinkCost c && Math.Abs(c.Penalty - 0.2) < 1e-12),
+                    "Each assertion on the path should receive one penalty step after a low outcome.");
+                Program.Assert(core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning, "t", 0.0, null)
+                    .Where(link => penalized.Contains(link.Provenance.AssertionId))
+                    .All(link => link.Weight < 0.9),
+                    "A low outcome should lower the weights of the path's assertions.");
+
+                // The penalized route now costs more; with lambda 1 the other route wins.
+                LinkPathSearchResult afterPenalty = core.FindBestLinkPath(source, target, feedbackOptions);
+                Program.Assert(afterPenalty.Best != null && !afterPenalty.Best.AssertionIds.Any(penalized.Contains),
+                    "Penalties should steer the next search onto the unpenalized route.");
+
+                // A high outcome decays penalties instead of adding to them: predict the selected path, then check each
+                // of its penalties is halved (decay 0.5).
+                List<Guid> selected = core.FindBestLinkPath(source, target, feedbackOptions).Best!.AssertionIds.ToList();
+                Dictionary<Guid, double> beforePenalty = selected.ToDictionary(id => id, id => core.GetLinkCost(id)?.Penalty ?? 0.0);
+                LinkFeedbackResult high = core.ApplyOutcomeFeedback(source, target, 1.0, 0.0, feedbackOptions);
+                Program.Assert(high.Applied && high.Search.Best != null && high.Search.Best.AssertionIds.SequenceEqual(selected),
+                    "The feedback step should select the predicted path.");
+                Program.Assert(selected.All(id => Math.Abs(core.GetLinkCost(id)!.Value.Penalty - beforePenalty[id] * 0.5) < 1e-12),
+                    "A high outcome should multiply each selected penalty by the decay factor.");
+
+                // No route in the requested direction: nothing is applied.
+                LinkFeedbackResult none = core.ApplyOutcomeFeedback(target, source, 0.5, 0.5, feedbackOptions);
+                Program.Assert(!none.Applied && none.Search.Best == null,
+                    "Feedback with no route should apply nothing.");
+
+                // Budget and validation.
+                LinkLearningOptions tiny = new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 4, 1);
+                Program.AssertThrows<InvalidOperationException>(() => core.FindBestLinkPath(source, target, tiny),
+                    "Search should fail when it exceeds MaxRelaxations.");
+                Program.AssertThrows<ArgumentException>(() => core.FindBestLinkPath(Guid.NewGuid(), target, options),
+                    "Search endpoints must be trusted nodes.");
+                Program.AssertThrows<ArgumentOutOfRangeException>(() =>
+                    core.ApplyOutcomeFeedback(source, target, double.NaN, 0.5, feedbackOptions),
+                    "Outcome must be finite.");
+                Program.AssertThrows<ArgumentOutOfRangeException>(() => _ = new LinkLearningOptions(-1.0, 10.0, 0.5, 0.2, 0.5, 4, 10),
+                    "Lambda must be non-negative.");
+                Program.AssertThrows<ArgumentOutOfRangeException>(() => _ = new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 0, 10),
+                    "Maximum hops must be positive.");
+
+                // Tie cap: 20 equal candidates report 16 ties and set Truncated.
+                List<LinkPathCandidate> equal = Enumerable.Range(0, 20).Select(_ =>
+                    new LinkPathCandidate(new[] { Guid.NewGuid() }, new[] { 0.5 }, new[] { 0.0 })).ToList();
+                LinkPathSearchResult capped = LinkPathSelection.Select(equal, 0.0, 16);
+                Program.Assert(capped.Ties.Count == 16 && capped.Truncated,
+                    "Ties beyond the cap should be dropped and flagged as truncated.");
+            };
         }
 
         private static LexicalFixture BuildLexicalChain()

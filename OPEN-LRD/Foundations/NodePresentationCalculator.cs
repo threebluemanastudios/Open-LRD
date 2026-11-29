@@ -23,10 +23,42 @@ namespace OPEN_LRD.Foundations
         private const double TrustColorFloor = 0.6;
 
         /// <summary>Counts each distinct incident assertion; ties use the lowest relation enum value.</summary>
+        // NodeRelationType values are dense from 0; this bound covers every defined member.
+        private const int RelationTypeSlots = 16;
+
         internal static NodeRelationType? CalculateClass(IReadOnlyList<NodeDerivationLink> links)
         {
             ArgumentNullException.ThrowIfNull(links);
             if (links.Count == 0) return null;
+
+            // Fast path: count into a stack array. Scanning ascending with a strict comparison keeps the lowest
+            // enum value on ties, which matches the general path below.
+            Span<int> slots = stackalloc int[RelationTypeSlots];
+            bool dense = true;
+            foreach (NodeDerivationLink link in links)
+            {
+                int ordinal = (int)link.RelationType;
+                if ((uint)ordinal >= RelationTypeSlots)
+                {
+                    dense = false;
+                    break;
+                }
+                slots[ordinal]++;
+            }
+            if (dense)
+            {
+                NodeRelationType? best = null;
+                int bestSlotCount = 0;
+                for (int ordinal = 0; ordinal < RelationTypeSlots; ordinal++)
+                {
+                    if (slots[ordinal] > bestSlotCount)
+                    {
+                        bestSlotCount = slots[ordinal];
+                        best = (NodeRelationType)ordinal;
+                    }
+                }
+                return best;
+            }
 
             Dictionary<NodeRelationType, int> counts = new Dictionary<NodeRelationType, int>();
             foreach (NodeDerivationLink link in links)

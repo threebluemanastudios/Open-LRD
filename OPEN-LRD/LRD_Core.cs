@@ -30,6 +30,21 @@ namespace OPEN_LRD
             }
         }
 
+        /// <summary>A staged weight and optional cost update for one assertion.</summary>
+        private sealed class StagedLinkWeightUpdate
+        {
+            public StagedLinkWeightUpdate(Guid assertionId, double weight, LinkCost? cost)
+            {
+                AssertionId = assertionId;
+                Weight = weight;
+                Cost = cost;
+            }
+
+            public Guid AssertionId { get; }
+            public double Weight { get; }
+            public LinkCost? Cost { get; }
+        }
+
         /// <summary>
         /// Stages reasoning foundation boxes, nodes, and assertions for atomic two-phase commit
         /// with a single presentation recalculation pass and incremental rollback without full graph rebuilds.
@@ -47,6 +62,7 @@ namespace OPEN_LRD
             private readonly List<FunctionBox> stagedFunctions = new List<FunctionBox>();
             private readonly List<Node> stagedNodes = new List<Node>();
             private readonly List<NodeLink> pendingLinks = new List<NodeLink>();
+            private readonly List<StagedLinkWeightUpdate> stagedWeightUpdates = new List<StagedLinkWeightUpdate>();
             private bool completed;
 
             internal ReasoningTransaction(LRD_Core owner) => this.owner = owner;
@@ -136,13 +152,26 @@ namespace OPEN_LRD
                 pendingLinks.Add(new NodeLink(sourceNodeId, targetNodeId, relationType, confidence, label, provenance));
             }
 
+            /// <summary>
+            /// Stages a weight (and optionally a cost) update for an existing or same-batch assertion.
+            /// Applied after links are added at commit; rolled back with the rest of the batch.
+            /// </summary>
+            public void StageLinkWeightUpdate(Guid assertionId, double newWeight, LinkCost? cost = null)
+            {
+                EnsureOpen();
+                if (assertionId == Guid.Empty) throw new ArgumentException("Assertion identifiers cannot be Guid.Empty.", nameof(assertionId));
+                if (!double.IsFinite(newWeight) || newWeight < 0.0 || newWeight > 1.0)
+                    throw new ArgumentOutOfRangeException(nameof(newWeight), "Confidence must be finite and in [0, 1].");
+                stagedWeightUpdates.Add(new StagedLinkWeightUpdate(assertionId, newWeight, cost));
+            }
+
             /// <summary>Atomically applies all staged boxes, nodes, and assertions or restores pre-commit graph state.</summary>
             public void Commit()
             {
                 EnsureOpen();
                 owner.CommitReasoningTransaction(
                     stagedSenses, stagedUsages, stagedSymbols, stagedWords, stagedSentences,
-                    stagedGroups, stagedSources, stagedFunctions, stagedNodes, pendingLinks);
+                    stagedGroups, stagedSources, stagedFunctions, stagedNodes, pendingLinks, stagedWeightUpdates);
                 completed = true;
                 ClearStaged();
             }
@@ -166,6 +195,7 @@ namespace OPEN_LRD
                 stagedFunctions.Clear();
                 stagedNodes.Clear();
                 pendingLinks.Clear();
+                stagedWeightUpdates.Clear();
             }
 
             private void EnsureOpen()
@@ -216,6 +246,10 @@ namespace OPEN_LRD
                 Guid? sourceGroupId = null) =>
                 inner.AddReasoningLink(sourceNodeId, targetNodeId, relationType, confidence, label, author,
                     sourceTargetId, evidenceTargetId, validFrom, validUntil, sourceGroupId);
+
+            /// <summary>Stages a weight (and optionally a cost) update, applied atomically at commit.</summary>
+            public void StageLinkWeightUpdate(Guid assertionId, double newWeight, LinkCost? cost = null) =>
+                inner.StageLinkWeightUpdate(assertionId, newWeight, cost);
 
             /// <summary>Atomically applies all staged items or restores the pre-commit graph state.</summary>
             public void Commit() => inner.Commit();
@@ -344,6 +378,12 @@ namespace OPEN_LRD
         private readonly Dictionary<Guid, List<NodeLink>> TrustedOutgoingLinks = new Dictionary<Guid, List<NodeLink>>();
         private readonly Dictionary<Guid, List<NodeLink>> TrustedIncomingLinks = new Dictionary<Guid, List<NodeLink>>();
         private readonly HashSet<NodeLink> TrustedLinkKeys = new HashSet<NodeLink>();
+        /// <summary>Cached logit z per assertion, where stored weight w = sigmoid(z). Not persisted; re-derived when stale.</summary>
+        private readonly Dictionary<Guid, double> LinkLogits = new Dictionary<Guid, double>();
+        /// <summary>Per-assertion base cost and penalty used by path search. Persisted in format v4 (Phase 3).</summary>
+        private readonly Dictionary<Guid, LinkCost> LinkCosts = new Dictionary<Guid, LinkCost>();
+        /// <summary>Reasoning Cache sessions and turns. Persisted as partition <c>RcSessions</c>.</summary>
+        private readonly RcStore RcSessions = new RcStore();
         private readonly Dictionary<Guid, List<NodeLink>> LinksByAssertionId = new Dictionary<Guid, List<NodeLink>>();
         private readonly Dictionary<Guid, List<NodeLink>> LinksBySourceTargetId = new Dictionary<Guid, List<NodeLink>>();
         private readonly Dictionary<Guid, List<NodeLink>> LinksByEvidenceTargetId = new Dictionary<Guid, List<NodeLink>>();
@@ -1140,7 +1180,7 @@ namespace OPEN_LRD
                 NodeLayoutResult layout = NodeLayoutCalculator.Calculate(snapshots, DeriveNodeSizes(snapshots),
                     SplitNodePresentationKinds, _nodeLayoutOptions);
                 return layout.Positions.TryGetValue(nodeId, out Vector3 position) &&
-                       ApplyNodePresentationDerivation(snapshot, position);
+                       ApplyNodePresentationDerivation(snapshot, position, NodePresentationCalculator.CalculateSize(snapshot));
             });
         }
 
@@ -1177,10 +1217,12 @@ namespace OPEN_LRD
             {
                 if (layout.Positions.TryGetValue(entry.Key, out Vector3 position))
                 {
-                    ApplyNodePresentationDerivation(entry.Value, position);
+                    // sizes[] was produced by NodePresentationCalculator.CalculateSize for the same snapshot.
+                    ApplyNodePresentationDerivation(entry.Value, position, sizes[entry.Key]);
                 }
             }
         }
+
 
         private Dictionary<Guid, double> DeriveNodeSizes(
             IReadOnlyDictionary<Guid, NodeDerivationSnapshot> snapshots)
@@ -1193,7 +1235,7 @@ namespace OPEN_LRD
             return sizes;
         }
 
-        private bool ApplyNodePresentationDerivation(NodeDerivationSnapshot snapshot, Vector3 position)
+        private bool ApplyNodePresentationDerivation(NodeDerivationSnapshot snapshot, Vector3 position, double size)
         {
             if (!NodePresentationKeyByNodeId.TryGetValue(snapshot.NodeId, out UInt128 presentationId) ||
                 !NodePresentation.TryGetValue(presentationId, out NodeRepresentation? representation))
@@ -1201,7 +1243,7 @@ namespace OPEN_LRD
                 return false;
             }
             representation.SetColor(NodePresentationCalculator.CalculateColor(snapshot));
-            representation.SetSize(NodePresentationCalculator.CalculateSize(snapshot));
+            representation.SetSize(size);
             representation.SetTextLabel(NodePresentationCalculator.CalculateLabel(snapshot));
             representation.SetPosition(position);
             return true;
@@ -1209,12 +1251,15 @@ namespace OPEN_LRD
 
         private Dictionary<Guid, NodeDerivationSnapshot> BuildNodeDerivationSnapshots()
         {
-            Dictionary<Guid, NodeDerivationSnapshot> snapshots = new Dictionary<Guid, NodeDerivationSnapshot>();
+            Dictionary<Guid, NodeDerivationSnapshot> snapshots =
+                new Dictionary<Guid, NodeDerivationSnapshot>(TrustedNodeByIdentityIndex.Count + UntrustedNodeDictionary.Count);
+            // One scratch map is reused for every node; BuildNodeDerivationLinks clears it per call.
+            Dictionary<Guid, NodeDerivationLink> scratch = new Dictionary<Guid, NodeDerivationLink>();
             foreach (Node node in EnumerateTrustedNodesInternal().Concat(UntrustedNodeDictionary.Values))
             {
                 Guid nodeId = node.GetNodeID();
                 bool isTrusted = node.IsTrusted;
-                List<NodeDerivationLink> links = BuildNodeDerivationLinks(nodeId);
+                IReadOnlyList<NodeDerivationLink> links = BuildNodeDerivationLinks(nodeId, scratch, DateTimeOffset.UtcNow);
                 NodeRelationType? derivedClass = NodePresentationCalculator.CalculateClass(links);
                 double weight = NodePresentationCalculator.CalculateWeight(links);
                 double incidentConfidenceSum = links.Sum(link => link.Weight);
@@ -1223,11 +1268,7 @@ namespace OPEN_LRD
                 string? summary = isTrusted
                     ? GetTrustedNodeSummary(node) ?? node.GetLabel()
                     : GetUntrustedNodeSummary(node) ?? node.GetLabel();
-                List<Guid> neighbors = links.Select(link => link.OtherNodeId)
-                    .Where(id => id != nodeId)
-                    .Distinct()
-                    .OrderBy(id => id)
-                    .ToList();
+                IReadOnlyList<Guid> neighbors = BuildNeighborIds(links, nodeId);
                 snapshots[nodeId] = new NodeDerivationSnapshot(
                     nodeId,
                     node.GetTargetID(),
@@ -1237,30 +1278,66 @@ namespace OPEN_LRD
                     weight,
                     trustRating,
                     summary,
-                    links.OrderBy(link => link.AssertionId).ThenBy(link => link.RelationType)
-                        .ThenBy(link => link.OtherNodeId).ToList(),
+                    SortDerivationLinks(links),
                     neighbors);
             }
             return snapshots;
         }
 
-        private List<NodeDerivationLink> BuildNodeDerivationLinks(Guid nodeId)
+        // Sum and count order is the dictionary insertion order used before sorting, so BuildNodeDerivationSnapshots
+        // sums weights before SortDerivationLinks runs.
+        private static IReadOnlyList<Guid> BuildNeighborIds(IReadOnlyList<NodeDerivationLink> links, Guid nodeId)
         {
-            Dictionary<Guid, NodeDerivationLink> links = new Dictionary<Guid, NodeDerivationLink>();
-            DateTimeOffset activeAt = DateTimeOffset.UtcNow;
+            if (links.Count == 0) return Array.Empty<Guid>();
+            List<Guid> ids = new List<Guid>(links.Count);
+            foreach (NodeDerivationLink link in links)
+            {
+                if (link.OtherNodeId != nodeId) ids.Add(link.OtherNodeId);
+            }
+            ids.Sort();
+            int write = 0;
+            for (int read = 0; read < ids.Count; read++)
+            {
+                if (write == 0 || ids[write - 1] != ids[read]) ids[write++] = ids[read];
+            }
+            ids.RemoveRange(write, ids.Count - write);
+            return ids;
+        }
+
+        // AssertionId is unique within a node's link set (it keys the scratch map), so this order is total and
+        // matches the previous OrderBy/ThenBy chain.
+        private static IReadOnlyList<NodeDerivationLink> SortDerivationLinks(IReadOnlyList<NodeDerivationLink> links)
+        {
+            if (links.Count < 2) return links;
+            List<NodeDerivationLink> sorted = links is List<NodeDerivationLink> list ? list : new List<NodeDerivationLink>(links);
+            sorted.Sort(static (left, right) =>
+            {
+                int comparison = left.AssertionId.CompareTo(right.AssertionId);
+                if (comparison != 0) return comparison;
+                comparison = Comparer<NodeRelationType>.Default.Compare(left.RelationType, right.RelationType);
+                return comparison != 0 ? comparison : left.OtherNodeId.CompareTo(right.OtherNodeId);
+            });
+            return sorted;
+        }
+
+        private IReadOnlyList<NodeDerivationLink> BuildNodeDerivationLinks(Guid nodeId,
+            Dictionary<Guid, NodeDerivationLink> scratch, DateTimeOffset activeAt)
+        {
+            scratch.Clear();
             if (TrustedOutgoingLinks.TryGetValue(nodeId, out List<NodeLink>? outgoing))
             {
                 foreach (NodeLink link in outgoing)
                 {
-                    AddDerivationLink(links, nodeId, link, activeAt);
+                    AddDerivationLink(scratch, nodeId, link, activeAt);
                 }
             }
             if (TrustedIncomingLinks.TryGetValue(nodeId, out List<NodeLink>? incoming))
             {
                 foreach (NodeLink link in incoming)
-                    AddDerivationLink(links, nodeId, link, activeAt);
+                    AddDerivationLink(scratch, nodeId, link, activeAt);
             }
-            return links.Values.ToList();
+            if (scratch.Count == 0) return Array.Empty<NodeDerivationLink>();
+            return new List<NodeDerivationLink>(scratch.Values);
         }
 
         /// <summary>Defers presentation layout recalculation until the returned scope is disposed.</summary>
@@ -1620,6 +1697,9 @@ namespace OPEN_LRD
                 TrustedOutgoingLinks.Clear();
                 TrustedIncomingLinks.Clear();
                 TrustedLinkKeys.Clear();
+                LinkLogits.Clear();
+                LinkCosts.Clear();
+                RcSessions.Clear();
                 LinksByAssertionId.Clear();
                 LinksBySourceTargetId.Clear();
                 LinksByEvidenceTargetId.Clear();
@@ -2971,7 +3051,8 @@ namespace OPEN_LRD
             IReadOnlyList<SourceBox> stagedSources,
             IReadOnlyList<FunctionBox> stagedFunctions,
             IReadOnlyList<Node> stagedNodes,
-            IReadOnlyList<NodeLink> pendingLinks)
+            IReadOnlyList<NodeLink> pendingLinks,
+            IReadOnlyList<StagedLinkWeightUpdate> weightUpdates)
         {
             GraphSynchronization.Execute(() =>
             {
@@ -3368,6 +3449,29 @@ namespace OPEN_LRD
                             if (!LinksByAssertionId.TryGetValue(assertionId, out List<NodeLink>? links)) return;
                             foreach (NodeLink added in new List<NodeLink>(links)) RemoveTrustedLinkInternal(added);
                         });
+                    }
+
+                    // Weight and cost updates run after the links are added, so a batch can update
+                    // assertions it creates. Each update records its prior state for rollback.
+                    foreach (StagedLinkWeightUpdate update in weightUpdates)
+                    {
+                        if (!LinksByAssertionId.TryGetValue(update.AssertionId, out List<NodeLink>? current) || current.Count == 0)
+                            throw new InvalidOperationException($"Weight update targets unknown assertion '{update.AssertionId}'.");
+                        if (current.Any(link => IsStructuralRelation(link.RelationType)))
+                            throw new InvalidOperationException($"Weight update targets structural assertion '{update.AssertionId}'.");
+
+                        double previousWeight = current[0].Weight;
+                        bool hadCost = LinkCosts.TryGetValue(update.AssertionId, out LinkCost previousCost);
+                        if (!UpdateTrustedLinkWeight(update.AssertionId, update.Weight))
+                            throw new InvalidOperationException($"Weight update for assertion '{update.AssertionId}' could not be applied.");
+                        Guid updatedId = update.AssertionId;
+                        rollbackActions.Push(() =>
+                        {
+                            UpdateTrustedLinkWeight(updatedId, previousWeight);
+                            if (hadCost) LinkCosts[updatedId] = previousCost;
+                            else LinkCosts.Remove(updatedId);
+                        });
+                        if (update.Cost is LinkCost cost) LinkCosts[updatedId] = cost;
                     }
 
                     _graphEpoch = checked(initialEpoch + 1);
@@ -3825,8 +3929,13 @@ namespace OPEN_LRD
                             mergeStage._diskStorePath = stagingPath;
                             mergeStage._diskPagedReadOnly = true;
                             mergeStage._maxPagedObjects = Math.Max(0, maxCachedRecordsPerPartition) * Enum.GetValues<DiskPartition>().Length;
+                            // The paged build's presentation pass is discarded: MaterializeDiskStore rebuilds all trusted
+                            // state and replaces the presentation dictionaries. Suppress that pass instead of running it.
+                            mergeStage._nodePresentationRecalculationSuspendCount = 1;
                             mergeStage.BuildPagedIndexesAndGraph(mergeStage._diskStore!);
-                            mergeStage.MaterializeDiskStore();
+                            mergeStage._nodePresentationRecalculationSuspendCount = 0;
+                            // Presentations are recalculated once, after MergeDiskStore, so skip the pass here.
+                            mergeStage.MaterializeDiskStore(recalculatePresentations: false);
                             mergeStage._nodePresentationRecalculationSuspendCount++;
                             try
                             {
@@ -3962,6 +4071,10 @@ namespace OPEN_LRD
             LinksByAssertionId.Clear();
             LinksBySourceTargetId.Clear();
             LinksByEvidenceTargetId.Clear();
+            LinkCosts.Clear();
+            TextConversationDictionary.Clear();
+            SymbolicConversationDictionary.Clear();
+            RcSessions.Clear();
             TrustedSkillsGraph = new Graph<Guid>(true);
 
             foreach (Node node in UntrustedNodeDictionary.Values)
@@ -4045,6 +4158,10 @@ namespace OPEN_LRD
             CopyDictionary(staged.LinksByAssertionId, LinksByAssertionId);
             CopyDictionary(staged.LinksBySourceTargetId, LinksBySourceTargetId);
             CopyDictionary(staged.LinksByEvidenceTargetId, LinksByEvidenceTargetId);
+            CopyDictionary(staged.LinkCosts, LinkCosts);
+            CopyDictionary(staged.TextConversationDictionary, TextConversationDictionary);
+            CopyDictionary(staged.SymbolicConversationDictionary, SymbolicConversationDictionary);
+            foreach (RcSession session in staged.RcSessions.Snapshot()) RcSessions.Add(session);
             TrustedSkillsGraph = staged.TrustedSkillsGraph;
         }
 
@@ -4059,7 +4176,13 @@ namespace OPEN_LRD
         }
 
         /// <summary>Materializes a read-only disk-paged checkpoint into writable in-memory trusted registries.</summary>
-        public void MaterializeDiskStore()
+        public void MaterializeDiskStore() => MaterializeDiskStore(recalculatePresentations: true);
+
+        /// <param name="recalculatePresentations">
+        /// When false, presentations are left unrecalculated. Only for callers that recalculate presentations
+        /// themselves after the materialized state is complete (the merge path).
+        /// </param>
+        private void MaterializeDiskStore(bool recalculatePresentations)
         {
             GraphSynchronization.Execute(() =>
             {
@@ -4071,10 +4194,18 @@ namespace OPEN_LRD
                     _diskStorePath = _diskStorePath,
                     _diskPagedReadOnly = true,
                     _legacyDiskStoreReadOnly = _legacyDiskStoreReadOnly,
-                    _maxPagedObjects = _maxPagedObjects
+                    _maxPagedObjects = _maxPagedObjects,
+                    // Defer presentation recalculation during the staged build. The build previously ran it twice,
+                    // once before node objects existed and once after. Only the final pass over complete state is kept.
+                    _nodePresentationRecalculationSuspendCount = 1
                 };
                 staged.BuildPagedIndexesAndGraph(sourceStore);
                 staged.LoadMaterializedObjects(sourceStore);
+                if (recalculatePresentations)
+                {
+                    staged._nodePresentationRecalculationSuspendCount = 0;
+                    staged.RecalculateAllNodePresentationsInternal();
+                }
                 staged._diskStore = null;
                 staged._diskPagedReadOnly = false;
                 InstallTrustedStateFrom(staged);
@@ -4249,6 +4380,11 @@ namespace OPEN_LRD
                         FoundationBinarySerializer.SerializeNodeLayoutOptions(_nodeLayoutOptions)));
                 }
                 copied[DiskPartition.LayoutSettings] = layoutRecords;
+                // In-memory state is authoritative for the auxiliary partitions, which are loaded eagerly on open.
+                copied[DiskPartition.TextConversations] = TextConversationRecords().ToList();
+                copied[DiskPartition.SymbolicConversations] = SymbolicConversationRecords().ToList();
+                copied[DiskPartition.RcSessions] = RcSessionRecords().ToList();
+                copied[DiskPartition.LinkCosts] = LinkCostRecords().ToList();
                 return copied;
             }
 
@@ -4270,9 +4406,113 @@ namespace OPEN_LRD
                         FoundationBinarySerializer.SerializeNodeLayoutOptions(_nodeLayoutOptions))
                 },
                 [DiskPartition.Links] = TrustedOutgoingLinks.Values.SelectMany(links => links)
-                    .Select(link => new DiskRecord(CreateLinkRecordId(link), FoundationBinarySerializer.SerializeLink(link)))
+                    .Select(link => new DiskRecord(CreateLinkRecordId(link), FoundationBinarySerializer.SerializeLink(link))),
+                [DiskPartition.TextConversations] = TextConversationRecords(),
+                [DiskPartition.SymbolicConversations] = SymbolicConversationRecords(),
+                [DiskPartition.RcSessions] = RcSessionRecords(),
+                [DiskPartition.LinkCosts] = LinkCostRecords()
             };
         }
+
+        private IEnumerable<DiskRecord> TextConversationRecords() =>
+            TextConversationDictionary.Select(entry => new DiskRecord(entry.Key,
+                FoundationBinarySerializer.SerializeTextConversation(entry.Key, entry.Value.GetTextArray())));
+
+        private IEnumerable<DiskRecord> SymbolicConversationRecords() =>
+            SymbolicConversationDictionary.Select(entry => new DiskRecord(entry.Key,
+                FoundationBinarySerializer.SerializeSymbolicConversation(entry.Key, entry.Value.GetSymbolicArray())));
+
+        private IEnumerable<DiskRecord> RcSessionRecords() =>
+            RcSessions.Snapshot().Select(session => new DiskRecord(session.SessionId,
+                FoundationBinarySerializer.SerializeRcSession(session)));
+
+        private IEnumerable<DiskRecord> LinkCostRecords() =>
+            LinkCosts.OrderBy(entry => entry.Key).Select(entry => new DiskRecord(entry.Key,
+                FoundationBinarySerializer.SerializeLinkCost(entry.Value)));
+
+        /// <summary>Loads conversations, Reasoning Cache sessions, and link costs. Runs after links are indexed.</summary>
+        private void LoadAuxiliaryRecords(PartitionedBinaryStore store)
+        {
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.TextConversations))
+            {
+                (Guid conversationId, Dictionary<UInt128, string> entries) = FoundationBinarySerializer.DeserializeTextConversation(record.Payload);
+                if (conversationId != record.Key) throw new InvalidDataException("Text conversation key does not match its record.");
+                TextConversationDictionary.Add(conversationId, new ConversationText(conversationId, entries, true));
+            }
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.SymbolicConversations))
+            {
+                (Guid conversationId, Dictionary<UInt128, List<Guid>> entries) = FoundationBinarySerializer.DeserializeSymbolicConversation(record.Payload);
+                if (conversationId != record.Key) throw new InvalidDataException("Symbolic conversation key does not match its record.");
+                SymbolicConversationDictionary.Add(conversationId, new ConversationSymbolic(conversationId, entries, true));
+            }
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.RcSessions))
+            {
+                RcSession session = FoundationBinarySerializer.DeserializeRcSession(record.Payload);
+                if (session.SessionId != record.Key || !RcSessions.Add(session))
+                    throw new InvalidDataException("Reasoning Cache session key is invalid or duplicated.");
+            }
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.LinkCosts))
+            {
+                if (!LinksByAssertionId.ContainsKey(record.Key))
+                    throw new InvalidDataException("LinkCosts partition references an unknown assertion.");
+                LinkCosts.Add(record.Key, FoundationBinarySerializer.DeserializeLinkCost(record.Payload));
+            }
+        }
+
+        /// <summary>Adds a Reasoning Cache session. Returns false if one with the same ID already exists.</summary>
+        public bool AddRcSession(RcSession session)
+        {
+            ArgumentNullException.ThrowIfNull(session);
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureMutableStorageMode();
+                return RcSessions.Add(session);
+            });
+        }
+
+        /// <summary>Gets the stored base cost and penalty for an assertion, or null if none is stored (treated as zero by path search).</summary>
+        public LinkCost? GetLinkCost(Guid assertionId) =>
+            GraphSynchronization.Execute(() => LinkCosts.TryGetValue(assertionId, out LinkCost cost) ? (LinkCost?)cost : null);
+
+        /// <summary>
+        /// Stages a Reasoning Cache final answer (the content of the last \boxed{}) as untrusted symbols, words, and one
+        /// sentence. The session must exist. Reasoning and summary turns are not staged and never enter the graph.
+        /// If staging fails part-way, every entry this call added is removed before the exception propagates.
+        /// Returns the staged sentence ID. Untrusted staging cannot use ReasoningWriteBatch, which promotes to trusted.
+        /// </summary>
+        public Guid StageRcAnswer(Guid sessionId, string boxedContent)
+        {
+            ArgumentNullException.ThrowIfNull(boxedContent);
+            if (string.IsNullOrWhiteSpace(boxedContent)) throw new ArgumentException("The answer cannot be empty.", nameof(boxedContent));
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureMutableStorageMode();
+                if (RcSessions.Get(sessionId) == null)
+                    throw new KeyNotFoundException($"No Reasoning Cache session has ID '{sessionId}'.");
+
+                HashSet<Guid> symbolsBefore = UntrustedSymbolDictionary.Keys.ToHashSet();
+                HashSet<Guid> wordsBefore = UntrustedWordDictionary.Keys.ToHashSet();
+                HashSet<Guid> sentencesBefore = UntrustedSentenceDictionary.Keys.ToHashSet();
+                try
+                {
+                    return ConversationCodec.StageText(boxedContent);
+                }
+                catch
+                {
+                    foreach (Guid id in UntrustedSentenceDictionary.Keys.Where(id => !sentencesBefore.Contains(id)).ToList())
+                        RemoveUntrustedSentence(id);
+                    foreach (Guid id in UntrustedWordDictionary.Keys.Where(id => !wordsBefore.Contains(id)).ToList())
+                        RemoveUntrustedWord(id);
+                    foreach (Guid id in UntrustedSymbolDictionary.Keys.Where(id => !symbolsBefore.Contains(id)).ToList())
+                        RemoveUntrustedSymbol(id);
+                    throw;
+                }
+            });
+        }
+
+        /// <summary>Gets a Reasoning Cache session by ID, or null.</summary>
+        public RcSession? GetRcSession(Guid sessionId) =>
+            GraphSynchronization.Execute(() => RcSessions.Get(sessionId));
 
         private IEnumerable<DiskRecord> TrustedNodePresentationRecords()
         {
@@ -4363,6 +4603,16 @@ namespace OPEN_LRD
                     }
                 }
             }
+
+            // Decode the auxiliary partitions so corrupt records are rejected on open, not on first use.
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.TextConversations))
+                _ = FoundationBinarySerializer.DeserializeTextConversation(record.Payload);
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.SymbolicConversations))
+                _ = FoundationBinarySerializer.DeserializeSymbolicConversation(record.Payload);
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.RcSessions))
+                _ = FoundationBinarySerializer.DeserializeRcSession(record.Payload);
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.LinkCosts))
+                _ = FoundationBinarySerializer.DeserializeLinkCost(record.Payload);
 
             HashSet<SymbolIdentityKey> symbolIdentities = new HashSet<SymbolIdentityKey>();
             foreach (SymbolBox box in symbolBoxes.Values)
@@ -4780,6 +5030,291 @@ namespace OPEN_LRD
             });
         }
 
+        /// <summary>
+        /// Finds the best loopless path from source to target over traversable links (non-structural, weight > 0), with at most
+        /// MaxHops links. Score = sum(log w) - lambda * sum(cost). Up to TieCap + 1 candidates come from Yen's algorithm; ties
+        /// within 1e-9 of the best are returned in tie-break order, capped at TieCap, with Truncated set when more tie.
+        /// </summary>
+        public LinkPathSearchResult FindBestLinkPath(Guid sourceNodeId, Guid targetNodeId, LinkLearningOptions options)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureCoreInitialized();
+                RequireTrustedNodeEndpoint(sourceNodeId, nameof(sourceNodeId));
+                RequireTrustedNodeEndpoint(targetNodeId, nameof(targetNodeId));
+                if (sourceNodeId == targetNodeId)
+                    return LinkPathSelection.Select(Array.Empty<LinkPathCandidate>(), options.CostWeight, TieCap);
+                SearchBudget budget = new SearchBudget(options.MaxRelaxations);
+                List<LinkPathCandidate> candidates = YenLoopless(sourceNodeId, targetNodeId, options, TieCap + 1, budget);
+                return LinkPathSelection.Select(candidates, options.CostWeight, TieCap);
+            });
+        }
+
+        /// <summary>Maximum number of tied paths reported. Ties beyond this set Truncated.</summary>
+        public const int TieCap = 16;
+
+        /// <summary>
+        /// Applies one observed outcome y in [0, 1] to the selected path. Each path weight moves in logit space by
+        /// -learningRate * dL/dz, with L = 1/2 (c - y)^2. Each assertion's penalty then gets +PenaltyStep if y is below
+        /// PenaltyThreshold, or is multiplied by PenaltyDecay otherwise. All weight and cost changes are staged in one
+        /// batch and committed together.
+        /// </summary>
+        public LinkFeedbackResult ApplyOutcomeFeedback(Guid sourceNodeId, Guid targetNodeId, double observedOutcome,
+            double learningRate, LinkLearningOptions options)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            if (!double.IsFinite(observedOutcome) || observedOutcome < 0.0 || observedOutcome > 1.0)
+                throw new ArgumentOutOfRangeException(nameof(observedOutcome), "Outcome must be finite and in [0, 1].");
+            if (!double.IsFinite(learningRate) || learningRate < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(learningRate), "Learning rate must be finite and non-negative.");
+
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureMutableStorageMode();
+                RequireTrustedNodeEndpoint(sourceNodeId, nameof(sourceNodeId));
+                RequireTrustedNodeEndpoint(targetNodeId, nameof(targetNodeId));
+                LinkPathSearchResult search = FindBestLinkPath(sourceNodeId, targetNodeId, options);
+                if (search.Best == null)
+                {
+                    return new LinkFeedbackResult(false, search, 0.0, 0.0);
+                }
+
+                LinkPathCandidate path = search.Best;
+                double[] weights = path.Weights.ToArray();
+                double confidence = LinkLearningMath.PathConfidence(weights);
+                double loss = LinkLearningMath.Loss(confidence, observedOutcome);
+                double[] gradients = LinkLearningMath.LogitGradients(weights, observedOutcome);
+
+                using LRD_Core.ReasoningWriteBatch batch = BeginReasoningWriteBatch();
+                for (int index = 0; index < path.Hops; index++)
+                {
+                    Guid assertionId = path.AssertionIds[index];
+                    double logit = GetLinkLogitInternal(assertionId) - learningRate * gradients[index];
+                    double updatedWeight = LinkLearningMath.Sigmoid(logit);
+                    LinkLogits[assertionId] = logit;
+
+                    LinkCosts.TryGetValue(assertionId, out LinkCost current);
+                    double penalty = observedOutcome < options.PenaltyThreshold
+                        ? current.Penalty + options.PenaltyStep
+                        : current.Penalty * options.PenaltyDecay;
+                    batch.StageLinkWeightUpdate(assertionId, updatedWeight, new LinkCost(current.Base, penalty));
+                }
+                batch.Commit();
+                return new LinkFeedbackResult(true, search, confidence, loss);
+            });
+        }
+
+        private void RequireTrustedNodeEndpoint(Guid nodeId, string parameterName)
+        {
+            if (nodeId == Guid.Empty) throw new ArgumentException("Node identifiers cannot be Guid.Empty.", parameterName);
+            if (!TrustedNodeDictionary.ContainsKey(nodeId))
+                throw new ArgumentException($"Node '{nodeId}' is not a trusted node.", parameterName);
+        }
+
+        /// <summary>Effective cost of an assertion: min(base + penalty, MaxCost). Missing costs count as zero.</summary>
+        private double EffectiveLinkCost(Guid assertionId, LinkLearningOptions options)
+        {
+            double raw = LinkCosts.TryGetValue(assertionId, out LinkCost cost) ? cost.Base + cost.Penalty : 0.0;
+            return Math.Min(raw, options.MaxCost);
+        }
+
+        /// <summary>Edge in a search result: source, target, assertion, stored weight, and effective cost.</summary>
+        private sealed class SearchEdge
+        {
+            public SearchEdge(Guid from, Guid to, Guid assertionId, double weight, double cost)
+            {
+                From = from;
+                To = to;
+                AssertionId = assertionId;
+                Weight = weight;
+                Cost = cost;
+            }
+
+            public Guid From { get; }
+            public Guid To { get; }
+            public Guid AssertionId { get; }
+            public double Weight { get; }
+            public double Cost { get; }
+
+            public bool SameAs(SearchEdge other) =>
+                From == other.From && To == other.To && AssertionId == other.AssertionId;
+        }
+
+        /// <summary>Counts edge relaxations across one search. Exceeding the limit throws; it never returns a partial answer.</summary>
+        private sealed class SearchBudget
+        {
+            private readonly long limit;
+            private long used;
+
+            public SearchBudget(long limit) => this.limit = limit;
+
+            public void Spend()
+            {
+                if (++used > limit)
+                    throw new InvalidOperationException("Link path search exceeded MaxRelaxations.");
+            }
+        }
+
+        /// <summary>
+        /// Shortest path under the edge cost -log w + lambda * cost, using at most <paramref name="maxHops"/> links.
+        /// Dijkstra runs over (node, hops) states. Banned nodes and banned (from, assertion, to) edges are skipped.
+        /// The returned walk is reduced to a simple path, which never costs more.
+        /// </summary>
+        private List<SearchEdge>? HopBoundedShortestPath(Guid source, Guid target, HashSet<Guid> bannedNodes,
+            HashSet<(Guid From, Guid AssertionId, Guid To)> bannedEdges, int maxHops, LinkLearningOptions options,
+            SearchBudget budget)
+        {
+            if (maxHops < 1) return null;
+            (Guid Node, int Hops) start = (source, 0);
+            Dictionary<(Guid Node, int Hops), double> distance = new Dictionary<(Guid Node, int Hops), double> { [start] = 0.0 };
+            Dictionary<(Guid Node, int Hops), ((Guid Node, int Hops) State, SearchEdge Edge)> previous =
+                new Dictionary<(Guid Node, int Hops), ((Guid Node, int Hops) State, SearchEdge Edge)>();
+            PriorityQueue<(Guid Node, int Hops), double> queue = new PriorityQueue<(Guid Node, int Hops), double>();
+            queue.Enqueue(start, 0.0);
+
+            while (queue.TryDequeue(out (Guid Node, int Hops) state, out double cost))
+            {
+                if (cost > distance[state]) continue;
+                if (state.Node == target)
+                {
+                    List<SearchEdge> walk = new List<SearchEdge>();
+                    (Guid Node, int Hops) cursor = state;
+                    while (cursor.Hops > 0)
+                    {
+                        var step = previous[cursor];
+                        walk.Add(step.Edge);
+                        cursor = step.State;
+                    }
+                    walk.Reverse();
+                    return RemoveCycles(walk);
+                }
+                if (state.Hops >= maxHops) continue;
+                if (!TrustedOutgoingLinks.TryGetValue(state.Node, out List<NodeLink>? outgoing)) continue;
+
+                foreach (NodeLink link in outgoing)
+                {
+                    if (IsStructuralRelation(link.RelationType) || !(link.Weight > 0.0)) continue;
+                    budget.Spend();
+                    Guid to = link.TargetNodeId;
+                    Guid assertionId = link.Provenance.AssertionId;
+                    if (bannedNodes.Contains(to) || bannedEdges.Contains((state.Node, assertionId, to))) continue;
+
+                    double effective = EffectiveLinkCost(assertionId, options);
+                    double edgeCost = -Math.Log(link.Weight) + options.CostWeight * effective;
+                    (Guid Node, int Hops) next = (to, state.Hops + 1);
+                    double candidate = cost + edgeCost;
+                    if (!distance.TryGetValue(next, out double known) || candidate < known)
+                    {
+                        distance[next] = candidate;
+                        previous[next] = (state, new SearchEdge(state.Node, to, assertionId, link.Weight, effective));
+                        queue.Enqueue(next, candidate);
+                    }
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Removes cycles from a walk. Each removal drops edges, so the result never costs more and still respects
+        /// every ban the walk respected. Zero-cost cycles are removed too, so the result is always loopless.
+        /// </summary>
+        private static List<SearchEdge> RemoveCycles(List<SearchEdge> walk)
+        {
+            List<SearchEdge> edges = new List<SearchEdge>();
+            List<Guid> nodes = new List<Guid>();
+            if (walk.Count == 0) return edges;
+            nodes.Add(walk[0].From);
+            foreach (SearchEdge edge in walk)
+            {
+                int loop = nodes.IndexOf(edge.To);
+                if (loop >= 0)
+                {
+                    edges.RemoveRange(loop, edges.Count - loop);
+                    nodes.RemoveRange(loop + 1, nodes.Count - loop - 1);
+                }
+                else
+                {
+                    edges.Add(edge);
+                    nodes.Add(edge.To);
+                }
+            }
+            return edges;
+        }
+
+        /// <summary>
+        /// Yen's algorithm: up to <paramref name="k"/> loopless paths in non-decreasing cost order. Stops early when the
+        /// next path falls outside the tie band of the best path. Returns an empty list when no path exists.
+        /// </summary>
+        private List<LinkPathCandidate> YenLoopless(Guid source, Guid target, LinkLearningOptions options, int k, SearchBudget budget)
+        {
+            List<LinkPathCandidate> results = new List<LinkPathCandidate>();
+            List<List<SearchEdge>> found = new List<List<SearchEdge>>();
+            List<List<SearchEdge>> candidates = new List<List<SearchEdge>>();
+            HashSet<string> seen = new HashSet<string>();
+
+            List<SearchEdge>? first = HopBoundedShortestPath(source, target, new HashSet<Guid>(),
+                new HashSet<(Guid, Guid, Guid)>(), options.MaxHops, options, budget);
+            if (first == null) return results;
+            found.Add(first);
+            seen.Add(PathKey(first));
+
+            while (found.Count < k)
+            {
+                List<SearchEdge> previousPath = found[found.Count - 1];
+                for (int spur = 0; spur < previousPath.Count; spur++)
+                {
+                    List<SearchEdge> root = previousPath.GetRange(0, spur);
+                    HashSet<Guid> bannedNodes = new HashSet<Guid>(root.Select(edge => edge.From));
+                    HashSet<(Guid From, Guid AssertionId, Guid To)> bannedEdges = new HashSet<(Guid, Guid, Guid)>();
+                    foreach (List<SearchEdge> path in found)
+                    {
+                        if (path.Count <= spur) continue;
+                        bool shares = true;
+                        for (int index = 0; index < spur && shares; index++)
+                            shares = path[index].SameAs(root[index]);
+                        if (shares)
+                            bannedEdges.Add((path[spur].From, path[spur].AssertionId, path[spur].To));
+                    }
+
+                    List<SearchEdge>? tail = HopBoundedShortestPath(previousPath[spur].From, target, bannedNodes,
+                        bannedEdges, options.MaxHops - spur, options, budget);
+                    if (tail == null) continue;
+                    List<SearchEdge> total = new List<SearchEdge>(root);
+                    total.AddRange(tail);
+                    string key = PathKey(total);
+                    if (seen.Add(key)) candidates.Add(total);
+                }
+
+                if (candidates.Count == 0) break;
+                int bestIndex = 0;
+                double bestScore = double.NegativeInfinity;
+                for (int index = 0; index < candidates.Count; index++)
+                {
+                    double score = -candidates[index].Sum(edge => -Math.Log(edge.Weight) + options.CostWeight * edge.Cost);
+                    if (score > bestScore) { bestScore = score; bestIndex = index; }
+                }
+                LinkPathCandidate firstCandidate = ToCandidate(found[0]);
+                double firstScore = LinkPathSelection.Score(firstCandidate, options.CostWeight);
+                if (bestScore < firstScore - LinkPathSelection.TieTolerance) break;
+
+                found.Add(candidates[bestIndex]);
+                candidates.RemoveAt(bestIndex);
+            }
+
+            foreach (List<SearchEdge> path in found) results.Add(ToCandidate(path));
+            return results;
+        }
+
+        private static LinkPathCandidate ToCandidate(List<SearchEdge> path) =>
+            new LinkPathCandidate(
+                path.Select(edge => edge.AssertionId).ToList(),
+                path.Select(edge => edge.Weight).ToList(),
+                path.Select(edge => edge.Cost).ToList());
+
+        private static string PathKey(List<SearchEdge> path) =>
+            string.Join("|", path.Select(edge => $"{edge.From:N}>{edge.AssertionId:N}>{edge.To:N}"));
+
         /// <summary>Removes the exact trusted link identified by endpoints, relation, and label.</summary>
         public bool RemoveTrustedLink(Guid sourceNodeId, Guid targetNodeId,
             NodeRelationType relationType, string? label = null)
@@ -4835,9 +5370,36 @@ namespace OPEN_LRD
                     }
                     return false;
                 }
+                // The assertion no longer exists, so its learning state goes with it.
+                if (!LinksByAssertionId.ContainsKey(assertionId))
+                {
+                    LinkLogits.Remove(assertionId);
+                    LinkCosts.Remove(assertionId);
+                }
                 RecalculateAllNodePresentationsInternal();
                 return true;
             });
+        }
+
+        /// <summary>
+        /// Returns the logit for an assertion's stored weight. The cached value is used only if it still
+        /// maps back to the stored weight; otherwise it is re-derived and cached. Caller holds the graph lock.
+        /// </summary>
+        private double GetLinkLogitInternal(Guid assertionId)
+        {
+            if (!LinksByAssertionId.TryGetValue(assertionId, out List<NodeLink>? links) || links.Count == 0)
+            {
+                throw new KeyNotFoundException($"No trusted link has AssertionId '{assertionId}'.");
+            }
+            double weight = links[0].Weight;
+            if (LinkLogits.TryGetValue(assertionId, out double cached) &&
+                Math.Abs(LinkLearningMath.Sigmoid(cached) - weight) <= 1e-12)
+            {
+                return cached;
+            }
+            double z = LinkLearningMath.LogitFromWeight(weight);
+            LinkLogits[assertionId] = z;
+            return z;
         }
 
         private void LoadNodeLayoutSettings(PartitionedBinaryStore store)
@@ -4917,6 +5479,7 @@ namespace OPEN_LRD
                 NodeLink link = FoundationBinarySerializer.DeserializeLink(record.Payload, store.IsLegacyFormat);
                 AddTrustedLinkInternal(link, true, false);
             }
+            LoadAuxiliaryRecords(store);
             RecalculateAllNodePresentationsInternal();
             foreach (NodeRepresentation representation in NodePresentation.Values)
             {
@@ -5191,6 +5754,81 @@ namespace OPEN_LRD
                     }
                 }
             }
+            MergeAuxiliaryRecords(store, layoutOptionsMergePreference);
+        }
+
+        /// <summary>
+        /// Merges conversations, Reasoning Cache sessions, and link costs. A shared conversation or session ID must
+        /// have identical content. Costs follow <paramref name="preference"/>: base wins keeps the existing cost,
+        /// incoming wins replaces it. Costs are merged only for assertions present after the link merge.
+        /// </summary>
+        private void MergeAuxiliaryRecords(PartitionedBinaryStore store, LayoutOptionsMergePreference preference)
+        {
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.TextConversations))
+            {
+                (Guid conversationId, Dictionary<UInt128, string> entries) = FoundationBinarySerializer.DeserializeTextConversation(record.Payload);
+                if (conversationId != record.Key) throw new InvalidDataException("Text conversation key does not match its record.");
+                if (TextConversationDictionary.TryGetValue(conversationId, out ConversationText? existing))
+                {
+                    Dictionary<UInt128, string> current = existing.GetTextArray();
+                    if (current.Count != entries.Count || !current.All(pair => entries.TryGetValue(pair.Key, out string? value) && value == pair.Value))
+                        throw new InvalidDataException("Merge contains a conflicting text conversation.");
+                    continue;
+                }
+                TextConversationDictionary.Add(conversationId, new ConversationText(conversationId, entries, true));
+            }
+
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.SymbolicConversations))
+            {
+                (Guid conversationId, Dictionary<UInt128, List<Guid>> entries) = FoundationBinarySerializer.DeserializeSymbolicConversation(record.Payload);
+                if (conversationId != record.Key) throw new InvalidDataException("Symbolic conversation key does not match its record.");
+                if (SymbolicConversationDictionary.TryGetValue(conversationId, out ConversationSymbolic? existing))
+                {
+                    Dictionary<UInt128, List<Guid>> current = existing.GetSymbolicArray();
+                    if (current.Count != entries.Count || !current.All(pair =>
+                            entries.TryGetValue(pair.Key, out List<Guid>? value) && value.SequenceEqual(pair.Value)))
+                        throw new InvalidDataException("Merge contains a conflicting symbolic conversation.");
+                    continue;
+                }
+                SymbolicConversationDictionary.Add(conversationId, new ConversationSymbolic(conversationId, entries, true));
+            }
+
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.RcSessions))
+            {
+                RcSession incoming = FoundationBinarySerializer.DeserializeRcSession(record.Payload);
+                if (incoming.SessionId != record.Key) throw new InvalidDataException("Reasoning Cache session key does not match its record.");
+                RcSession? existing = RcSessions.Get(incoming.SessionId);
+                if (existing != null)
+                {
+                    if (!SameRcTurns(existing.Turns, incoming.Turns))
+                        throw new InvalidDataException("Merge contains a conflicting Reasoning Cache session.");
+                    continue;
+                }
+                RcSessions.Add(incoming);
+            }
+
+            foreach (DiskRecord record in store.ReadAll(DiskPartition.LinkCosts))
+            {
+                LinkCost incoming = FoundationBinarySerializer.DeserializeLinkCost(record.Payload);
+                if (!LinksByAssertionId.ContainsKey(record.Key)) continue;
+                bool hasExisting = LinkCosts.ContainsKey(record.Key);
+                if (!hasExisting || preference == LayoutOptionsMergePreference.IncomingWins)
+                    LinkCosts[record.Key] = incoming;
+            }
+        }
+
+        private static bool SameRcTurns(IReadOnlyList<RcTurn> left, IReadOnlyList<RcTurn> right)
+        {
+            if (left.Count != right.Count) return false;
+            for (int index = 0; index < left.Count; index++)
+            {
+                RcTurn a = left[index];
+                RcTurn b = right[index];
+                if (a.TurnId != b.TurnId || a.Kind != b.Kind || a.Text != b.Text || a.PromptTokens != b.PromptTokens ||
+                    a.CompletionTokens != b.CompletionTokens || a.FinishReason != b.FinishReason || a.ParentTurnId != b.ParentTurnId)
+                    return false;
+            }
+            return true;
         }
 
         private void MergeNodePresentations(
