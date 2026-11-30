@@ -9,7 +9,7 @@ namespace OPEN_LRD.Reasoning.Inference
     public sealed class QMat
     {
         /// <summary>Columns per quantization group (D22).</summary>
-        public const int GroupSize = 64;
+        public const int GroupSize = 128;
 
         /// <summary>Creates a matrix from existing storage. Arrays are not copied.</summary>
         /// <param name="rows">Row count, positive.</param>

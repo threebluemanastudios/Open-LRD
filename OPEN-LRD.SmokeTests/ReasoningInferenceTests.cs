@@ -8,13 +8,13 @@ namespace OPEN_LRD.SmokeTests
     internal static class ReasoningInferenceTests
     {
         // Small decoder shape for fast tests. Hidden = Heads * HeadDim.
-        private static readonly ModelConfig Small = new ModelConfig(Hidden: 64, Layers: 2, Heads: 4, KvHeads: 2, HeadDim: 16, Ffn: 128, Vocab: 50, MaxSeq: 64);
+        private static readonly ModelConfig Small = new ModelConfig(Hidden: 128, Layers: 2, Heads: 8, KvHeads: 2, HeadDim: 16, Ffn: 128, Vocab: 50, MaxSeq: 64);
 
         public static void RunAll()
         {
             Run("Inference kernels: AVX2 vs scalar", TestKernelsAgainstScalar);
-            Run("Inference group-64 scales: kernels match a dequantized fp32 reference", TestGroupScalesAgainstDequantized);
-            Run("Inference group-64 scales: QMat and ModelConfig reject shapes that do not fill groups", TestGroupShapeValidation);
+            Run("Inference group scales: kernels match a dequantized fp32 reference", TestGroupScalesAgainstDequantized);
+            Run("Inference group scales: QMat and ModelConfig reject shapes that do not fill groups", TestGroupShapeValidation);
             Run("Inference kernels: parallel and batched bit-identical to serial", TestParallelAndBatchBitIdentical);
             Run("Inference attention: fused fp32 vs scalar across chunks", TestAttentionFp32);
             Run("Inference attention: fused int8 vs scalar and quality", TestAttentionInt8);
@@ -62,7 +62,7 @@ namespace OPEN_LRD.SmokeTests
         private static void TestGroupScalesAgainstDequantized()
         {
             Random rng = new Random(13);
-            foreach ((int rows, int cols) in new[] { (96, 64), (40, 192), (25, 320) })
+            foreach ((int rows, int cols) in new[] { (96, 128), (40, 256), (25, 384) })
             {
                 QMat m = QMat.Random(rows, cols, rng);
                 int groups = cols / QMat.GroupSize;
@@ -104,18 +104,18 @@ namespace OPEN_LRD.SmokeTests
 
         private static void TestGroupShapeValidation()
         {
-            AssertThrows<ArgumentException>(() => QMat.Random(4, 50, new Random(1)), "cols not multiple of 64 rejected by Random");
-            AssertThrows<ArgumentException>(() => new QMat(2, 64, new sbyte[128], new float[1]), "scale length must be rows * groups");
-            AssertThrows<ArgumentException>(() => new QMat(2, 64, new sbyte[128], new float[3]), "scale length must be rows * groups (long)");
+            AssertThrows<ArgumentException>(() => QMat.Random(4, 50, new Random(1)), "cols not multiple of the group size rejected by Random");
+            AssertThrows<ArgumentException>(() => new QMat(2, QMat.GroupSize, new sbyte[2 * QMat.GroupSize], new float[1]), "scale length must be rows * groups");
+            AssertThrows<ArgumentException>(() => new QMat(2, QMat.GroupSize, new sbyte[2 * QMat.GroupSize], new float[3]), "scale length must be rows * groups (long)");
             AssertThrows<ArgumentException>(() => new ModelConfig(Hidden: 80, Layers: 1, Heads: 5, KvHeads: 1, HeadDim: 16, Ffn: 64, Vocab: 8, MaxSeq: 8).Validate(), "Hidden must be a multiple of 64");
-            AssertThrows<ArgumentException>(() => new ModelConfig(Hidden: 64, Layers: 1, Heads: 4, KvHeads: 2, HeadDim: 16, Ffn: 80, Vocab: 8, MaxSeq: 8).Validate(), "Ffn must be a multiple of 64");
+            AssertThrows<ArgumentException>(() => new ModelConfig(Hidden: 128, Layers: 1, Heads: 8, KvHeads: 2, HeadDim: 16, Ffn: 80, Vocab: 8, MaxSeq: 8).Validate(), "Ffn must be a multiple of 64");
             ModelConfig.Phi4Mini.Validate();
         }
 
         private static void TestKernelsAgainstScalar()
         {
             Random rng = new Random(11);
-            foreach ((int rows, int cols) in new[] { (6912, 2560), (512, 2560), (33, 128), (100, 64) })
+            foreach ((int rows, int cols) in new[] { (6912, 2560), (512, 2560), (33, 128), (100, 256) })
             {
                 QMat m = QMat.Random(rows, cols, rng);
                 float[] x = RandomVec(rng, cols, 1f);
@@ -149,14 +149,14 @@ namespace OPEN_LRD.SmokeTests
             }
 
             // Batch of 3: each row must match the single-vector result bit for bit.
-            QMat mb = QMat.Random(300, 64, rng);
-            float[] xs = RandomVec(rng, 3 * 64, 1f);
+            QMat mb = QMat.Random(300, 128, rng);
+            float[] xs = RandomVec(rng, 3 * 128, 1f);
             float[] ys = new float[3 * 300];
             Kernels.MatMat(mb, xs, 3, ys);
             for (int b = 0; b < 3; b++)
             {
                 float[] single = new float[300];
-                Kernels.MatVecAvx2(mb, xs.AsSpan(b * 64, 64), single);
+                Kernels.MatVecAvx2(mb, xs.AsSpan(b * 128, 128), single);
                 for (int i = 0; i < 300; i++)
                     Assert(BitConverter.SingleToInt32Bits(single[i]) == BitConverter.SingleToInt32Bits(ys[b * 300 + i]), $"batch element {b} row {i} differs");
             }
@@ -176,7 +176,7 @@ namespace OPEN_LRD.SmokeTests
             }
         }
 
-        private static ModelConfig AttnShape() => new ModelConfig(Hidden: 64, Layers: 1, Heads: 4, KvHeads: 2, HeadDim: 16, Ffn: 64, Vocab: 8, MaxSeq: 4096);
+        private static ModelConfig AttnShape() => new ModelConfig(Hidden: 128, Layers: 1, Heads: 8, KvHeads: 2, HeadDim: 16, Ffn: 128, Vocab: 8, MaxSeq: 4096);
 
         private static void TestAttentionFp32()
         {
@@ -421,7 +421,7 @@ namespace OPEN_LRD.SmokeTests
             Assert(KvPolicy.DefaultFor(4096) == KvMode.Int8, "threshold selects int8");
             Assert(KvPolicy.DefaultFor(ModelConfig.Benchmark.MaxSeq) == KvMode.Int8, "16k context selects int8");
             Assert(new Decoder(DecoderWeights.Random(Small, new Random(51))).Cache.Mode == KvMode.Fp32, "short-context decoder defaults to fp32");
-            ModelConfig longCfg = new ModelConfig(Hidden: 64, Layers: 1, Heads: 4, KvHeads: 2, HeadDim: 16, Ffn: 64, Vocab: 8, MaxSeq: 4096);
+            ModelConfig longCfg = new ModelConfig(Hidden: 128, Layers: 1, Heads: 8, KvHeads: 2, HeadDim: 16, Ffn: 128, Vocab: 8, MaxSeq: 4096);
             Decoder longDec = new Decoder(DecoderWeights.Random(longCfg, new Random(52)));
             Assert(longDec.Cache.Mode == KvMode.Int8, "long-context decoder defaults to int8");
             Assert(longDec.AttentionKernel == AttnKernel.FusedInt8, "long-context decoder uses the int8 kernel");
@@ -692,7 +692,7 @@ namespace OPEN_LRD.SmokeTests
 
         private static void TestPagedValidation()
         {
-            ModelConfig other = new ModelConfig(Hidden: 64, Layers: 2, Heads: 4, KvHeads: 2, HeadDim: 16, Ffn: 128, Vocab: 50, MaxSeq: 128);
+            ModelConfig other = new ModelConfig(Hidden: 128, Layers: 2, Heads: 8, KvHeads: 2, HeadDim: 16, Ffn: 128, Vocab: 50, MaxSeq: 128);
             KvBlockPool pool = new KvBlockPool(other, KvMode.Fp32, 16, 4);
             AssertThrows<ArgumentException>(() => new Decoder(DecoderWeights.Random(Small, new Random(74)), new PagedKvSequence(pool)), "pool shape mismatch rejected");
             AssertThrows<ArgumentOutOfRangeException>(() => new KvBlockPool(Small, KvMode.Fp32, 12, 4), "non power-of-two block size rejected");
@@ -822,8 +822,8 @@ namespace OPEN_LRD.SmokeTests
         private static void TestMatMatBits()
         {
             Random rng = new Random(91);
-            QMat m = QMat.Random(300, 64, rng);
-            float[] xs = RandomVec(rng, 5 * 64, 1f);
+            QMat m = QMat.Random(300, 128, rng);
+            float[] xs = RandomVec(rng, 5 * 128, 1f);
             float[] ys = new float[5 * 300];
             Kernels.MatMat(m, xs, 5, ys);
             var eng = new MatVecEngine(4);
@@ -832,7 +832,7 @@ namespace OPEN_LRD.SmokeTests
             for (int b = 0; b < 5; b++)
             {
                 float[] single = new float[300];
-                Kernels.MatVecAvx2(m, xs.AsSpan(b * 64, 64), single);
+                Kernels.MatVecAvx2(m, xs.AsSpan(b * 128, 128), single);
                 for (int i = 0; i < 300; i++)
                 {
                     Assert(BitConverter.SingleToInt32Bits(single[i]) == BitConverter.SingleToInt32Bits(ys[b * 300 + i]), $"MatMat element {b},{i} differs");
@@ -919,7 +919,7 @@ namespace OPEN_LRD.SmokeTests
             BatchDecoder bd = new BatchDecoder(w, new[] { new PagedKvSequence(pool) });
             AssertThrows<ArgumentException>(() => bd.Forward(new[] { 1, 2 }), "wrong token count rejected");
             AssertThrows<ArgumentOutOfRangeException>(() => bd.Forward(new[] { 999 }), "token out of range rejected");
-            AssertThrows<ArgumentException>(() => new BatchDecoder(DecoderWeights.Random(new ModelConfig(Hidden: 64, Layers: 2, Heads: 4, KvHeads: 2, HeadDim: 16, Ffn: 128, Vocab: 50, MaxSeq: 128), new Random(95)), new[] { new PagedKvSequence(pool) }), "pool shape mismatch rejected");
+            AssertThrows<ArgumentException>(() => new BatchDecoder(DecoderWeights.Random(new ModelConfig(Hidden: 128, Layers: 2, Heads: 8, KvHeads: 2, HeadDim: 16, Ffn: 128, Vocab: 50, MaxSeq: 128), new Random(95)), new[] { new PagedKvSequence(pool) }), "pool shape mismatch rejected");
         }
 
         private static void TestBatchedPrefillIdentical()
@@ -986,7 +986,7 @@ namespace OPEN_LRD.SmokeTests
         private static void TestBatchedAttentionLongContext()
         {
             // Small width, long context: prompt of 1100 positions, so one chunk spans the 1024-position attention boundary.
-            ModelConfig longCfg = new ModelConfig(Hidden: 64, Layers: 1, Heads: 4, KvHeads: 2, HeadDim: 16, Ffn: 64, Vocab: 8, MaxSeq: 2100);
+            ModelConfig longCfg = new ModelConfig(Hidden: 128, Layers: 1, Heads: 8, KvHeads: 2, HeadDim: 16, Ffn: 128, Vocab: 8, MaxSeq: 2100);
             DecoderWeights w = DecoderWeights.Random(longCfg, new Random(111));
             Random r = new Random(112);
             int[] tokens = new int[1100];

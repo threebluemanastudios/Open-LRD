@@ -19,7 +19,7 @@ namespace OPEN_LRD.Reasoning.Inference
     }
 
     /// <summary>
-    /// int8 matrix-vector kernels with group-64 scales (D22). Each group is reduced in a fixed order, and the group
+    /// int8 matrix-vector kernels with group scales (D22, group size QMat.GroupSize). Each group is reduced in a fixed order, and the group
     /// sums are combined in group order, so results do not change with thread count or batch size.
     /// </summary>
     public static class Kernels
@@ -107,7 +107,7 @@ namespace OPEN_LRD.Reasoning.Inference
         }
 
         /// <summary>
-        /// Dot product of one int8 row with a float vector, using group-64 scales. Each group runs two independent
+        /// Dot product of one int8 row with a float vector, using group scales. Each group runs two independent
         /// accumulator chains (even and odd 8-column steps), which hides FMA latency. The group sum is scaled as a
         /// vector and added into one row total, so there is one horizontal reduction per row. The order is fixed by
         /// the column count, so the result does not depend on thread count or batch size.
@@ -137,7 +137,7 @@ namespace OPEN_LRD.Reasoning.Inference
         }
 
         /// <summary>
-        /// Four dot products of one int8 row with four inputs, using group-64 scales. The row is widened once per
+        /// Four dot products of one int8 row with four inputs, using group scales. The row is widened once per
         /// 8-column step and fed to four output accumulators, each with the same two-chain order as
         /// <see cref="DotRowAvx2"/>. Each result has the same bits as a single call.
         /// </summary>

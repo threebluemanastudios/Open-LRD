@@ -66,6 +66,11 @@
     <Compile Include="../OPEN-LRD/Reasoning/Tools/ToolCallProtocol.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Tools/ToolRunner.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/PromptTemplate.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Inference/RopeSpec.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Inference/VocabData.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Inference/WeightFile.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Inference/ByteLevelTokenizer.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Inference/LoraAdapter.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/RcPromptTexts.cs" />
     <Compile Include="../OPEN-LRD/Skills/CurvedSpacetime.cs" />
     <Compile Include="../OPEN-LRD/Skills/ExtremeScalars.cs" />

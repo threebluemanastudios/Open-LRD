@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -99,7 +100,10 @@ if (Environment.GetEnvironmentVariable("C6_GATE") == "1")
     Console.WriteLine($"Shape: hidden {p4.Hidden}, layers {p4.Layers}, heads {p4.Heads}/{p4.KvHeads}, head dim {p4.HeadDim}, ffn {p4.Ffn}, vocab {p4.Vocab}, max {p4.MaxSeq}");
     Console.WriteLine($"KV mode: {gateKv}, AVX2: {Kernels.SimdSupported}, processors: {procs}");
     var sw0 = Stopwatch.StartNew();
-    var gw = DecoderWeights.Random(p4, new Random(6));
+    // C6_WEIGHTS=<file.a12> measures the real converted weights (plan milestone 9 re-check). Otherwise random weights.
+    string? c6Weights = Environment.GetEnvironmentVariable("C6_WEIGHTS");
+    var gw = c6Weights is null ? DecoderWeights.Random(p4, new Random(6)) : WeightFile.Read(c6Weights).Weights.WithMaxSeq(p4.MaxSeq);
+    if (c6Weights is not null) Console.WriteLine($"weights: real A1.2 file {Path.GetFileName(c6Weights)}");
     Console.WriteLine($"Weights built in {sw0.Elapsed.TotalSeconds:F1}s, int8 weights + scales {(gw.Embedding.W.Length + gw.Embedding.Scale.Length * 4L) / 1e9:F2} GB (embedding only; layers similar)");
     int gateBlocks = int.Parse(Environment.GetEnvironmentVariable("C6_BLOCKS") ?? procs.ToString());
     Console.WriteLine($"Row blocks per matvec: {gateBlocks}");

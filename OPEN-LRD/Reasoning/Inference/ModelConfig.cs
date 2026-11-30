@@ -6,12 +6,12 @@ namespace OPEN_LRD.Reasoning.Inference
     /// Shape of a decoder-only transformer (GQA, SwiGLU, RoPE). Values are validated on construction
     /// through <see cref="Validate"/>.
     /// </summary>
-    /// <param name="Hidden">Model width. Must equal Heads * HeadDim and be a multiple of 64 (quantization group size).</param>
+    /// <param name="Hidden">Model width. Must equal Heads * HeadDim and be a multiple of the quantization group size (QMat.GroupSize, 128).</param>
     /// <param name="Layers">Number of transformer layers.</param>
     /// <param name="Heads">Query heads.</param>
     /// <param name="KvHeads">Key/value heads. Must divide Heads.</param>
     /// <param name="HeadDim">Per-head width. Must be a multiple of 16 and even.</param>
-    /// <param name="Ffn">SwiGLU hidden width. Must be a multiple of 64 (quantization group size).</param>
+    /// <param name="Ffn">SwiGLU hidden width. Must be a multiple of the quantization group size (QMat.GroupSize, 128).</param>
     /// <param name="Vocab">Vocabulary size.</param>
     /// <param name="MaxSeq">Maximum number of cached positions.</param>
     /// <param name="RotaryDims">Leading dimensions of each head that RoPE rotates. 0 means the full head (partial RoPE otherwise, e.g. 96 of 128 for Phi-4-mini).</param>

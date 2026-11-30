@@ -18,7 +18,7 @@ namespace OPEN_LRD.SmokeTests
         }
 
         private static ModelConfig Shape(int rotary) =>
-            new ModelConfig(Hidden: 64, Layers: 2, Heads: 4, KvHeads: 2, HeadDim: 16, Ffn: 128, Vocab: 50, MaxSeq: 64, RotaryDims: rotary);
+            new ModelConfig(Hidden: 128, Layers: 2, Heads: 8, KvHeads: 2, HeadDim: 16, Ffn: 128, Vocab: 50, MaxSeq: 64, RotaryDims: rotary);
 
         private static float[] Logits(ModelConfig cfg, int seed, int steps = 6)
         {

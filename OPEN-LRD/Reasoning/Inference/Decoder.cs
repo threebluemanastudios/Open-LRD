@@ -19,7 +19,11 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <param name="w3">SwiGLU up projections, one per layer, [Ffn, Hidden].</param>
         /// <param name="w2">SwiGLU down projections, one per layer, [Hidden, Ffn].</param>
         /// <param name="embedding">Embedding and LM head, [Vocab, Hidden].</param>
-        public DecoderWeights(ModelConfig config, QMat[] wq, QMat[] wk, QMat[] wv, QMat[] wo, QMat[] w1, QMat[] w3, QMat[] w2, QMat embedding)
+        /// <param name="norm1">Pre-attention norm gains per layer, or null for ones.</param>
+        /// <param name="norm2">Pre-FFN norm gains per layer, or null for ones.</param>
+        /// <param name="normF">Final norm gain, or null for ones.</param>
+        public DecoderWeights(ModelConfig config, QMat[] wq, QMat[] wk, QMat[] wv, QMat[] wo, QMat[] w1, QMat[] w3, QMat[] w2, QMat embedding,
+            float[][]? norm1 = null, float[][]? norm2 = null, float[]? normF = null)
         {
             config.Validate();
             Config = config;
@@ -27,10 +31,23 @@ namespace OPEN_LRD.Reasoning.Inference
             Embedding = embedding;
             CheckShapes();
             FuseProjections();
-            Norm1 = OnesPerLayer(config);
-            Norm2 = OnesPerLayer(config);
-            NormF = Ones(config.Hidden);
+            Norm1 = norm1 ?? OnesPerLayer(config);
+            Norm2 = norm2 ?? OnesPerLayer(config);
+            NormF = normF ?? Ones(config.Hidden);
+            if (Norm1.Length != config.Layers || Norm2.Length != config.Layers) throw new ArgumentException("Norm arrays need one entry per layer.");
+            if (NormF.Length != config.Hidden) throw new ArgumentException("Final norm must have Hidden values.");
+            Rope = RopeSpec.Standard;
+            RmsEpsilon = 1e-6f;
         }
+
+        /// <summary>RoPE scaling. Standard by default; the weight file sets the Phi-4 LongRoPE spec.</summary>
+        public RopeSpec Rope { get; set; }
+
+        /// <summary>RMSNorm epsilon. 1e-6 by default; the weight file sets the model's value.</summary>
+        public float RmsEpsilon { get; set; }
+
+        /// <summary>SHA-256 of the weight file these weights were read from, or null for in-memory weights. LoRA adapters bind to it.</summary>
+        public string? BaseSha256 { get; set; }
 
         /// <summary>
         /// Fused Q, K, V projection per layer (rows: Hidden, then KvDim, then KvDim). Wq, Wk, Wv are views into it.
@@ -63,7 +80,20 @@ namespace OPEN_LRD.Reasoning.Inference
         }
 
         /// <summary>Model shape.</summary>
-        public ModelConfig Config { get; }
+        public ModelConfig Config { get; private set; }
+
+        /// <summary>
+        /// A view of these weights with a different context length (positions). The matrices are shared, not copied,
+        /// so only the KV cache and RoPE tables change size. Used by checks that need few positions.
+        /// </summary>
+        /// <param name="maxSeq">New context length, positive and at most the model's.</param>
+        public DecoderWeights WithMaxSeq(int maxSeq)
+        {
+            if (maxSeq < 1 || maxSeq > Config.MaxSeq) throw new ArgumentOutOfRangeException(nameof(maxSeq));
+            DecoderWeights view = (DecoderWeights)MemberwiseClone();
+            view.Config = Config with { MaxSeq = maxSeq };
+            return view;
+        }
 
         /// <summary>Query projections per layer.</summary>
         public QMat[] Wq { get; }
@@ -169,6 +199,7 @@ namespace OPEN_LRD.Reasoning.Inference
         private readonly Attention attention;
         private readonly MatVecEngine engine;
         private readonly float[] cos;
+        private LoraAdapter? adapter;
         private readonly float[] sin;
         private readonly float[] x, xn, q, k, v, qkv, ctx, gateUp, hid, logits;
         private AttnKernel attnKernel;
@@ -211,18 +242,7 @@ namespace OPEN_LRD.Reasoning.Inference
             engine = new MatVecEngine(blocks ?? Environment.ProcessorCount);
             attnKernel = mode == KvMode.Int8 ? AttnKernel.FusedInt8 : AttnKernel.FusedFp32;
 
-            int rot = cfg.EffectiveRotaryDims;
-            cos = new float[cfg.MaxSeq * rot / 2];
-            sin = new float[cos.Length];
-            for (int p = 0; p < cfg.MaxSeq; p++)
-            {
-                for (int i = 0; i < rot / 2; i++)
-                {
-                    double theta = p * Math.Pow(10000.0, -2.0 * i / rot);
-                    cos[p * rot / 2 + i] = (float)Math.Cos(theta);
-                    sin[p * rot / 2 + i] = (float)Math.Sin(theta);
-                }
-            }
+            weights.Rope.BuildTables(cfg, out cos, out sin);
 
             x = new float[cfg.Hidden];
             xn = new float[cfg.Hidden];
@@ -307,6 +327,34 @@ namespace OPEN_LRD.Reasoning.Inference
             length = positions;
         }
 
+        /// <summary>
+        /// Attaches a LoRA adapter to this decoder. The adapter must be bound to these weights' file (same SHA-256)
+        /// and match the model shape. It is applied in <see cref="Forward"/>. Prefill paths refuse to run while an
+        /// adapter is attached, so their results cannot silently skip it.
+        /// </summary>
+        /// <param name="lora">Adapter.</param>
+        public void AttachAdapter(LoraAdapter lora)
+        {
+            ArgumentNullException.ThrowIfNull(lora);
+            if (w.BaseSha256 is null) throw new InvalidOperationException("These weights have no base file checksum, so no adapter can bind to them.");
+            if (!string.Equals(lora.BaseSha256, w.BaseSha256, StringComparison.Ordinal))
+                throw new InvalidOperationException("Adapter is bound to a different base weight file.");
+            lora.Validate(cfg);
+            adapter = lora;
+        }
+
+        /// <summary>Removes the adapter. Results return to the base weights.</summary>
+        public void DetachAdapter() => adapter = null;
+
+        /// <summary>The attached adapter, or null.</summary>
+        public LoraAdapter? Adapter => adapter;
+
+        private void RequireNoAdapter(string operation)
+        {
+            if (adapter is not null)
+                throw new InvalidOperationException($"{operation} does not apply LoRA adapters yet. Detach the adapter or use Forward.");
+        }
+
         /// <inheritdoc />
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         public float[] Forward(int token, int position)
@@ -326,8 +374,10 @@ namespace OPEN_LRD.Reasoning.Inference
 
             for (int l = 0; l < cfg.Layers; l++)
             {
-                RmsNorm(x, w.Norm1[l], xn);
+                RmsNorm(x, w.Norm1[l], xn, w.RmsEpsilon);
                 Mv(w.Qkv[l], xn, qkv);
+                adapter?.AddTo(l, LoraAdapter.Kind.Q, xn, qkv, 0, h);
+                adapter?.AddTo(l, LoraAdapter.Kind.V, xn, qkv, h + cfg.KvDim, cfg.KvDim);
                 qkv.AsSpan(0, h).CopyTo(q);
                 qkv.AsSpan(h, cfg.KvDim).CopyTo(k);
                 qkv.AsSpan(h + cfg.KvDim, cfg.KvDim).CopyTo(v);
@@ -342,9 +392,10 @@ namespace OPEN_LRD.Reasoning.Inference
                 AttentionTicks += Stopwatch.GetTimestamp() - ta;
 
                 Mv(w.Wo[l], ctx, xn);
+                adapter?.AddTo(l, LoraAdapter.Kind.O, ctx, xn, 0, h);
                 for (int i = 0; i < h; i++) x[i] += xn[i];
 
-                RmsNorm(x, w.Norm2[l], xn);
+                RmsNorm(x, w.Norm2[l], xn, w.RmsEpsilon);
                 Mv(w.GateUp[l], xn, gateUp);
                 ReadOnlySpan<float> gg = gateUp.AsSpan(0, cfg.Ffn), uu = gateUp.AsSpan(cfg.Ffn, cfg.Ffn);
                 for (int i = 0; i < cfg.Ffn; i++)
@@ -353,10 +404,11 @@ namespace OPEN_LRD.Reasoning.Inference
                     hid[i] = g / (1f + MathF.Exp(-g)) * uu[i];
                 }
                 Mv(w.W2[l], hid, xn);
+                adapter?.AddTo(l, LoraAdapter.Kind.Down, hid, xn, 0, h);
                 for (int i = 0; i < h; i++) x[i] += xn[i];
             }
 
-            RmsNorm(x, w.NormF, xn);
+            RmsNorm(x, w.NormF, xn, w.RmsEpsilon);
             Mv(w.Embedding, xn, logits);
             length++;
             ForwardTicks += Stopwatch.GetTimestamp() - t0;
@@ -376,6 +428,7 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <returns>A copy of the logits after the last prompt token.</returns>
         public float[] Prefill(ReadOnlySpan<int> tokens, PrefixCache? prefix = null)
         {
+            RequireNoAdapter("Prefill");
             if (tokens.IsEmpty) throw new ArgumentException("Prompt must contain at least one token.", nameof(tokens));
             if (tokens.Length > cfg.MaxSeq) throw new ArgumentException("Prompt is longer than the context.", nameof(tokens));
             if (prefix is not null)
@@ -430,6 +483,7 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <returns>A copy of the logits after the last prompt token.</returns>
         public float[] Prefill(ReadOnlySpan<int> tokens, PagedPrefixIndex index)
         {
+            RequireNoAdapter("Prefill");
             if (index is null) throw new ArgumentNullException(nameof(index));
             if (seq is null) throw new InvalidOperationException("Paged prefill needs a paged decoder.");
             if (!ReferenceEquals(index.Pool, seq.Pool)) throw new ArgumentException("Index belongs to a different pool.", nameof(index));
@@ -478,6 +532,7 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <returns>A copy of the logits after the last prompt token.</returns>
         public float[] PrefillBatched(ReadOnlySpan<int> tokens, int chunk = 64, PagedPrefixIndex? index = null)
         {
+            RequireNoAdapter("PrefillBatched");
             if (seq is null) throw new InvalidOperationException("Batched prefill needs a paged decoder.");
             if (chunk < 1 || chunk > 256) throw new ArgumentOutOfRangeException(nameof(chunk));
             if (tokens.IsEmpty) throw new ArgumentException("Prompt must contain at least one token.", nameof(tokens));
@@ -559,6 +614,7 @@ namespace OPEN_LRD.Reasoning.Inference
         // Each token's arithmetic matches Forward exactly; only the matvecs are batched over the chunk.
         private void ForwardChunk(ReadOnlySpan<int> toks, int start)
         {
+            RequireNoAdapter("ForwardChunk");
             int t = toks.Length, h = cfg.Hidden, f = cfg.Ffn, kvd = cfg.KvDim;
             for (int i = 0; i < t; i++)
             {
@@ -569,7 +625,7 @@ namespace OPEN_LRD.Reasoning.Inference
 
             for (int l = 0; l < cfg.Layers; l++)
             {
-                for (int i = 0; i < t; i++) RmsNorm(cx.AsSpan(i * h, h), w.Norm1[l], cxn.AsSpan(i * h, h));
+                for (int i = 0; i < t; i++) RmsNorm(cx.AsSpan(i * h, h), w.Norm1[l], cxn.AsSpan(i * h, h), w.RmsEpsilon);
                 MvBatch(w.Wq[l], t, cxn, cq);
                 MvBatch(w.Wk[l], t, cxn, ck);
                 MvBatch(w.Wv[l], t, cxn, cv);
@@ -585,7 +641,7 @@ namespace OPEN_LRD.Reasoning.Inference
                 MvBatch(w.Wo[l], t, cctx, cxn);
                 for (int i = 0; i < t * h; i++) cx[i] += cxn[i];
 
-                for (int i = 0; i < t; i++) RmsNorm(cx.AsSpan(i * h, h), w.Norm2[l], cxn.AsSpan(i * h, h));
+                for (int i = 0; i < t; i++) RmsNorm(cx.AsSpan(i * h, h), w.Norm2[l], cxn.AsSpan(i * h, h), w.RmsEpsilon);
                 MvBatch(w.W1[l], t, cxn, cgate);
                 MvBatch(w.W3[l], t, cxn, cup);
                 for (int i = 0; i < t * f; i++)
@@ -602,7 +658,7 @@ namespace OPEN_LRD.Reasoning.Inference
         private float[] HeadLogits(int i)
         {
             int h = cfg.Hidden;
-            RmsNorm(cx.AsSpan(i * h, h), w.NormF, cxn.AsSpan(0, h));
+            RmsNorm(cx.AsSpan(i * h, h), w.NormF, cxn.AsSpan(0, h), w.RmsEpsilon);
             engine.Run(w.Embedding, cxn.AsSpan(0, h), clogits.AsSpan(0, cfg.Vocab));
             return clogits.AsSpan(0, cfg.Vocab).ToArray();
         }
@@ -624,11 +680,11 @@ namespace OPEN_LRD.Reasoning.Inference
             MatVecTicks += Stopwatch.GetTimestamp() - t;
         }
 
-        internal static void RmsNorm(ReadOnlySpan<float> src, ReadOnlySpan<float> gain, Span<float> dst)
+        internal static void RmsNorm(ReadOnlySpan<float> src, ReadOnlySpan<float> gain, Span<float> dst, float epsilon = 1e-6f)
         {
             float ss = 0f;
             for (int i = 0; i < src.Length; i++) ss += src[i] * src[i];
-            float inv = 1f / MathF.Sqrt(ss / src.Length + 1e-6f);
+            float inv = 1f / MathF.Sqrt(ss / src.Length + epsilon);
             for (int i = 0; i < src.Length; i++) dst[i] = src[i] * inv * gain[i];
         }
 

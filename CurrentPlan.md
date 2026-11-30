@@ -33,16 +33,16 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 | Stream 2: BP-3 pure math | [Done] | None |
 | Stream 2: Attention kernel (A1.6 to A1.11) | [Done] with one gate miss (see below) | Fp32 16k gap accepted; post-port optimizations not started |
 | Stream 2: Inference port and paged KV | [Done] | Paged attention tuning; `BatchDecoder` disk tier; disk compression |
-| Stream 2: Phase 1 A1.1 BPE | [Partial] | Phi-4-mini vocabulary (C4) |
-| Stream 2: Phase 1 A1.2 weight format | [Not started] | Track C, C3 |
+| Stream 2: Phase 1 A1.1 BPE | [Done] | `ByteLevelTokenizer` (C4) reads the vocabulary and merges from the A1.2 file; GPT-4o pre-tokenizer; specials. Round trips and specials checked on the real vocabulary (LogitCheck) |
+| Stream 2: Phase 1 A1.2 weight format | [Done] | `Reasoning/Inference/WeightFile.cs` (C3): versioned header, checksum trailer, strict table, tokenizer section. Tests in `WeightFileTests.cs` |
 | Stream 2: Phase 1 A1.3 to A1.5 (forward pass, sampler, `ILocalModel`) | [Done] | None |
 | Stream 2: Phase 2 RC decoder (A2.1 to A2.3) | [Done] | Prompts I_R and I_S are constants (`RcPromptTexts`, C7) |
 | Output gate (steps 1 to 6) | [Done] | None |
 | Stream 3: PS-0 foundation | [Done] | None |
 | Stream 3: PS-2 N-body | [Done] | None |
 | Stream 3: PS-1 headless, graph bridge | [Done] | Limits listed under PS-1 |
-| Track C: model conversion, LoRA, growth (C1 to C12) | [Partial] | C2a, C6, C7 done; C1 and C8 partial. C3, C4, C5, C2b, C9 to C12 remaining |
-| Phase 5: tests | [Partial] | Real-model RC test (needs C3 and converted model) |
+| Track C: model conversion, LoRA, growth (C1 to C12) | [Partial] | Done: C1, C2a, C2b, C3, C4, C5, C6, C7, C8, C11 (format and forward application). Remaining: C9 quality gate, C10 LoRA training, C12 growth test |
+| Phase 5: tests | [Done] | Default suite 412 passed. Real-model RC test is opt-in (`REAL_MODEL=1`) and passed |
 | Phase 6: answer promotion | [Deferred] | Design not settled |
 
 ## Stream 1: LRD_Core [Done]
@@ -94,7 +94,7 @@ Path confidence, loss, and logit gradients via prefix and suffix products. Finit
 | A1.10: allocation-free parallel matvec | [Done] | |
 | A1.11: 16k gate, 5 tok/s on benchmark shape | [Done] | Primed KV: scratch fp32 about 6.8 tok/s, production int8 about 7.7, production fp32 about 5.3 |
 
-Gate on real shape (C6): **[Done]** for int8 KV (4.17 tok/s median, 3.5 gate). fp32 meets 3.0 minimum under the changed warm-up method. Random weights, shape only. Re-check after C1. Benchmark.md, C6 section.
+Gate on real shape (C6): **[Done]** on the converted file (group 128): int8 4.53 tok/s median (3.5 gate); fp32 3.31 median, minimum 3.21 (above the 3.0 goal). Benchmark.md, real-model section.
 
 Known gap, accepted: fp32 decode at 16k is 22% below scratch (5.3 vs 6.8). Both phases are DRAM-bandwidth bound; fp32 reads about 3.9 GB per token vs 2.5 GB for int8. Accepted because int8 is the long-context default.
 
@@ -156,12 +156,12 @@ Steps 1 to 6 done. Decisions: gate RC turns, `StageRcAnswer`, and any future too
 - `InitializeCore(string expectedOutputGateSha256)`. The parameterless overload is kept for tests; RC refuses to run without a gate.
 - Tests in `OutputGateTests.cs` and `RcDecoderTests.cs`, including per-rule positive and negative cases and a split-token match.
 
-## Track C: Model conversion, LoRA, growth [Not started]
+## Track C: Model conversion, LoRA, growth [Partial]
 
-Full detail in `.plans/ReasoningLayer2.md`. Nothing implemented.
+Full detail in `.plans/ReasoningLayer2.md`. Done: C1 to C8, C11 (format and application). Not started: C9, C10, C12.
 
 - **Model (D1):** Phi-4-mini-reasoning, `Phi3ForCausalLM`, about 3.8B, MIT. Source `Phi-4-mini-reasoning-BF16.gguf`. Tied embeddings. Initial tool scope is this model only (D21).
-- **Quantization (D22):** group-64 int8 with fp32 scales per group. **Done in the runtime** (`QMat` replaces per-row scales). The A1.2 format (C3) and the C5 check use this layout.
+- **Quantization (D22):** int8 with fp32 scales per group of **128** columns (group size chosen by the C5 comparison: 64 failed the top-1 criterion, 32 missed the fp32 decode minimum, 128 passed both). `QMat.GroupSize` is the single constant.
 - **Shape:** hidden 3072, 32 layers, 24 query and 8 KV heads, head dim 128, FFN 8192, vocab 200064, context 16384.
 - **Gate (D14):** 16k decode at 3.5 tok/s with int8 KV.
 - **Growth (D15):** fp32 LoRA rank 16 on Q, V, O, MLP down (frozen int8 base), plus learned links, weights, and penalties. Fallback (D19): test ranks 32 and 8 if rank 16 is poor.
@@ -173,19 +173,19 @@ Full detail in `.plans/ReasoningLayer2.md`. Nothing implemented.
 
 | Step | Status | Notes |
 |---|---|---|
-| C1 engine shape support (partial RoPE 0.75, LongRoPE, tied head, per-layer norms, split fused QKV and gate/up, validation) | [Partial] | Done: per-layer norm gains (`DecoderWeights.Norm1/Norm2` are per layer), partial RoPE (`ModelConfig.RotaryDims`, Phi-4 = 96; 0 keeps the full head, bit-identical), validation, tied head (existing). Not done: LongRoPE long factors (`rope_factors_long.weight`), split of fused `attn_qkv` and `ffn_up` at load (C3 loader). Tests in `InferenceShapeTests.cs`, smoke 404 passed |
+| C1 engine shape support (partial RoPE 0.75, LongRoPE, tied head, per-layer norms, split fused QKV and gate/up, validation) | [Done] | Per-layer norms; partial RoPE (`RotaryDims` = 96); LongRoPE factors and attention factor 1.19 (`RopeSpec`, shared by both decoders); RMS epsilon from the file (1e-5); fused QKV and gate/up split in the converter and reader; tied head. Verified exact against the independent reference on dequantized weights (C5) |
 | C2a inspection tool in `tools/`: GGUF and safetensors headers, tensor table, vocabulary and specials, license, source SHA-256. Read-only | [Done] | `tools/ModelInspector`, 25 tests. Report in `tools/reports/` and `Benchmark.md`. 15 of 15 shape checks match. Findings in ReasoningLayer2.md, C1 |
-| C2b conversion (BF16 GGUF to group-64 int8, MIT notice, source hash) | [Not started] | After C2a review (done) and C3 |
-| C3 format A1.2 reader and writer, corrupt-file tests | [Not started] | Blocks C5, C11, real-model test |
-| C4 tokenizer: 200k vocab, merges, pre-tokenizer, specials, golden tests | [Not started] | |
-| C5 logit check vs BF16 reference | [Blocked] | C1 to C3 |
-| C6 speed gate at 16k, 3.5 tok/s (int8 KV) | [Done] | Int8 4.17 tok/s median (PASS, latest). Fp32 3.19 median, min 3.14 with the warm-up method (Perf section, goal met). Shape-only, random weights. Benchmark.md, C6 section |
+| C2b conversion (BF16 GGUF to group-128 int8, MIT notice, source hash) | [Done] | `tools/ModelConverter`. Output 3,966,979,083 bytes, source SHA-256 recorded, round trip verified on read |
+| C3 format A1.2 reader and writer, corrupt-file tests | [Done] | Checksum before parsing; exact tensor table; corrupt, truncated, bad magic, bad version, wrong group size, and shape mismatch tests |
+| C4 tokenizer: 200k vocab, merges, pre-tokenizer, specials, golden tests | [Partial] | Done: vocabulary and merges from the file; GPT-4o pre-tokenizer (llama.cpp expression); specials; round trips and pre-tokenizer test. Not done: golden token IDs checked against an external tokenizer (none available offline) |
+| C5 logit check vs BF16 reference | [Done] | `tools/LogitCheck`: runtime vs independent fp32 reference. Arithmetic exact (max diff 0.0004 on dequantized weights). Quantized: relative logit RMS 7.54%, top-1 13 of 13 at every position. PASS. Benchmark.md, real-model section |
+| C6 speed gate at 16k, 3.5 tok/s (int8 KV) | [Done] | Real file, group 128: int8 4.53 tok/s median; fp32 3.31 median, min 3.21 (above the 3.0 goal). Benchmark.md |
 | C7 RC prompts I_R and I_S | [Done] | Verbatim text read from Appendix N figures (glyph ToUnicode map), in `Reasoning/RcPromptTexts.cs`; matches the PDF. Placeholder renderer `PromptTemplate`. `RcPrompts.Paper` is the default source. Smoke 405 passed |
-| C8 fixed RC corpus (200k generated, 200k published target) | [Partial] | Generator in `Generator/` (code tracked, `Generator/out/` ignored): 11 generators covering arithmetic, percent, units, physics, logic truth tables, modular arithmetic, sequences, counting, circuits. 120k items (seed 1), 2% holdout, selftest 16 passed. Generated: 200,000 (seed 1). Published: 116,010 imported from GSM8K, MATH, ARC, DROP (targets 200k; short by 83,990; no duplication). DROP fetched in verified chunks (`fetch_chunked.py`) |
-| C9 quality gate: math set, int8 vs BF16 | [Not started] | |
-| C10 LoRA training with gradient check | [Blocked] | C6 |
-| C11 adapter save and load, bound to base checksum | [Not started] | |
-| C12 growth test on real model | [Blocked] | C10, C11 |
+| C8 fixed RC corpus (200k generated; published 116,010, accepted shortfall) | [Done] | Generator in `Generator/` (code tracked, `Generator/out/` ignored): 11 generators covering arithmetic, percent, units, physics, logic truth tables, modular arithmetic, sequences, counting, circuits. 200,000 items (seed 1), 2% holdout, selftest 16 passed. Published: 116,010 imported from GSM8K, MATH, ARC, DROP (targets 200k; short by 83,990; no duplication). DROP fetched in verified chunks (`fetch_chunked.py`) |
+| C9 quality gate: math set, int8 vs BF16 | [Not started] | Needs long generations on a math set, and generation with the BF16 reference is too slow for a full run (naive forward, about seconds per token). Plan the run before starting |
+| C10 LoRA training with gradient check | [Not started] | Needs a backward pass through attention, RMSNorm, RoPE, and SwiGLU for the four adapted projections, AdamW, and finite-difference gradient checks. Forward application of adapters exists (C11) |
+| C11 adapter save and load, bound to base checksum | [Done] | `LoraAdapter`: fp32 rank-r adapters (Q, V, O, down), checksum trailer, base SHA-256 binding, shape validation. Applied in `Decoder.Forward`; prefill paths refuse while attached. Tests in `WeightFileTests.cs` |
+| C12 growth test on real model | [Blocked] | C10 (training) |
 
 Order: C1, C2a, C3, C4 in parallel (C2a is in `tools/`). C2b after C3. C5 after C1 to C3. C6 gates C10.
 
@@ -299,21 +299,22 @@ Shared-file hotspots (edits serialized): `LRD_Core.cs`, `Persistence/Partitioned
 | 6 | Phase 4 hook, BP-4 to BP-6, feedback tests | [Done] |
 | 7 | PS-1 headless and graph bridge | [Done] |
 | 8 | A1.11 gate on benchmark shape (5 tok/s) | [Done] |
-| 9 | A1.11 gate on real shape (3.5 tok/s, C6) | [Done] (int8, random weights; re-check after C1) |
-| 10 | Track C: A1.2 format, tokenizer vocabulary, LoRA training, growth test | [Not started] |
+| 9 | A1.11 gate on real shape (3.5 tok/s, C6) | [Done] | Real converted file, group 128: int8 4.53 tok/s median |
+| 10 | Track C: A1.2 format, tokenizer vocabulary, LoRA training, growth test | [Partial] | A1.2, tokenizer, and adapter format are done. LoRA training and growth test remain |
 | 11 | RC prompt constants (C7) | [Done] |
-| 12 | Real-model RC test | [Blocked] on milestone 10 |
+| 12 | Real-model RC test | [Done] | Opt-in test (`REAL_MODEL=1`), RC turns end to end under the output gate |
 
 ## Open items
 
-0. **Real-model blockers.** C3 (A1.2 weight reader) is the critical path: it blocks C5, C11, the real-model RC test, and the real-shape gate re-check. C4 (tokenizer) and LongRoPE are also needed before a real logit check.
+Still open after this pass:
 
-1. **Uncommitted work.** About 20 modified and about 10 untracked paths (including `OPEN-LRD/Config/`, `Reasoning/Safety/`, `PhysicsSim/Headless/`, `PhysicsSim/Bridge/`) are not committed, although the status above marks them done. Commit or stash before relying on this status.
-2. **Real-shape gate re-check.** Milestone 9 is measured on random weights of the real shape. Re-run after C1 (shape support) and C3 (weight format) with the real file.
-3. **RC corpus (D18).** Generated 200k. Published 116,010 of 200k target: the four approved sources do not contain enough items. Decide: accept 116k published, add sources (licenses must be checked), or generate more published-style items. ARC and DROP are share-alike if redistributed.
-4. **Real-shape layout.** The Phi-4 file uses fused QKV and fused gate/up, and per-layer norms. C1 must handle these before the logit check (C5). Details in ReasoningLayer2.md, C1.
-5. **Phase 6** (answer promotion): design not settled. Out of scope.
+1. **C10 LoRA training with gradient check (not started).** The backward pass through attention, RMSNorm, RoPE, and SwiGLU for Q, V, O, and down, AdamW in fp32, and finite-difference checks on small shapes. Adapter application and file format (C11) are in place, so training can target them directly.
+2. **C12 growth test on the real model (blocked by C10).** Feedback updating links and penalties with the real model in the loop.
+3. **C9 quality gate (not started).** Math set with reference answers, int8 against the BF16 reference. The BF16 reference is a naive forward pass, so a full run needs its own plan (sample size, time budget). The logit check (C5) is the only quality evidence so far.
+4. **Uncommitted work.** Nothing from the recent sessions is committed. Commit or stash before relying on status. Large local model files stay in the gitignored `Phi-4-mini-reasoning-GGUF/` folder.
+5. **Cold-start versus steady-state reporting.** The fp32 perf goal is met under the warm-up method only. Decide whether the gate should report cold-start numbers too.
 6. **Release note** for the v3 to v4 penalty reset, due at first release.
-7. **fp32 perf measurement method.** Goal met only with the extra untimed warm-up pass (steady-state). A cold-process measurement is not recorded. Decide whether the gate should report cold-start numbers too.
-8. **Fp16 KV.** Accepted by the user as a third KV mode. Not started. Only needed if fp32 perf regresses or for memory.
-9. **Remaining Track C work:** C1 (engine shape), C3 (A1.2 format), C4 (tokenizer), C5 (logit check, C# reference), C2b (conversion), C8 to C12.
+7. **Phase 6** (answer promotion): design not settled. Out of scope.
+8. **Optional performance work, not required by any milestone:** paged attention table-lookup tuning, batching attention across layers or sequences, a disk tier for `BatchDecoder`, compression of disk blocks, and fp16 KV (accepted, not needed for the current gates).
+9. **Golden tokenizer IDs.** The tokenizer is checked by round trips, specials, and the pre-tokenizer split on the real vocabulary, but not against IDs from an external tokenizer.
+10. **Published corpus shortfall** (83,990 items) was accepted and closed under item 3 of the earlier list; kept here for the record only.

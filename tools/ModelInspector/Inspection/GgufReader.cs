@@ -96,7 +96,7 @@ namespace ModelInspector.Inspection
         /// <summary>Parses the header of a GGUF file.</summary>
         /// <param name="path">Path to the file.</param>
         /// <exception cref="InspectionException">The header is invalid, truncated, or out of bounds.</exception>
-        public static GgufHeader Read(string path)
+        public static GgufHeader Read(string path, bool keepStringArrays = false)
         {
             using FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
             using BinaryReader r = new BinaryReader(fs, Encoding.UTF8, leaveOpen: true);
@@ -118,7 +118,7 @@ namespace ModelInspector.Inspection
                 string key = ReadString(r, fs, length);
                 if (metadata.ContainsKey(key)) throw new InspectionException($"Duplicate metadata key '{key}'.");
                 uint type = ReadU32(r, fs, length);
-                metadata[key] = ReadValue(r, fs, length, type, allowArray: true);
+                metadata[key] = ReadValue(r, fs, length, type, allowArray: true, keepStringArrays);
             }
 
             ulong alignment = DefaultAlignment;
@@ -193,7 +193,7 @@ namespace ModelInspector.Inspection
             return blocks * info.BlockBytes;
         }
 
-        private static GgufValue ReadValue(BinaryReader r, FileStream fs, long length, uint type, bool allowArray)
+        private static GgufValue ReadValue(BinaryReader r, FileStream fs, long length, uint type, bool allowArray, bool keepStringArrays = false)
         {
             switch (type)
             {
@@ -214,19 +214,20 @@ namespace ModelInspector.Inspection
                 case 12: return Scalar(type, BitConverter.Int64BitsToDouble((long)ReadU64(r, fs, length)));
                 case 9:
                     if (!allowArray) throw new InspectionException("Nested arrays are not allowed.");
-                    return ReadArray(r, fs, length);
+                    return ReadArray(r, fs, length, keepStringArrays);
                 default:
                     throw new InspectionException($"Unknown metadata value type {type}.");
             }
         }
 
-        private static GgufValue ReadArray(BinaryReader r, FileStream fs, long length)
+        private static GgufValue ReadArray(BinaryReader r, FileStream fs, long length, bool keepStringArrays)
         {
             uint elemType = ReadU32(r, fs, length);
             ulong count = ReadU64(r, fs, length);
             if (count > Limits.MaxArrayCount) throw new InspectionException($"Array length {count} exceeds the cap {Limits.MaxArrayCount}.");
             if (elemType == 9) throw new InspectionException("Nested arrays are not allowed.");
-            bool keep = count <= (ulong)Limits.MaxStoredArray;
+            // String arrays (the tokenizer vocabulary and merges) are kept in full only when the caller asks.
+            bool keep = count <= (ulong)Limits.MaxStoredArray || (keepStringArrays && elemType == 8);
             List<object?>? kept = keep ? new List<object?>((int)count) : null;
             for (ulong i = 0; i < count; i++)
             {

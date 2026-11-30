@@ -1092,3 +1092,73 @@ Result: the first-run gap is gone for fp32 (run 1 is now 3.14, previously 2.84).
 Caveat: the extra pass is a measurement change. It means the timed runs are measured after a full pass rather than after 2 steps. Steady-state decode is unchanged (matvec and attention per step match earlier runs). The gate result is valid for steady-state decode at this window, not for a cold process's first 16 tokens.
 
 Note: the 3.5 tok/s gate in D14 (int8) is still met. fp32 remains below 3.5 and is not the gate.
+
+## Real-model conversion, logit check, and group size (C2b, C3, C4, C5, C6 re-check)
+
+Source: `Phi-4-mini-reasoning-GGUF/Phi-4-mini-reasoning-BF16.gguf` (MIT, Microsoft; BF16 GGUF from Unsloth), SHA-256 `58f7fb0c1ba81a477d2dea7f7f0aeb45ca914837558d9dfa48212688e553b90b`. Converted files are in the gitignored model folder.
+
+### Conversion (C2b)
+
+`tools/ModelConverter`: BF16 GGUF to the A1.2 format, group size 128 (see decision below). Fused `attn_qkv` is split into Q | K | V, and fused `ffn_up` into gate | up (first half is the gate, matching llama.cpp's `ggml_vec_swiglu_f32`). The round-trip check reads back four rows and compares them with the source: the worst error is 0.500 of one quantization step, which is the rounding bound. The file's tokenizer section holds 200,064 tokens and 199,742 merges, and the file checksum is verified on read.
+
+| Group size | File size | Worst round-trip error |
+|---|---|---|
+| 128 (chosen) | 3,966,979,083 bytes | 0.500 step |
+
+### Logit check (C5)
+
+`tools/LogitCheck` compares the runtime (fp32 KV, from the A1.2 file) with an independent fp32 forward pass computed from the BF16 GGUF. The reference is written from the HF Phi3 definitions and shares no kernel code with the runtime. Prompt: "What is 17 * 23? Think step by step." (13 tokens).
+
+Arithmetic check (reference uses the runtime's dequantized int8 weights, so only arithmetic differs), group 128:
+
+| Metric | Value |
+|---|---|
+| Worst max logit difference | 0.0004 |
+| Mean absolute difference | 0.000030 |
+| Relative logit RMS error | 0.000 % |
+| Top-1 / top-5 agreement | 13 / 13, 13 / 13 |
+
+Quantization check (reference uses the BF16 source weights), group 128:
+
+| Metric | Value |
+|---|---|
+| Relative logit RMS error | 7.54 % |
+| Worst max logit difference | 6.07 |
+| Top-1 / top-5 agreement | 13 / 13, 13 / 13 |
+| Result | PASS (criterion: top-1 at every position) |
+
+Group-size comparison (quantization check, same prompt):
+
+| Group size | Relative logit RMS | Top-1 | Top-5 | File size |
+|---|---|---|---|---|
+| 64 | 5.31 % | 12 / 13 (fails) | 13 / 13 | 4.09 GB |
+| 32 | 5.14 % | 13 / 13 | 13 / 13 | 4.33 GB |
+| 128 | 7.54 % | 13 / 13 | 13 / 13 | 3.97 GB |
+
+Sensitivity probes (these show the architecture choices matter, and confirm them):
+
+| Probe | Result |
+|---|---|
+| Gate and up swapped | Top-1 0 / 13, worst max difference 78.3 (group 64, dequantized). The order is decisive. |
+| Attention factor (1.19 from GGUF) removed | Relative logit RMS 41.4 %, top-1 9 / 13 (group 128, dequantized) |
+
+Decision (D22, final): group size 128. Group 64 misses the criterion (top-1 changes at one position of 13). Group 32 passes with the lowest error, but its fp32 decode misses the stated minimum (see below). Group 128 passes the criterion and meets both decode gates, at a relative RMS cost of about 2.4 points against group 32.
+
+### Decode gates on the real file (C6 re-check, milestone 9)
+
+Measured with `C6_WEIGHTS=<file.a12>` in `RCBench`, 16k positions, four runs each (median, min, max):
+
+| KV | Median | Min | Max | Gate |
+|---|---|---|---|---|
+| int8 | 4.53 tok/s | 4.51 | 4.55 | 3.5 tok/s: PASS |
+| fp32 | 3.31 tok/s | 3.21 | 3.34 | minimum above 3.0 goal: PASS |
+
+Random-weight runs for comparison, same kernels: group 128 int8 4.38, fp32 3.34 (min 3.17); group 32 int8 3.87, fp32 3.08 (min 2.95); group 64 int8 4.17, fp32 3.19 (min 3.14). The real and random runs agree within noise, so the timing does not depend on the weight values.
+
+### Real-model RC run (Phase 5, opt-in test)
+
+`REAL_MODEL=1 REAL_MODEL_A12=<file.a12>` runs the smoke test that loads the converted file and runs two RC turn pairs (reasoning 256 tokens, summary 128) under the repository output gate. Result: 4 turns (Reasoning, Summary, Reasoning, Summary), each with generated tokens, no gate block. The opening of the first reasoning turn reads coherently: "Okay, let's see. I need to find 17 multiplied by 23…". No `\boxed{}` answer appeared inside the 256-token budget, which is expected at this budget.
+
+### Tests
+
+Default smoke suite: 412 passed, 0 failed (includes A1.2 round trip and corruption, tokenizer, LongRoPE, adapter). The two real-model tests are skipped unless `REAL_MODEL=1` is set, and they passed when it was set.

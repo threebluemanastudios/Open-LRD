@@ -47,17 +47,7 @@ namespace OPEN_LRD.Reasoning.Inference
             attention = new Attention(cfg);
             engine = new MatVecEngine(blocks ?? Environment.ProcessorCount);
 
-            cos = new float[cfg.MaxSeq * cfg.HeadDim / 2];
-            sin = new float[cos.Length];
-            for (int p = 0; p < cfg.MaxSeq; p++)
-            {
-                for (int i = 0; i < cfg.HeadDim / 2; i++)
-                {
-                    double theta = p * Math.Pow(10000.0, -2.0 * i / cfg.HeadDim);
-                    cos[p * cfg.HeadDim / 2 + i] = (float)Math.Cos(theta);
-                    sin[p * cfg.HeadDim / 2 + i] = (float)Math.Sin(theta);
-                }
-            }
+            weights.Rope.BuildTables(cfg, out cos, out sin);
 
             x = new float[batch * cfg.Hidden];
             xn = new float[batch * cfg.Hidden];
@@ -106,7 +96,7 @@ namespace OPEN_LRD.Reasoning.Inference
 
             for (int l = 0; l < cfg.Layers; l++)
             {
-                for (int b = 0; b < batch; b++) Decoder.RmsNorm(X(b), w.Norm1[l], Xn(b));
+                for (int b = 0; b < batch; b++) Decoder.RmsNorm(X(b), w.Norm1[l], Xn(b), w.RmsEpsilon);
                 Mv(w.Wq[l], xn, q);
                 Mv(w.Wk[l], xn, k);
                 Mv(w.Wv[l], xn, v);
@@ -121,7 +111,7 @@ namespace OPEN_LRD.Reasoning.Inference
                 Mv(w.Wo[l], ctx, xn);
                 for (int i = 0; i < batch * h; i++) x[i] += xn[i];
 
-                for (int b = 0; b < batch; b++) Decoder.RmsNorm(X(b), w.Norm2[l], Xn(b));
+                for (int b = 0; b < batch; b++) Decoder.RmsNorm(X(b), w.Norm2[l], Xn(b), w.RmsEpsilon);
                 Mv(w.W1[l], xn, gate);
                 Mv(w.W3[l], xn, up);
                 for (int i = 0; i < batch * f; i++)
@@ -133,7 +123,7 @@ namespace OPEN_LRD.Reasoning.Inference
                 for (int i = 0; i < batch * h; i++) x[i] += xn[i];
             }
 
-            for (int b = 0; b < batch; b++) Decoder.RmsNorm(X(b), w.NormF, Xn(b));
+            for (int b = 0; b < batch; b++) Decoder.RmsNorm(X(b), w.NormF, Xn(b), w.RmsEpsilon);
             Mv(w.Embedding, xn, logits);
 
             float[][] result = new float[batch][];

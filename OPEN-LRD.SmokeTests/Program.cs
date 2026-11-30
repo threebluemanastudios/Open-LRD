@@ -98,6 +98,8 @@ namespace OPEN_LRD.SmokeTests
             SkillsIntegrationTests.RunAll();
             ToolUseTests.RunAll();
             InferenceShapeTests.RunAll();
+            WeightFileTests.RunAll();
+            RealModelTests.RunAll();
             ReasoningInferenceTests.RunAll();
             RcDecoderTests.RunAll();
             OutputGateTests.RunAll();
