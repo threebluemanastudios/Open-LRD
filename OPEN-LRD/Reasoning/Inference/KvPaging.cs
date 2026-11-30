@@ -412,7 +412,9 @@ namespace OPEN_LRD.Reasoning.Inference
                 logits = (float[])node.Value.Logits.Clone();
                 return true;
             }
-            if (spill is not null && Pool.FreeCount > 0)
+            // A RAM entry with the same hash but different tokens or parent is a hash collision. Insert would not
+            // replace it, so a restore here could only return the mismatched entry. Treat the lookup as a miss.
+            if (spill is not null && Pool.FreeCount > 0 && !map.ContainsKey(hash))
             {
                 KvBlock? kb = spill.Lookup(hash, tokens, parent);
                 if (kb is not null)
@@ -423,7 +425,7 @@ namespace OPEN_LRD.Reasoning.Inference
                     Insert(hash, parent, tokens, b, kb.Logits);
                     Pool.Release(b);
                     diskHits++;
-                    block = map[hash].Value.Block;
+                    block = b;
                     logits = (float[])kb.Logits.Clone();
                     return true;
                 }

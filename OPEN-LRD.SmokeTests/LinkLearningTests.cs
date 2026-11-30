@@ -11,6 +11,8 @@ namespace OPEN_LRD.SmokeTests
             Run("Path confidence product", TestPathConfidence);
             Run("Finite differences, path lengths 1-3", TestGradientFiniteDifferences);
             Run("Finite differences near 0 and 1", TestGradientNearBoundaries);
+            Run("Finite differences, path lengths 4-6 (P2 #11)", TestGradientLongPaths);
+            Run("Gradients underflow to finite zero on saturated long paths (P2 #11)", TestGradientUnderflow);
             Run("Prefix/suffix handles zero weights", TestGradientWithZeroWeight);
             Run("Sigmoid and logit round-trip", TestSigmoidLogitRoundTrip);
             Run("Logit clamps boundary weights", TestLogitClamp);
@@ -39,6 +41,44 @@ namespace OPEN_LRD.SmokeTests
                     CheckGradient(z, y, $"len {z.Length}, y {y}");
                 }
             }
+        }
+
+        private static void TestGradientLongPaths()
+        {
+            double[][] logitSets =
+            {
+                new[] { 0.2, -0.4, 0.9, -1.3 },
+                new[] { 0.5, -0.1, 0.3, 1.1, -0.8 },
+                new[] { -0.6, 0.7, 0.05, -1.0, 0.4, 1.4 },
+            };
+            foreach (double[] z in logitSets)
+            {
+                foreach (double y in new[] { 0.0, 0.5, 1.0 })
+                {
+                    CheckGradient(z, y, $"len {z.Length}, y {y}");
+                }
+            }
+        }
+
+        /// <summary>
+        /// A long path with every weight near 1 has confidence near 1 and a gradient that is tiny but must stay finite.
+        /// Weights at the clamp boundary must give finite gradients too, with no NaN from products of zeros.
+        /// </summary>
+        private static void TestGradientUnderflow()
+        {
+            double[] saturated = new double[12];
+            for (int i = 0; i < saturated.Length; i++) saturated[i] = 0.999999;
+            double[] grads = LinkLearningMath.LogitGradients(saturated, 0.0);
+            Assert(grads.All(double.IsFinite), "gradients on a saturated 12-link path are finite");
+
+            double[] tiny = new double[40];
+            for (int i = 0; i < tiny.Length; i++) tiny[i] = 1e-9;
+            double[] tinyGrads = LinkLearningMath.LogitGradients(tiny, 1.0);
+            Assert(tinyGrads.All(double.IsFinite), "gradients on a 40-link path with tiny weights are finite");
+
+            double[] boundary = { 0.0, 1.0, 0.5 };
+            Assert(LinkLearningMath.LogitGradients(boundary, 0.5).All(double.IsFinite),
+                "gradients with exact zero and one weights are finite");
         }
 
         private static void TestGradientNearBoundaries()

@@ -84,8 +84,10 @@ namespace OPEN_LRD.SmokeTests
             LinearAlgebraAdvancedTests.RunAll();
             LinkLearningTests.RunAll();
             PhysicsSimTests.RunAll();
+            PhysicsSimHeadlessTests.RunAll();
             ReasoningInferenceTests.RunAll();
             RcDecoderTests.RunAll();
+            OutputGateTests.RunAll();
 
             Console.WriteLine($"{passed} passed, {failed} failed");
             Environment.ExitCode = failed == 0 ? 0 : 1;

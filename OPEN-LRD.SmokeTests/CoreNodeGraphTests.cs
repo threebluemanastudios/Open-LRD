@@ -1365,7 +1365,7 @@ namespace OPEN_LRD.SmokeTests
             {
                 LRD_Core core = LRD_Core.Instance;
                 core.ResetCore();
-                core.InitializeCore();
+                OutputGateTests.InitCoreWithTestGate(core);
                 Guid sessionId = Guid.NewGuid();
                 Program.Assert(core.AddRcSession(new RcSession(sessionId, new[]
                     { new RcTurn(Guid.NewGuid(), RcTurnKind.Reasoning, "think", 1, 1, "boxed", null) })),
@@ -1690,7 +1690,7 @@ namespace OPEN_LRD.SmokeTests
             return () =>
             {
                 LRD_Core core = LRD_Core.Instance;
-                ResetCore();
+                ResetCore(); OutputGateTests.InitCoreWithTestGate(LRD_Core.Instance);
                 Guid sessionId = Guid.NewGuid();
                 Program.Assert(core.AddRcSession(new RcSession(sessionId, new[]
                     { new RcTurn(Guid.NewGuid(), RcTurnKind.Reasoning, "think", 1, 1, "boxed", null) })),

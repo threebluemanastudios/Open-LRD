@@ -204,24 +204,22 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <returns>The block, or null on a miss.</returns>
         public KvBlock? Lookup(ulong hash, ReadOnlySpan<int> tokens, ulong parent)
         {
-            if (hot.TryGetValue(hash, out LinkedListNode<KvBlock>? node))
+            // A RAM entry with the same hash but other tokens or parent is a collision. The disk tier is still checked,
+            // since its block for this hash may match. It is not promoted, because the hash is already hot.
+            bool hashHot = hot.TryGetValue(hash, out LinkedListNode<KvBlock>? node);
+            if (hashHot && Matches(node!.Value, hash, tokens, parent))
             {
-                if (Matches(node.Value, hash, tokens, parent))
-                {
-                    lru.Remove(node);
-                    lru.AddFirst(node);
-                    hits++;
-                    return node.Value;
-                }
-                misses++;
-                return null;
+                lru.Remove(node);
+                lru.AddFirst(node);
+                hits++;
+                return node.Value;
             }
 
             KvBlock? fromDisk = ReadDisk(hash);
             if (fromDisk is not null && Matches(fromDisk, hash, tokens, parent))
             {
                 diskHits++;
-                Insert(fromDisk);
+                if (!hashHot) Insert(fromDisk);
                 return fromDisk;
             }
             misses++;

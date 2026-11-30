@@ -28,6 +28,7 @@ namespace OPEN_LRD.SmokeTests
             Run("Prefix cache: extended prompt reuses cached blocks", TestPrefixExtension);
             Run("Prefix cache: eviction to disk and disk hit", TestPrefixDiskTier);
             Run("Prefix cache: corrupt disk block is a miss", TestPrefixCorruptFile);
+            Run("Prefix cache: RAM hash collision still checks the disk tier (P2 #5)", TestPrefixCollisionChecksDisk);
             Run("Prefix cache: shape and mode checks", TestPrefixValidation);
             Run("Prefix cache: chain hash is sensitive to order and parent", TestChainHash);
             Run("Paged KV: logits bit-identical to contiguous (fp32, int8)", TestPagedMatchesContiguous);
@@ -37,6 +38,7 @@ namespace OPEN_LRD.SmokeTests
             Run("Paged prefix index: reuse shares physical blocks, bit-identical", TestPagedPrefixReuse);
             Run("Paged prefix index: eviction releases blocks", TestPagedPrefixEviction);
             Run("Paged prefix index: validation", TestPagedPrefixValidation);
+            Run("Paged prefix index: hash collisions are misses", TestPagedPrefixCollisionIsMiss);
             Run("Batched decode: each sequence bit-identical to a single paged decoder", TestBatchMatchesSingle);
             Run("Batched decode: shared prefix blocks and different lengths", TestBatchSharedPrefix);
             Run("Batched decode: MatMat matches single matvec bit for bit", TestMatMatBits);
@@ -465,6 +467,46 @@ namespace OPEN_LRD.SmokeTests
             }
         }
 
+        /// <summary>
+        /// P2 #5: a RAM entry with the same hash but other tokens must not hide a matching disk block. Each hash
+        /// maps to one disk record, so the disk block is inserted first, evicted, and then a colliding RAM block
+        /// takes the hash.
+        /// </summary>
+        private static void TestPrefixCollisionChecksDisk()
+        {
+            string dir = TempDir();
+            try
+            {
+                long oneBlock = new KvBlock(0, 0, KvMode.Fp32, Small, 16).Bytes;
+                PrefixCache pc = new PrefixCache(Small, KvMode.Fp32, 16, oneBlock, dir);
+                const ulong hash = 0x5EED0005UL;
+                KvBlock wanted = new KvBlock(hash, 0, KvMode.Fp32, Small, 16);
+                for (int i = 0; i < 16; i++) wanted.Tokens[i] = (i * 2) % Small.Vocab;
+                pc.Insert(wanted);
+
+                // Evict the wanted block to disk by inserting an unrelated block that fills the budget.
+                KvBlock filler = new KvBlock(0x0F111E7UL, 0, KvMode.Fp32, Small, 16);
+                pc.Insert(filler);
+                Assert(pc.Stats.DiskWrites >= 1, "the wanted block should be on disk");
+
+                // A colliding RAM block now holds the hash, with other tokens.
+                KvBlock colliding = new KvBlock(hash, 0, KvMode.Fp32, Small, 16);
+                for (int i = 0; i < 16; i++) colliding.Tokens[i] = (i * 3 + 1) % Small.Vocab;
+                pc.Insert(colliding);
+                Assert(pc.Lookup(hash, colliding.Tokens, 0) is KvBlock hotHit && hotHit.Tokens.SequenceEqual(colliding.Tokens),
+                    "the RAM block should still hit for its own tokens");
+
+                KvBlock? found = pc.Lookup(hash, wanted.Tokens, 0);
+                Assert(found is not null && found.Tokens.SequenceEqual(wanted.Tokens),
+                    "a lookup for the disk block's tokens should hit the disk tier despite the RAM collision");
+                Assert(pc.Lookup(hash, wanted.Tokens, 99) is null, "a wrong parent still misses");
+            }
+            finally
+            {
+                System.IO.Directory.Delete(dir, recursive: true);
+            }
+        }
+
         private static void TestPrefixCorruptFile()
         {
             DecoderWeights w = DecoderWeights.Random(Small, new Random(64));
@@ -660,6 +702,53 @@ namespace OPEN_LRD.SmokeTests
             Assert(pool.RefCount(evictedBlock) == 0, "evicted block with no sequence is returned to the pool");
             index.Clear();
             Assert(pool.FreeCount == pool.BlockCount, "all blocks free after clearing");
+        }
+
+        /// <summary>
+        /// Hash collisions (plan P1 #2): a lookup whose hash matches an indexed block with other tokens or parent must
+        /// be a miss, in RAM and through the disk tier, and must never return the mismatched block.
+        /// </summary>
+        private static void TestPagedPrefixCollisionIsMiss()
+        {
+            int[] owner = new int[16];
+            int[] other = new int[16];
+            for (int i = 0; i < 16; i++) { owner[i] = i % 7; other[i] = (i * 3 + 1) % 7; }
+            float[] logits = new float[Small.Vocab];
+            const ulong hash = 0xC0111DEu;
+
+            // RAM only: an indexed block with the same hash but other tokens, or another parent.
+            KvBlockPool pool = new KvBlockPool(Small, KvMode.Fp32, 16, 8);
+            PagedPrefixIndex index = new PagedPrefixIndex(pool, 8);
+            int ownerBlock = pool.Allocate();
+            index.Insert(hash, 0, owner, ownerBlock, logits);
+            pool.Release(ownerBlock);
+            Assert(!index.TryGet(hash, other, 0, out int wrongTokens, out _) && wrongTokens == -1,
+                "RAM collision with different tokens is a miss, not the stored block");
+            Assert(!index.TryGet(hash, owner, 99, out int wrongParent, out _) && wrongParent == -1,
+                "RAM collision with a different parent is a miss");
+            Assert(index.TryGet(hash, owner, 0, out int exact, out _) && exact == ownerBlock,
+                "The exact owner still hits after collision lookups");
+
+            // Disk tier: evict the owner to disk, then index a different block under the same hash. A lookup for the
+            // evicted tokens must not restore into the RAM entry's place or return that entry's block.
+            PrefixCache spill = new PrefixCache(Small, KvMode.Fp32, 16, 1L << 30);
+            KvBlockPool spillPool = new KvBlockPool(Small, KvMode.Fp32, 16, 8);
+            PagedPrefixIndex spilled = new PagedPrefixIndex(spillPool, 1, spill);
+            int first = spillPool.Allocate();
+            spilled.Insert(hash, 0, owner, first, logits);
+            spillPool.Release(first);
+            int filler = spillPool.Allocate();
+            spilled.Insert(0xF111E7u, 0, other, filler, logits);
+            spillPool.Release(filler);
+            Assert(spilled.Stats.Evictions == 1, "The owner should be evicted to the disk tier");
+
+            int resident = spillPool.Allocate();
+            spilled.Insert(hash, 0, other, resident, logits);
+            spillPool.Release(resident);
+            bool hit = spilled.TryGet(hash, owner, 0, out int spilledBlock, out _);
+            Assert(!hit && spilledBlock == -1, "A disk-tier restore must not return the mismatched RAM block on collision");
+            Assert(spilled.Stats.DiskHits == 0, "No disk restore happens when the RAM hash is occupied");
+            Assert(spillPool.FreeCount == spillPool.BlockCount - spilled.Count, "Collision lookups must not leak pool blocks");
         }
 
         private static void TestPagedPrefixValidation()

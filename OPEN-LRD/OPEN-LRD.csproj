@@ -19,4 +19,17 @@
     <InternalsVisibleTo Include="OPEN-LRD.ManualUiTests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- App.xaml is a Page, not the application definition, so this project supplies its own Main (App.xaml.cs). -->
+    <ApplicationDefinition Remove="App.xaml" />
+    <Page Include="App.xaml" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="Config\output-gate.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <TargetPath>output-gate.json</TargetPath>
+    </None>
+  </ItemGroup>
+
 </Project>

@@ -1,4 +1,5 @@
 using System;
+using OPEN_LRD.Foundations;
 
 namespace OPEN_LRD.Reasoning.Inference
 {
@@ -14,35 +15,20 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <summary>Default nucleus probability from the Reasoning Cache plan (D3).</summary>
         public const double DefaultTopP = 0.8;
 
-        private ulong s0, s1, s2, s3;
+        private readonly SeededRandom _rng;
 
         /// <summary>Creates a sampler. The same seed always gives the same sequence.</summary>
         /// <param name="seed">Seed. Expanded with SplitMix64.</param>
         public Sampler(ulong seed)
         {
-            ulong z = seed;
-            s0 = SplitMix(ref z);
-            s1 = SplitMix(ref z);
-            s2 = SplitMix(ref z);
-            s3 = SplitMix(ref z);
+            _rng = new SeededRandom(seed);
         }
 
         /// <summary>Next raw 64-bit output (xoshiro256**).</summary>
-        public ulong NextUInt64()
-        {
-            ulong result = Rotl(s1 * 5, 7) * 9;
-            ulong t = s1 << 17;
-            s2 ^= s0;
-            s3 ^= s1;
-            s1 ^= s2;
-            s0 ^= s3;
-            s2 ^= t;
-            s3 = Rotl(s3, 45);
-            return result;
-        }
+        public ulong NextUInt64() => _rng.NextUInt64();
 
         /// <summary>Uniform double in [0, 1) with 53 bits of precision.</summary>
-        public double NextDouble() => (NextUInt64() >> 11) * (1.0 / (1UL << 53));
+        public double NextDouble() => _rng.NextDouble();
 
         /// <summary>
         /// Samples a token from the logits. Probabilities are softmax(logits / temperature), restricted to the
@@ -102,14 +88,5 @@ namespace OPEN_LRD.Reasoning.Inference
             return order[keep - 1];
         }
 
-        private static ulong Rotl(ulong x, int k) => (x << k) | (x >> (64 - k));
-
-        private static ulong SplitMix(ref ulong state)
-        {
-            ulong z = state += 0x9E3779B97F4A7C15UL;
-            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
-            z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
-            return z ^ (z >> 31);
-        }
     }
 }

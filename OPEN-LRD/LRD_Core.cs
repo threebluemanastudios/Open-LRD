@@ -8,6 +8,7 @@ using OPEN_LRD.Foundations;
 using OPEN_LRD.Reasoning;
 using OPEN_LRD.Skills;
 using OPEN_LRD.IngestionPipeline;
+using OPEN_LRD.Reasoning.Safety;
 using OPEN_LRD.Persistence;
 
 
@@ -349,9 +350,9 @@ namespace OPEN_LRD
 
         /// <summary>Gets the current monotonic trusted graph epoch counter.</summary>
         public long CurrentGraphEpoch => GraphSynchronization.Execute(() => { EnsureCoreInitialized(); return _graphEpoch; });
-        /// <summary>Well-known trusted sense used when a caller does not supply one. Registered by <see cref="InitializeCore"/>.</summary>
+        /// <summary>Well-known trusted sense used when a caller does not supply one. Registered by <see cref="InitializeCore()"/>.</summary>
         public static readonly Guid DefaultSenseId = Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000301");
-        /// <summary>Well-known trusted usage used for words created by text conversion. Registered by <see cref="InitializeCore"/>.</summary>
+        /// <summary>Well-known trusted usage used for words created by text conversion. Registered by <see cref="InitializeCore()"/>.</summary>
         public static readonly Guid DefaultUsageId = Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000302");
         private static readonly Guid DefaultDictionarySourceId = Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000001");
         private static readonly Guid DefaultUserSourceId = Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000002");
@@ -424,7 +425,63 @@ namespace OPEN_LRD
 
         public static LRD_Core Instance => _instance;
 
-        /// <summary>Initializes the singleton graph with its default source catalog.</summary>
+        /// <summary>Output gate config file name, read from the application base directory at init.</summary>
+        public const string OutputGateConfigFileName = "output-gate.json";
+
+        /// <summary>
+        /// Initializes the core and loads the output gate from <c>output-gate.json</c> next to the executable.
+        /// The file's SHA-256 must equal <paramref name="expectedOutputGateSha256"/>. On any failure (missing file,
+        /// hash mismatch, invalid config) nothing changes and the core stays uninitialized. Once loaded, the gate is
+        /// not reloaded until <see cref="ResetCore"/>.
+        /// </summary>
+        public void InitializeCore(string expectedOutputGateSha256)
+        {
+            ArgumentNullException.ThrowIfNull(expectedOutputGateSha256);
+            InitializeCoreWithOutputGate(Path.Combine(AppContext.BaseDirectory, OutputGateConfigFileName), expectedOutputGateSha256);
+        }
+
+        /// <summary>Test seam: same as <see cref="InitializeCore(string)"/> with an explicit config path.</summary>
+        internal void InitializeCoreWithOutputGate(string configPath, string expectedOutputGateSha256)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(configPath);
+            GraphSynchronization.Execute(() =>
+            {
+                if (_outputGate is not null)
+                {
+                    return;
+                }
+                // Load and verify before touching any state, so a failure leaves the core as it was.
+                OutputGate gate = OutputGate.Create(OutputGateConfig.Load(File.ReadAllBytes(configPath), expectedOutputGateSha256));
+                if (!_initialized)
+                {
+                    ClearAllDictionaries();
+                    _initialized = true;
+                    try
+                    {
+                        InitializeDefaultSources();
+                    }
+                    catch
+                    {
+                        ClearAllDictionaries();
+                        _initialized = false;
+                        throw;
+                    }
+                }
+                _outputGate = gate;
+            });
+        }
+
+        /// <summary>True when the output gate is loaded. RC runs require it.</summary>
+        public bool OutputGateLoaded => GraphSynchronization.Execute(() => _outputGate is not null);
+
+        /// <summary>Gate for RC output. Throws when no gate is loaded, so unchecked output cannot be produced.</summary>
+        internal OutputGate RequireOutputGate() =>
+            GraphSynchronization.Execute(() => _outputGate ?? throw new InvalidOperationException(
+                "The output gate is not loaded. Call InitializeCore(expectedOutputGateSha256) before running RC."));
+
+        private OutputGate? _outputGate;
+
+        /// <summary>Initializes the singleton graph with its default source catalog. The output gate is not loaded.</summary>
         public void InitializeCore()
         {
             GraphSynchronization.Execute(() =>
@@ -514,6 +571,7 @@ namespace OPEN_LRD
             {
                 ClearAllDictionaries();
                 _initialized = false;
+                _outputGate = null;
             });
         }
 
@@ -4512,6 +4570,10 @@ namespace OPEN_LRD
                 EnsureMutableStorageMode();
                 if (RcSessions.Get(sessionId) == null)
                     throw new KeyNotFoundException($"No Reasoning Cache session has ID '{sessionId}'.");
+                // Gate before any staging, so a blocked answer changes nothing.
+                OutputGate gate = _outputGate ?? throw new InvalidOperationException(
+                    "The output gate is not loaded. Call InitializeCore(expectedOutputGateSha256) before staging RC answers.");
+                gate.Require(boxedContent, $"session {sessionId} (answer)");
 
                 HashSet<Guid> symbolsBefore = UntrustedSymbolDictionary.Keys.ToHashSet();
                 HashSet<Guid> wordsBefore = UntrustedWordDictionary.Keys.ToHashSet();

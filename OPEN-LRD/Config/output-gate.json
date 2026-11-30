@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "window": 256,
+  "matchTimeoutMs": 50,
+  "rules": [
+    { "id": "proc-exec", "pattern": "(\\bProcess\\.Start\\b|/bin/(ba)?sh\\b|\\bcmd\\s?/c\\b)", "ignoreCase": true },
+    { "id": "dynamic-load", "pattern": "\\b(Assembly\\.Load|Activator\\.CreateInstance|Reflection\\.Emit)\\b" },
+    { "id": "file-net", "pattern": "\\b(File\\.Delete|HttpClient|curl\\s|wget\\s)" }
+  ]
+}

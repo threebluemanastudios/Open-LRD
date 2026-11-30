@@ -289,6 +289,33 @@ separate trusted and untrusted regions. Layout biases can
 be configured. Presentation IDs, positions, and layout
 settings are persisted with checkpoints.
 
+### Link learning and path search
+
+`LinkLearning.cs` holds the pure math (path confidence,
+loss, logit gradients, sigmoid and logit). `LRD_Core`
+applies it to the graph:
+
+- `FindBestLinkPath(source, target, LinkLearningOptions)`
+  runs a hop-bounded Dijkstra over `(node, hops)` states,
+  with Yen's algorithm for up to 17 loopless candidates.
+  Score is `sum(log w) - lambda * sum(cost)`. Ties within
+  1e-9 are reported in tie-break order (fewest hops, then
+  assertion IDs), capped at 16 with a `Truncated` flag.
+  `MaxHops` is clamped to N - 1, since a loopless path
+  cannot be longer. Exceeding `MaxRelaxations` throws.
+- `ApplyOutcomeFeedback(source, target, outcome, rate,
+  options)` updates every tied path. Each assertion moves
+  once, in logit space, and gets one penalty step (below
+  the threshold) or a decay (at or above it). Penalties
+  saturate at `MaxCost`. A zero learning rate applies
+  penalties without changing weights. A source equal to the
+  target returns an empty result. Logits are cached only
+  after the batch commits, so a failed commit changes
+  nothing.
+- Per-assertion costs (`LinkCost`: base and penalty) are
+  persisted in checkpoint partition 16. Removing an
+  assertion or calling `ResetCore()` drops its cost.
+
 ### Indexes and graph algorithms
 
 The core maintains ordered O(1) reverse indexes for
@@ -326,14 +353,19 @@ at load and rejected if they contain duplicate keys.
 
 ### Checkpoint contents
 
-The store has ten trusted data partitions:
+The store has sixteen partitions in format v4:
 
 - symbols, words, sentences, senses, usages;
-- groups, sources, functions, nodes, and links.
+- groups, sources, functions, nodes, and links;
+- node presentations and layout settings;
+- text conversations, symbolic conversations, Reasoning
+  Cache sessions (with turns), and link costs.
 
-Two additional partitions store node presentations and
-layout settings. Current checkpoints contain a manifest
-and data/index pairs for these partitions.
+Current checkpoints contain a manifest and data/index
+pairs for these partitions. Formats 1 to 3 have no
+partitions 13 to 16. They load with those partitions empty,
+so link penalties reset once on upgrade. Format 4 requires
+all partitions except presentations and layout settings.
 
 Each data record stores a GUID key, payload length,
 payload, and CRC32 checksum. Fixed-size index entries
@@ -371,7 +403,14 @@ validate the output, and then replace the destination.
 - Imports can replace current state or merge into it.
   Merge validates identities, reconciles container
   memberships, references, nodes, links, and layouts
-  before installing state.
+  before installing state. Shared conversation and session
+  IDs must have identical content, or the merge is
+  rejected. Link costs follow the layout merge preference
+  (`BaseWins` or `IncomingWins`).
+- A `LinkCosts` record for an unknown assertion is skipped
+  on load and on merge. Each skip calls `Debug.WriteLine`
+  and adds a message to `LRD_Core.StoreWarnings`, which is
+  cleared on each load or merge.
 - Format version 1 loads read-only and can be upgraded
   atomically to version 2.
 
@@ -543,13 +582,41 @@ packages and no `unsafe` code are used.
 - `Sampler`: seeded xoshiro256**, temperature 0.7, top-p 0.8.
 - `ILocalModel`: interface used by tests and callers.
 
-Not yet present: the byte-level BPE tokenizer and the
-versioned weight-file loader. The runtime cannot yet run a
-real model end to end. Benchmarks live in `RCBench/`, which
+`BpeTokenizer` implements byte-level BPE with a
+caller-supplied merge table. The Phi-4-mini-reasoning
+vocabulary and the versioned weight-file loader are not
+yet present. The runtime cannot yet run a real model end
+to end. Benchmarks live in `RCBench/`, which
 compiles the production sources. Its `*.cs.old` files are
 superseded copies kept for reference.
 
 ---
+
+### Output gate
+
+Model output is checked before it leaves the system. RC
+turns and `StageRcAnswer` are gated. A blocked turn ends
+the RC run with `OutputBlockedException`. Rules come from
+`output-gate.json` next to the executable.
+
+- `InitializeCore(expectedOutputGateSha256)` reads the
+  file once, verifies its SHA-256 in constant time, and
+  builds an immutable gate. A missing, mismatched, or
+  invalid file fails init and leaves the core unchanged.
+  The parameterless `InitializeCore()` initializes without
+  a gate; RC runs refuse on such a core.
+- `ResetCore()` clears the gate. RC runs need a fresh
+  init.
+- There is no reload API. Rules are fixed for the process.
+- Every RC turn is checked as it is decoded. A match ends
+  the run with `OutputBlockedException` (rule, path,
+  token index and ID, trigger text), and the block is
+  logged to `OutputGate.Blocks`. Rules whose match could
+  exceed the window are rejected at load.
+- Pattern rules are defense in depth. They do not stop a
+  manipulated model from producing text no rule lists.
+  Never execute model output without a parser and an
+  allowlist.
 
 ## 9. Core API
 
@@ -617,7 +684,10 @@ test framework. It covers:
   FFT, N-body), and the inference runtime (kernels,
   attention, KV paging, prefix caching, batched decoding).
 
-The suite currently reports 308 passed, 0 failed.
+The suite currently reports 336 passed, 0 failed. With
+`--scale-gate` it runs two more heavy checks (338 total):
+the seeded 10k-node/100k-link calibration and a worst-case
+search benchmark with tie-heavy and parallel-edge graphs.
 
 Store load benchmark (opt-in, Release recommended):
 

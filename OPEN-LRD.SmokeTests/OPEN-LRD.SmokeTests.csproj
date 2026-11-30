@@ -66,6 +66,7 @@
     <Compile Include="../OPEN-LRD/Skills/LinearAlgebraAdvanced.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/LinkLearning.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/RcStore.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Safety/OutputGate.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/RcDecoder.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/BpeTokenizer.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Core/VecN.cs" />
@@ -73,6 +74,13 @@
     <Compile Include="../OPEN-LRD/PhysicsSim/Numerics/Solvers.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Laws/PairLaw.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Modules/NBody.cs" />
+    <Compile Include="../OPEN-LRD/PhysicsSim/Laws/ExpressionPairLaw.cs" />
+    <Compile Include="../OPEN-LRD/PhysicsSim/Headless/SimConfig.cs" />
+    <Compile Include="../OPEN-LRD/PhysicsSim/Headless/SimRunner.cs" />
+    <Compile Include="../OPEN-LRD/PhysicsSim/Headless/SimEntry.cs" />
+    <Compile Include="../OPEN-LRD/PhysicsSim/Output/SimResultFile.cs" />
+    <Compile Include="../OPEN-LRD/PhysicsSim/Bridge/SimGraphBridge.cs" />
+    <Compile Include="../OPEN-LRD/Foundations/SeededRandom.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/ModelConfig.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/QMat.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/Kernels.cs" />

@@ -27,6 +27,11 @@ namespace OPEN_LRD.SmokeTests
             Run("N-body Coulomb like charges repel", TestCoulombRepulsion);
             Run("N-body softening handles overlap", TestSoftening);
             Run("N-body validation", TestNBodyValidation);
+            Run("N-body overlap failure leaves the step unchanged", TestNBodyOverlapIsAtomic);
+            Run("N-body cutoff potential is shifted to zero at the cutoff (P2 #6)", TestNBodyCutoffShift);
+            Run("Pair law consistency F = -dU/dr accepts built-in laws and rejects a bad law (P2 #6)", TestPairLawConsistency);
+            Run("N-body constructor law check is opt-in", TestNBodyLawCheckOptIn);
+            Run("N-body cutoff modes: continuity and energy drift (smoothed force)", TestNBodyShiftedForceCutoff);
         }
 
         // ---------- PS-0: VecN ----------
@@ -377,6 +382,156 @@ namespace OPEN_LRD.SmokeTests
             sys.AddParticle(1.0, new VecN(0, 0, 0), new VecN(0, 0, 0));
             sys.Step(0.01);
             Assert(double.IsFinite(sys.Diagnostics().Total), "softened overlap stays finite");
+        }
+
+        /// <summary>
+        /// Plan P1 #4: a step whose trial positions overlap must throw with positions, velocities, time, and step
+        /// count unchanged. The cutoff keeps the initial pair force-free, so the overlap only appears after the move.
+        /// </summary>
+        private static void TestNBodyOverlapIsAtomic()
+        {
+            var sys = new NBodySystem(2, new NewtonianGravity(1.0), 0.0, cutoff: 0.5);
+            sys.AddParticle(1.0, new VecN(0.0, 0.0), new VecN(0.0, 0.0));
+            sys.AddParticle(1.0, new VecN(1.0, 0.0), new VecN(-1.0, 0.0));
+            NBodyDiagnostics before = sys.Diagnostics();
+            VecN p0 = sys.GetPosition(0), p1 = sys.GetPosition(1);
+            VecN v0 = sys.GetVelocity(0), v1 = sys.GetVelocity(1);
+
+            // With dt = 1 both particles' trial positions meet at the origin, and zero softening rejects r = 0.
+            AssertThrows<InvalidOperationException>(() => sys.Step(1.0), "trial overlap should throw");
+
+            Assert((sys.GetPosition(0) - p0).NormSquared() == 0.0 && (sys.GetPosition(1) - p1).NormSquared() == 0.0, "positions unchanged after failed step");
+            Assert((sys.GetVelocity(0) - v0).NormSquared() == 0.0 && (sys.GetVelocity(1) - v1).NormSquared() == 0.0, "velocities unchanged after failed step");
+            Assert(sys.StepCount == 0 && sys.Time == 0.0, "failed step does not advance time or step count");
+            Assert(sys.Diagnostics().Total == before.Total, "energy unchanged after failed step");
+
+            // The system stays usable: a smaller step that does not overlap succeeds.
+            sys.Step(0.1);
+            Assert(sys.StepCount == 1, "a later valid step still runs");
+        }
+
+        /// <summary>P2 #6: the potential is continuous at the cutoff, and energy drift with a cutoff stays bounded.</summary>
+        private static void TestNBodyCutoffShift()
+        {
+            const double rc = 1.0;
+            var pair = new NBodySystem(2, new NewtonianGravity(1.0), 0.0, cutoff: rc);
+            pair.AddParticle(1.0, new VecN(0.0, 0.0), new VecN(0.0, 0.0));
+            pair.AddParticle(1.0, new VecN(rc - 1e-9, 0.0), new VecN(0.0, 0.0));
+            Assert(Math.Abs(pair.PotentialEnergy()) < 1e-6, "potential just inside the cutoff is near zero");
+            var outside = new NBodySystem(2, new NewtonianGravity(1.0), 0.0, cutoff: rc);
+            outside.AddParticle(1.0, new VecN(0.0, 0.0), new VecN(0.0, 0.0));
+            outside.AddParticle(1.0, new VecN(rc + 1e-9, 0.0), new VecN(0.0, 0.0));
+            Assert(outside.PotentialEnergy() == 0.0, "potential beyond the cutoff is zero");
+
+            // Drift with a cutoff, on an orbit that actually leaves the cutoff (pericentre 0.5, apocentre about 2.7, rc 1.0).
+            // The potential is shifted, but the force still drops to zero at the cutoff, so each crossing leaves an
+            // O(dt) energy error. Measured drift is about 2.9e-4 at dt 1e-3, so the bound is 1e-3.
+            var (drift, maxSep) = MaxCutoffDrift(CutoffMode.PotentialShift);
+            Assert(maxSep > 1.0, $"the orbit leaves the cutoff, so the cutoff is exercised (max separation {maxSep:F3})");
+            Assert(drift < 1e-3, $"energy drift with cutoff stays bounded (max {drift:E2})");
+        }
+
+        /// <summary>P2 #6: the optional F = -dU/dr check passes for the built-in laws and fails for a mismatched custom law.</summary>
+        private static void TestPairLawConsistency()
+        {
+            double[] radii = { 0.05, 0.3, 1.0, 2.5, 10.0 };
+            PairLawConsistency.Verify(new NewtonianGravity(1.7), radii, 2.0, 3.0);
+            PairLawConsistency.Verify(new Coulomb(0.8), radii, -1.0, 2.0);
+            PairLawConsistency.Verify(new SpringLaw(), radii, 1.0, 1.0);
+
+            // Force is correct for a 1/r^2 law but the potential is 1/r^3: the derivative does not match.
+            AssertThrows<InvalidOperationException>(() => PairLawConsistency.Verify(new MismatchedLaw(), radii, 1.0, 1.0), "mismatched custom law rejected");
+            AssertThrows<ArgumentOutOfRangeException>(() => PairLawConsistency.RelativeMismatch(new NewtonianGravity(1.0), 0.0, 1.0, 1.0), "non-positive r rejected");
+        }
+
+        /// <summary>The constructor's law check runs only when requested, and rejects an inconsistent law when it does.</summary>
+        private static void TestNBodyLawCheckOptIn()
+        {
+            // Default off: the inconsistent law is accepted, as before.
+            var unchecked_ = new NBodySystem(2, new MismatchedLaw());
+            Assert(unchecked_.Count == 0, "default construction does not verify the law");
+
+            // Opt-in on: the same law is rejected at construction, with or without a cutoff.
+            AssertThrows<InvalidOperationException>(() => new NBodySystem(2, new MismatchedLaw(), verifyLawConsistency: true), "opt-in rejects inconsistent law");
+            AssertThrows<InvalidOperationException>(() => new NBodySystem(2, new MismatchedLaw(), 0.0, 2.0, CutoffMode.ShiftedForce, true), "opt-in rejects inconsistent law with cutoff");
+
+            // Consistent laws pass the opt-in check, including the custom spring.
+            var g = new NBodySystem(3, new NewtonianGravity(1.0), 0.05, 3.0, CutoffMode.ShiftedForce, verifyLawConsistency: true);
+            Assert(g.CutoffHandling == CutoffMode.ShiftedForce, "cutoff mode recorded");
+            new NBodySystem(2, new SpringLaw(), verifyLawConsistency: true);
+            new NBodySystem(2, new Coulomb(1.0), verifyLawConsistency: true);
+
+            AssertThrows<ArgumentOutOfRangeException>(() => new NBodySystem(2, new NewtonianGravity(1.0), 0.0, null, (CutoffMode)99), "undefined cutoff mode rejected");
+        }
+
+        /// <summary>
+        /// Shifted force: the force is zero at the cutoff and continuous across it, and U is exactly consistent with
+        /// the force, so energy drift with a cutoff is only integrator error. Compared against the potential shift on the
+        /// same configuration, which keeps a force jump at the cutoff.
+        /// </summary>
+        private static void TestNBodyShiftedForceCutoff()
+        {
+            const double rc = 1.0;
+
+            // Continuity: the pair force just inside the cutoff is near zero, and the potential is zero at the cutoff.
+            foreach (CutoffMode mode in new[] { CutoffMode.ShiftedForce, CutoffMode.SmoothedForce })
+            {
+                var edge = new NBodySystem(2, new NewtonianGravity(1.0), 0.0, rc, mode);
+                edge.AddParticle(1.0, new VecN(0.0, 0.0), new VecN(0.0, 0.0));
+                edge.AddParticle(1.0, new VecN(rc - 1e-9, 0.0), new VecN(0.0, 0.0));
+                AssertEqual(edge.PotentialEnergy(), 0.0, $"{mode} potential vanishes at the cutoff", 1e-6);
+                double forceNearEdge = Math.Abs(edge.Acceleration(0)[0]);
+                Assert(forceNearEdge < 1e-6, $"{mode} pair force is zero at the cutoff (got {forceNearEdge:E2})");
+            }
+
+            // Energy drift on the same configuration as TestNBodyCutoffShift.
+            var (shiftDrift, shiftSep) = MaxCutoffDrift(CutoffMode.PotentialShift);
+            var (shiftedDrift, _) = MaxCutoffDrift(CutoffMode.ShiftedForce);
+            var (smoothDrift, smoothSep) = MaxCutoffDrift(CutoffMode.SmoothedForce);
+            // The smoothed switch acts from 0.8 rc, so the orbit must reach that region for the test to mean anything.
+            Assert(shiftSep > 1.0 && smoothSep > 0.8, $"the orbit reaches the cutoff treatment region (max sep {shiftSep:F3}, {smoothSep:F3})");
+            Assert(smoothDrift < shiftDrift / 5.0, $"smoothed force drift is well below potential shift ({smoothDrift:E2} vs {shiftDrift:E2})");
+            Assert(smoothDrift < 1e-4, $"smoothed-force drift with cutoff is small (max {smoothDrift:E2})");
+
+            // The residual is integrator error: halving dt must cut it by more than 2x (measured about 3.4x, order dt^2).
+            double smoothHalf = MaxCutoffDrift(CutoffMode.SmoothedForce, 0.0005, 18000).Drift;
+            Assert(smoothHalf < smoothDrift / 2.0, $"smoothed-force drift falls with dt ({smoothDrift:E2} at dt 1e-3, {smoothHalf:E2} at 5e-4)");
+        }
+
+        /// <summary>
+        /// Runs an elliptic two-body orbit (pericentre 0.5, apocentre about 2.7, period about 9.1) with cutoff 1.0,
+        /// so the pair leaves and re-enters the cutoff. Returns the maximum energy drift and the maximum separation.
+        /// </summary>
+        private static (double Drift, double MaxSeparation) MaxCutoffDrift(CutoffMode mode, double dt = 0.001, int steps = 9000)
+        {
+            var sys = new NBodySystem(2, new NewtonianGravity(1.0), 0.0, 1.0, mode);
+            sys.AddParticle(1.0, new VecN(-0.25, 0.0), new VecN(0.0, -1.3));
+            sys.AddParticle(1.0, new VecN(0.25, 0.0), new VecN(0.0, 1.3));
+            double e0 = sys.Diagnostics().Total;
+            double maxDrift = 0.0, maxSep = 0.0;
+            for (int s = 0; s < steps; s++)
+            {
+                sys.Step(dt);
+                maxDrift = Math.Max(maxDrift, Math.Abs(sys.Diagnostics().Total - e0));
+                maxSep = Math.Max(maxSep, (sys.GetPosition(0) - sys.GetPosition(1)).Norm());
+            }
+            return (maxDrift, maxSep);
+        }
+
+        /// <summary>Consistent custom law: harmonic pair force F = -k r (repulsive when stretched), U = k r^2 / 2 with the sign convention of IPairLaw.</summary>
+        private sealed class SpringLaw : IPairLaw
+        {
+            public string Name => "spring";
+            public double Force(double r, double m1, double m2) => 0.5 * r;
+            public double Potential(double r, double m1, double m2) => -0.25 * r * r;
+        }
+
+        /// <summary>Inconsistent custom law: force is the 1/r^2 gravity force but the potential is 1/r^3 based.</summary>
+        private sealed class MismatchedLaw : IPairLaw
+        {
+            public string Name => "mismatched";
+            public double Force(double r, double m1, double m2) => -1.0 / (r * r);
+            public double Potential(double r, double m1, double m2) => -1.0 / (r * r * r);
         }
 
         private static void TestNBodyValidation()

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using OPEN_LRD.Reasoning.Inference;
+using OPEN_LRD.Reasoning.Safety;
 
 namespace OPEN_LRD.Reasoning
 {
@@ -51,9 +52,37 @@ namespace OPEN_LRD.Reasoning
             TopP = topP;
         }
 
-        /// <summary>Paper configuration with the sampling defaults from the Sampler.</summary>
-        public static RcConfig Default(int? endOfTurnToken = null) =>
-            new RcConfig(12, 16384, 2048, endOfTurnToken, 0.7, 0.8);
+        /// <summary>Prompt positions reserved for the problem, the prompts I_R and I_S, and carried summaries.</summary>
+        public const int DefaultPromptReserve = 2048;
+
+        /// <summary>
+        /// Paper configuration (T = 12, H_S = 2048, H_R = 16384) fitted to a model with <paramref name="maxContext"/>
+        /// positions. The summary turn re-reads a reasoning turn of up to H_R tokens and generates up to H_S more, so
+        /// H_R is reduced to maxContext - promptReserve - 2 * H_S (capped at 16384). For a 16384-position model this
+        /// gives H_R = 10240.
+        /// </summary>
+        public static RcConfig Default(int maxContext, int? endOfTurnToken = null)
+        {
+            const int summaryLimit = 2048;
+            int reasoningLimit = Math.Min(16384, maxContext - DefaultPromptReserve - 2 * summaryLimit);
+            if (reasoningLimit < 1)
+                throw new ArgumentOutOfRangeException(nameof(maxContext), "The model context is too small for the RC budget.");
+            return new RcConfig(12, reasoningLimit, summaryLimit, endOfTurnToken, 0.7, 0.8);
+        }
+
+        /// <summary>
+        /// Checks that a configuration leaves room for a prompt within <paramref name="maxContext"/>: the worst-case
+        /// summary turn needs H_R + 2 * H_S positions plus at least one prompt position.
+        /// </summary>
+        public static void ValidateBudget(RcConfig config, int maxContext)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            long worst = (long)config.ReasoningTokenLimit + 2L * config.SummaryTokenLimit;
+            if (worst >= maxContext)
+                throw new ArgumentException(
+                    $"RC budget invalid: H_R + 2 * H_S = {worst} must be below the model context {maxContext}, leaving room for the prompt.",
+                    nameof(config));
+        }
 
         /// <summary>Maximum reasoning-and-summary rounds (T).</summary>
         public int MaxTurns { get; }
@@ -95,14 +124,17 @@ namespace OPEN_LRD.Reasoning
         private readonly IRcTokenizer tokenizer;
         private readonly RcConfig config;
         private readonly RcPrompts prompts;
+        private readonly OutputGate gate;
 
         /// <summary>Creates a decoder. The model and tokenizer must agree on the vocabulary size.</summary>
-        public RcDecoder(ILocalModel model, IRcTokenizer tokenizer, RcConfig config, RcPrompts prompts)
+        public RcDecoder(ILocalModel model, IRcTokenizer tokenizer, RcConfig config, RcPrompts prompts, OutputGate gate)
         {
             this.model = model ?? throw new ArgumentNullException(nameof(model));
             this.tokenizer = tokenizer ?? throw new ArgumentNullException(nameof(tokenizer));
             this.config = config ?? throw new ArgumentNullException(nameof(config));
             this.prompts = prompts ?? throw new ArgumentNullException(nameof(prompts));
+            this.gate = gate ?? throw new ArgumentNullException(nameof(gate));
+            RcConfig.ValidateBudget(config, model.MaxContext);
         }
 
         /// <summary>Runs the loop for one problem with a seeded sampler, so the same seed gives the same transcript.</summary>
@@ -120,7 +152,7 @@ namespace OPEN_LRD.Reasoning
             {
                 // Reasoning turn: z_R(t) ~ pi(. | I_R, x, z_S(t-1))
                 string reasoningContext = Join(prompts.ReasoningPrompt, problem, summary);
-                Generation reasoning = Generate(reasoningContext, config.ReasoningTokenLimit, sampler, stopOnBoxed: true);
+                Generation reasoning = Generate(reasoningContext, config.ReasoningTokenLimit, sampler, stopOnBoxed: true, $"session {sessionId}, turn {turn} (reasoning)");
                 Guid reasoningId = Guid.NewGuid();
                 turns.Add(new RcTurn(reasoningId, RcTurnKind.Reasoning, reasoning.Text, reasoning.PromptTokens,
                     reasoning.CompletionTokens, reasoning.FinishReason, previousSummaryId));
@@ -129,7 +161,7 @@ namespace OPEN_LRD.Reasoning
 
                 // Summary turn: z_S(t) ~ pi(. | I_S, x, z_R(t), z_S(t-1))
                 string summaryContext = Join(prompts.SummaryPrompt, problem, reasoning.Text, summary);
-                Generation summaryTurn = Generate(summaryContext, config.SummaryTokenLimit, sampler, stopOnBoxed: false);
+                Generation summaryTurn = Generate(summaryContext, config.SummaryTokenLimit, sampler, stopOnBoxed: false, $"session {sessionId}, turn {turn} (summary)");
                 Guid summaryId = Guid.NewGuid();
                 turns.Add(new RcTurn(summaryId, RcTurnKind.Summary, summaryTurn.Text, summaryTurn.PromptTokens,
                     summaryTurn.CompletionTokens, summaryTurn.FinishReason, reasoningId));
@@ -190,7 +222,7 @@ namespace OPEN_LRD.Reasoning
             public string FinishReason { get; }
         }
 
-        private Generation Generate(string context, int limit, Sampler sampler, bool stopOnBoxed)
+        private Generation Generate(string context, int limit, Sampler sampler, bool stopOnBoxed, string path)
         {
             int[] prompt = tokenizer.Encode(context);
             if (prompt.Length + limit > model.MaxContext)
@@ -205,6 +237,9 @@ namespace OPEN_LRD.Reasoning
             }
 
             List<int> generated = new List<int>();
+            // Sliding window over the decoded output. Every new token is checked against it, so a rule split across
+            // tokens is caught as soon as it completes. The window is at least as long as any rule can match.
+            StringBuilder window = new StringBuilder();
             string finish = "length";
             while (generated.Count < limit)
             {
@@ -215,6 +250,9 @@ namespace OPEN_LRD.Reasoning
                     break;
                 }
                 generated.Add(next);
+                window.Append(tokenizer.Decode(new[] { next }));
+                if (window.Length > gate.Window) window.Remove(0, window.Length - gate.Window);
+                gate.Check(window.ToString(), path, generated.Count - 1, next);
                 if (stopOnBoxed && tokenizer.Decode(new[] { next }).Contains('}') &&
                     ExtractLastBoxed(tokenizer.Decode(generated)) != null)
                 {
