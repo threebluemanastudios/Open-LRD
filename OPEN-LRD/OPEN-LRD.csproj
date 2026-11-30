@@ -30,6 +30,14 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <TargetPath>output-gate.json</TargetPath>
     </None>
+    <None Update="Config\sim-skills.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <TargetPath>sim-skills.json</TargetPath>
+    </None>
+    <None Update="Config\tool-allowlist.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <TargetPath>tool-allowlist.json</TargetPath>
+    </None>
   </ItemGroup>
 
 </Project>

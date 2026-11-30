@@ -18,6 +18,124 @@ AttnKernel envKernel = kernelEnv switch
 KvMode kvMode = envKernel == AttnKernel.FusedInt8 ? KvMode.Int8 : KvMode.Fp32;
 int procs = Environment.ProcessorCount;
 
+// Parallel.For launch overhead per call (step 4 check). Empty body, 16 blocks, 225 calls per token equivalent.
+if (Environment.GetEnvironmentVariable("PFOR_BENCH") == "1")
+{
+    int calls = 225 * 50;
+    var sink = new int[16];
+    for (int w = 0; w < 1000; w++) System.Threading.Tasks.Parallel.For(0, 16, b => sink[b]++);
+    var tp = Stopwatch.StartNew();
+    for (int c = 0; c < calls; c++) System.Threading.Tasks.Parallel.For(0, 16, b => sink[b]++);
+    tp.Stop();
+    double us = tp.Elapsed.TotalMilliseconds * 1000 / calls;
+    Console.WriteLine($"== Parallel.For overhead: {us:F1} us per call, {us * 225 / 1000:F2} ms per token (225 calls)");
+    return;
+}
+
+// Streaming-read bandwidth (fp32 measurement step). Reads a buffer the size of the fp32 KV cache at 16k
+// (4.29 GB, split into 512 MB arrays) with all cores, using AVX2 loads and 4 accumulators per thread.
+// Env: BW_BENCH=1, BW_BYTES (default 4294967296), BW_RUNS (default 5).
+if (Environment.GetEnvironmentVariable("BW_BENCH") == "1")
+{
+    long total = long.Parse(Environment.GetEnvironmentVariable("BW_BYTES") ?? "4294967296");
+    int runs = int.Parse(Environment.GetEnvironmentVariable("BW_RUNS") ?? "5");
+    const int chunkFloats = 128 * 1024 * 1024;   // 512 MB per array
+    int nChunks = (int)((total / 4 + chunkFloats - 1) / chunkFloats);
+    float[][] bufs = new float[nChunks][];
+    for (int c = 0; c < nChunks; c++)
+    {
+        bufs[c] = new float[chunkFloats];
+        Array.Fill(bufs[c], 1.0f);   // touch every page before timing
+    }
+    Console.WriteLine("== Streaming read bandwidth ==");
+    Console.WriteLine($"Buffer: {nChunks} x 512 MB = {(long)nChunks * chunkFloats * 4 / 1e9:F2} GB, threads: {procs}");
+    var bwRates = new List<double>();
+    for (int run = 0; run < runs; run++)
+    {
+        float sink = 0;
+        var tb = Stopwatch.StartNew();
+        foreach (float[] buf in bufs)
+        {
+            int blocks = procs;
+            int per = buf.Length / blocks;
+            float[] partial = new float[blocks];
+            System.Threading.Tasks.Parallel.For(0, blocks, b =>
+            {
+                ReadOnlySpan<float> span = buf.AsSpan(b * per, per);
+                System.Runtime.Intrinsics.Vector256<float> a0 = default, a1 = default, a2 = default, a3 = default;
+                int i = 0;
+                for (; i + 32 <= span.Length; i += 32)
+                {
+                    a0 += System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span), (nuint)i);
+                    a1 += System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span), (nuint)(i + 8));
+                    a2 += System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span), (nuint)(i + 16));
+                    a3 += System.Runtime.Intrinsics.Vector256.LoadUnsafe(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span), (nuint)(i + 24));
+                }
+                partial[b] = System.Runtime.Intrinsics.Vector256.Sum(a0 + a1 + a2 + a3);
+            });
+            sink += partial[0];
+        }
+        tb.Stop();
+        double bytes = (double)nChunks * chunkFloats * 4;
+        double gbs = bytes / tb.Elapsed.TotalSeconds / 1e9;
+        bwRates.Add(gbs);
+        Console.WriteLine($"run {run + 1}: {gbs:F2} GB/s ({tb.Elapsed.TotalMilliseconds:F0} ms, checksum {sink:G3})");
+    }
+    bwRates.Sort();
+    Console.WriteLine($"median {bwRates[bwRates.Count / 2]:F2} GB/s, min {bwRates[0]:F2}, max {bwRates[^1]:F2}");
+    return;
+}
+
+// C6 gate (plan C6, D14): 16k decode on the real Phi-4-mini-reasoning shape, random weights of that shape.
+// Env: C6_GATE=1, C6_KV=int8|fp32, C6_RUNS (default 4), C6_STEPS (default 16). Prints one line per run.
+if (Environment.GetEnvironmentVariable("C6_GATE") == "1")
+{
+    ModelConfig p4 = ModelConfig.Phi4Mini;
+    KvMode gateKv = Environment.GetEnvironmentVariable("C6_KV") == "fp32" ? KvMode.Fp32 : KvMode.Int8;
+    int runs = int.Parse(Environment.GetEnvironmentVariable("C6_RUNS") ?? "4");
+    int steps = int.Parse(Environment.GetEnvironmentVariable("C6_STEPS") ?? "16");
+    int startPos = p4.MaxSeq - steps - 1024;   // decode positions stay inside the 16384 window
+    Console.WriteLine("== C6 gate: Phi-4-mini-reasoning shape, 16k decode ==");
+    Console.WriteLine($"Shape: hidden {p4.Hidden}, layers {p4.Layers}, heads {p4.Heads}/{p4.KvHeads}, head dim {p4.HeadDim}, ffn {p4.Ffn}, vocab {p4.Vocab}, max {p4.MaxSeq}");
+    Console.WriteLine($"KV mode: {gateKv}, AVX2: {Kernels.SimdSupported}, processors: {procs}");
+    var sw0 = Stopwatch.StartNew();
+    var gw = DecoderWeights.Random(p4, new Random(6));
+    Console.WriteLine($"Weights built in {sw0.Elapsed.TotalSeconds:F1}s, int8 weights + scales {(gw.Embedding.W.Length + gw.Embedding.Scale.Length * 4L) / 1e9:F2} GB (embedding only; layers similar)");
+    int gateBlocks = int.Parse(Environment.GetEnvironmentVariable("C6_BLOCKS") ?? procs.ToString());
+    Console.WriteLine($"Row blocks per matvec: {gateBlocks}");
+    var gdec = new Decoder(gw, gateKv, gateBlocks);
+    gdec.MatVecKernel = MatVecKernel.Avx2Parallel;
+    gdec.AttentionKernel = gateKv == KvMode.Int8 ? AttnKernel.FusedInt8 : AttnKernel.FusedFp32;
+    var grng = new Random(7);
+    var rates = new List<double>();
+    // Extra untimed pass (one full timed-length pass) before the timed runs, to absorb one-time costs.
+    gdec.Reset();
+    gdec.PrimeCacheForBenchmark(startPos, grng);
+    for (int s0 = 0; s0 < steps; s0++) gdec.Forward(1, startPos + s0);
+    for (int run = 0; run < runs; run++)
+    {
+        gdec.Reset();
+        gdec.PrimeCacheForBenchmark(startPos, grng);
+        for (int w = 0; w < 2; w++) gdec.Forward(1, startPos + w);   // untimed warm-up at the same window
+        long a0 = gdec.AttentionTicks, f0 = gdec.ForwardTicks, m0 = gdec.MatVecTicks;
+        var t = Stopwatch.StartNew();
+        for (int s = 2; s < steps; s++) gdec.Forward(1, startPos + s);
+        t.Stop();
+        double n = steps - 2, hz = Stopwatch.Frequency;
+        double tps = n / t.Elapsed.TotalSeconds;
+        rates.Add(tps);
+        double attnMs = (gdec.AttentionTicks - a0) / hz / n * 1e3;
+        double mvMs = (gdec.MatVecTicks - m0) / hz / n * 1e3;
+        double fwdMs = (gdec.ForwardTicks - f0) / hz / n * 1e3;
+        Console.WriteLine($"run {run + 1}: pos {startPos}..{startPos + steps - 1}, {tps:F2} tok/s ({t.Elapsed.TotalSeconds / n * 1e3:F1} ms/token); matvec {mvMs:F1} ms, attention {attnMs:F1} ms, other {fwdMs - attnMs - mvMs:F1} ms");
+    }
+    rates.Sort();
+    double median = rates.Count % 2 == 1 ? rates[rates.Count / 2] : (rates[rates.Count / 2 - 1] + rates[rates.Count / 2]) / 2;
+    Console.WriteLine($"median {median:F2} tok/s, min {rates[0]:F2}, max {rates[^1]:F2}; gate 3.5 tok/s: {(median >= 3.5 ? "PASS" : "FAIL")}");
+    Console.WriteLine($"KV bytes {gdec.Cache.Bytes / 1e9:F2} GB; working set {Environment.WorkingSet / 1e9:F2} GB; GC gen2 {GC.CollectionCount(2)}");
+    return;
+}
+
 Console.WriteLine("== Phase 1 benchmark (production inference code) ==");
 Console.WriteLine($"Process arch: {RuntimeInformation.ProcessArchitecture}, cores: {procs}");
 Console.WriteLine($"AVX2: {Kernels.SimdSupported}");

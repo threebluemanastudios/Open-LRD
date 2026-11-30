@@ -1,0 +1,154 @@
+using System;
+using System.IO;
+using System.Linq;
+using OPEN_LRD.PhysicsSim.Output;
+using OPEN_LRD.Skills;
+using static OPEN_LRD.SmokeTests.Program;
+
+namespace OPEN_LRD.SmokeTests
+{
+    // Tests for the model-facing skills: SymbolicSkills (string expressions) and SimSkills (fixed output root).
+    internal static class SkillsIntegrationTests
+    {
+        public static void RunAll()
+        {
+            Run("Symbolic skills: dispatched string round trips", TestSymbolicRoundTrips);
+            Run("Symbolic skills: invalid input is refused", TestSymbolicRefusals);
+            Run("Symbolic skills: parser limits apply", TestSymbolicLimits);
+            Run("Symbolic skills: new functions are in the dispatcher registry", TestRegistry);
+            Run("Sim skills: config must load before use", TestSimNotLoaded);
+            Run("Sim skills: config file names are plain and fixed-directory only", TestSimConfigNames);
+            Run("Sim skills: run and summary inside the fixed output root", TestSimRunAndSummary);
+            Run("Sim skills: result paths cannot escape the output root", TestSimPathContainment);
+            Run("Sim skills: sim-skills.json validation fails closed", TestSimConfigValidation);
+        }
+
+        private static void TestSymbolicRoundTrips()
+        {
+            AssertEqual(double.Parse(MathFunctionDispatcher.Dispatch<string>("SymbolicSkills.EvaluateAt", "x^2+1", "x", 3.0)), 10.0, "evaluate x^2+1 at 3");
+            string d = MathFunctionDispatcher.Dispatch<string>("SymbolicSkills.Differentiate", "x^3+2*x", "x", 1);
+            Assert(d.Contains("x ^ 2") || d.Contains("x^2") || d.Contains("x * x"), $"derivative of x^3+2x should contain the x^2 term, got {d}");
+            string coeffs = MathFunctionDispatcher.Dispatch<string>("SymbolicSkills.PolynomialCoefficients", "x^2+3*x+2", "x");
+            Assert(coeffs == "2,3,1", $"coefficients should be 2,3,1, got {coeffs}");
+            string integral = MathFunctionDispatcher.Dispatch<string>("SymbolicSkills.Integrate", "2*x", "x");
+            Assert(integral.Contains("x ^ 2") || integral.Contains("x^2") || integral.Contains("x * x"), $"integral of 2x should contain x^2, got {integral}");
+            string sub = MathFunctionDispatcher.Dispatch<string>("SymbolicSkills.Substitute", "x+y", "x", 2.0);
+            Assert(sub.Contains("y"), $"substitution should leave y, got {sub}");
+        }
+
+        private static void TestSymbolicRefusals()
+        {
+            AssertThrows<ArgumentException>(() => SymbolicSkills.Differentiate("x", "1bad", 1), "bad identifier refused");
+            AssertThrows<ArgumentOutOfRangeException>(() => SymbolicSkills.Differentiate("x", "x", 0), "order 0 refused");
+            AssertThrows<ArgumentOutOfRangeException>(() => SymbolicSkills.Differentiate("x", "x", SymbolicSkills.MaximumDerivativeOrder + 1), "order over cap refused");
+            AssertThrows<ArgumentOutOfRangeException>(() => SymbolicSkills.EvaluateAt("x", "x", double.NaN), "NaN value refused");
+            AssertThrows<FormatException>(() => SymbolicSkills.Simplify("x +* 2"), "malformed expression refused");
+            AssertThrows<ArgumentNullException>(() => SymbolicSkills.Simplify(null!), "null expression refused");
+        }
+
+        private static void TestSymbolicLimits()
+        {
+            string huge = new string('x', 20_000);
+            AssertThrows<Exception>(() => SymbolicSkills.Simplify(huge), "input over the length cap refused");
+        }
+
+        private static void TestRegistry()
+        {
+            var names = MathFunctionDispatcher.GetFunctionCapabilities().Select(c => c.FunctionKey).ToList();
+            foreach (string key in new[] { "SymbolicSkills.Simplify", "SymbolicSkills.Differentiate", "SymbolicSkills.Integrate",
+                         "SymbolicSkills.EvaluateAt", "SymbolicSkills.PolynomialCoefficients", "SimSkills.RunSimulation", "SimSkills.ReadResultSummary" })
+                Assert(names.Contains(key), $"{key} should be registered");
+            Assert(!names.Any(n => n.StartsWith("SimSkills.Load", StringComparison.Ordinal)), "SimSkills.Load must not be dispatchable");
+        }
+
+        private static string TempRoot()
+        {
+            string d = Path.Combine(Path.GetTempPath(), "simskills-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(d);
+            return d;
+        }
+
+        private static void WriteSimSkillsConfig(string baseDir, string outputRoot, int maxRows = 20)
+        {
+            File.WriteAllText(Path.Combine(baseDir, "sim-skills.json"),
+                "{\"version\":1,\"outputRoot\":\"" + outputRoot + "\",\"maxSummaryRows\":" + maxRows + "}");
+        }
+
+        private static void TestSimNotLoaded()
+        {
+            SimSkills.Reset();
+            AssertThrows<InvalidOperationException>(() => SimSkills.ReadResultSummary("a.csv"), "summary before Load refused");
+            AssertThrows<InvalidOperationException>(() => SimSkills.RunSimulation("a.json"), "run before Load refused");
+        }
+
+        private static void TestSimConfigNames()
+        {
+            string b = TempRoot();
+            try
+            {
+                WriteSimSkillsConfig(b, "out");
+                SimSkills.Load(b);
+                AssertThrows<ArgumentException>(() => SimSkills.RunSimulation("../escape.json"), "path traversal name refused");
+                AssertThrows<ArgumentException>(() => SimSkills.RunSimulation("/abs/x.json"), "absolute name refused");
+                AssertThrows<ArgumentException>(() => SimSkills.RunSimulation("run.txt"), "non-json refused");
+                AssertThrows<FileNotFoundException>(() => SimSkills.RunSimulation("missing.json"), "missing config refused");
+            }
+            finally { SimSkills.Reset(); Directory.Delete(b, true); }
+        }
+
+        private static void TestSimRunAndSummary()
+        {
+            string b = TempRoot();
+            try
+            {
+                WriteSimSkillsConfig(b, "out", 4);
+                SimSkills.Load(b);
+                // Summary of a hand-written CSV inside the root.
+                string outDir = Path.Combine(b, "out");
+                Directory.CreateDirectory(outDir);
+                string csv = Path.Combine(outDir, "table.csv");
+                var rows = Enumerable.Range(0, 10).Select(i => new[] { (double)i, i * 2.0 }).ToList();
+                SimResultFile.WriteCsv(csv, new SimResultTable(new[] { "t", "v" }, rows));
+                string summary = SimSkills.ReadResultSummary("table.csv");
+                Assert(summary.Contains("rows: 10"), "summary reports row count");
+                Assert(summary.Contains("v: min 0, max 18"), "summary reports column min and max");
+                int shown = summary.Split('\n').Count(l => l.StartsWith("0,") || l.StartsWith("1,") || l.StartsWith("2,") || l.StartsWith("3,") || l.StartsWith("4,") || l.StartsWith("5,") || l.StartsWith("6,") || l.StartsWith("7,") || l.StartsWith("8,") || l.StartsWith("9,"));
+                Assert(shown <= 4, $"summary shows at most maxSummaryRows (4) rows, showed {shown}");
+            }
+            finally { SimSkills.Reset(); Directory.Delete(b, true); }
+        }
+
+        private static void TestSimPathContainment()
+        {
+            string b = TempRoot();
+            try
+            {
+                WriteSimSkillsConfig(b, "out");
+                SimSkills.Load(b);
+                AssertThrows<ArgumentException>(() => SimSkills.ReadResultSummary("../secret.csv"), "dotdot escape refused");
+                AssertThrows<ArgumentException>(() => SimSkills.ReadResultSummary(Path.Combine(b, "x.csv")), "absolute result path refused");
+                AssertThrows<FileNotFoundException>(() => SimSkills.ReadResultSummary("nothing.csv"), "missing result refused");
+            }
+            finally { SimSkills.Reset(); Directory.Delete(b, true); }
+        }
+
+        private static void TestSimConfigValidation()
+        {
+            string b = TempRoot();
+            try
+            {
+                string path = Path.Combine(b, "sim-skills.json");
+                File.WriteAllText(path, "{\"version\":2,\"outputRoot\":\"out\",\"maxSummaryRows\":5}");
+                AssertThrows<InvalidDataException>(() => SimSkills.Load(b), "wrong version refused");
+                File.WriteAllText(path, "{\"version\":1,\"outputRoot\":\"../out\",\"maxSummaryRows\":5}");
+                AssertThrows<InvalidDataException>(() => SimSkills.Load(b), "dotdot outputRoot refused");
+                File.WriteAllText(path, "{\"version\":1,\"outputRoot\":\"out\",\"maxSummaryRows\":0}");
+                AssertThrows<InvalidDataException>(() => SimSkills.Load(b), "zero maxSummaryRows refused");
+                File.WriteAllText(path, "{\"version\":1,\"outputRoot\":\"out\",\"maxSummaryRows\":5}");
+                SimSkills.Load(b);   // valid file loads
+                SimSkills.Reset();
+            }
+            finally { SimSkills.Reset(); Directory.Delete(b, true); }
+        }
+    }
+}

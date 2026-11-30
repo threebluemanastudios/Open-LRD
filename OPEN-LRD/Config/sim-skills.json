@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "outputRoot": "sim-output",
+  "maxSummaryRows": 20
+}

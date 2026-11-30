@@ -60,7 +60,8 @@ namespace OPEN_LRD.Skills
             typeof(CondensedMatter), typeof(CurvedSpacetime), typeof(LinearAlgebraAdvanced),
             typeof(NumericalMethods), typeof(Optimization), typeof(Geometry3DAndGraphics),
             typeof(TransformsAndSignals), typeof(TimeAndDate), typeof(UnitsAndMeasurement),
-            typeof(ManyBodyInteractions), typeof(ExtremeScalars)
+            typeof(ManyBodyInteractions), typeof(ExtremeScalars),
+            typeof(SymbolicSkills), typeof(SimSkills)
         };
 
         private static readonly Type[] DispatchValueTypes =

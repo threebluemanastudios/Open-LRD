@@ -100,13 +100,13 @@ namespace OPEN_LRD.Reasoning.Inference
             for (int b = 0; b < batch; b++)
             {
                 ReadOnlySpan<sbyte> emb = w.Embedding.Row(tokens[b]);
-                float es = w.Embedding.Scale[tokens[b]];
-                for (int i = 0; i < h; i++) x[b * h + i] = emb[i] * es;
+                ReadOnlySpan<float> es = w.Embedding.RowScales(tokens[b]);
+                for (int i = 0; i < h; i++) x[b * h + i] = emb[i] * es[i / QMat.GroupSize];
             }
 
             for (int l = 0; l < cfg.Layers; l++)
             {
-                for (int b = 0; b < batch; b++) Decoder.RmsNorm(X(b), w.Norm1, Xn(b));
+                for (int b = 0; b < batch; b++) Decoder.RmsNorm(X(b), w.Norm1[l], Xn(b));
                 Mv(w.Wq[l], xn, q);
                 Mv(w.Wk[l], xn, k);
                 Mv(w.Wv[l], xn, v);
@@ -121,7 +121,7 @@ namespace OPEN_LRD.Reasoning.Inference
                 Mv(w.Wo[l], ctx, xn);
                 for (int i = 0; i < batch * h; i++) x[i] += xn[i];
 
-                for (int b = 0; b < batch; b++) Decoder.RmsNorm(X(b), w.Norm2, Xn(b));
+                for (int b = 0; b < batch; b++) Decoder.RmsNorm(X(b), w.Norm2[l], Xn(b));
                 Mv(w.W1[l], xn, gate);
                 Mv(w.W3[l], xn, up);
                 for (int i = 0; i < batch * f; i++)

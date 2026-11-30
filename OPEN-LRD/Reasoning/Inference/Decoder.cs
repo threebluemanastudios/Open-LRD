@@ -26,9 +26,40 @@ namespace OPEN_LRD.Reasoning.Inference
             Wq = wq; Wk = wk; Wv = wv; Wo = wo; W1 = w1; W3 = w3; W2 = w2;
             Embedding = embedding;
             CheckShapes();
-            Norm1 = Ones(config.Hidden);
-            Norm2 = Ones(config.Hidden);
+            FuseProjections();
+            Norm1 = OnesPerLayer(config);
+            Norm2 = OnesPerLayer(config);
             NormF = Ones(config.Hidden);
+        }
+
+        /// <summary>
+        /// Fused Q, K, V projection per layer (rows: Hidden, then KvDim, then KvDim). Wq, Wk, Wv are views into it.
+        /// Used by single-token decode to run one matvec instead of three.
+        /// </summary>
+        public QMat[] Qkv { get; private set; } = Array.Empty<QMat>();
+
+        /// <summary>Fused SwiGLU gate and up projection per layer (rows: Ffn gate, then Ffn up). W1, W3 are views into it.</summary>
+        public QMat[] GateUp { get; private set; } = Array.Empty<QMat>();
+
+        private void FuseProjections()
+        {
+            // Stacking copies each layer's weights once. The originals are then unused by single-token decode;
+            // the views keep the batch paths working on the same storage.
+            int layers = Config.Layers;
+            var qkv = new QMat[layers];
+            var gu = new QMat[layers];
+            for (int l = 0; l < layers; l++)
+            {
+                qkv[l] = QMat.Stack(Wq[l], Wk[l], Wv[l]);
+                gu[l] = QMat.Stack(W1[l], W3[l]);
+                Wq[l] = qkv[l].RowSlice(0, Config.Hidden);
+                Wk[l] = qkv[l].RowSlice(Config.Hidden, Config.KvDim);
+                Wv[l] = qkv[l].RowSlice(Config.Hidden + Config.KvDim, Config.KvDim);
+                W1[l] = gu[l].RowSlice(0, Config.Ffn);
+                W3[l] = gu[l].RowSlice(Config.Ffn, Config.Ffn);
+            }
+            Qkv = qkv;
+            GateUp = gu;
         }
 
         /// <summary>Model shape.</summary>
@@ -58,11 +89,11 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <summary>Tied embedding and LM head.</summary>
         public QMat Embedding { get; }
 
-        /// <summary>Pre-attention RMSNorm gain (shared across layers in this version).</summary>
-        public float[] Norm1 { get; }
+        /// <summary>Pre-attention RMSNorm gain, one vector per layer.</summary>
+        public float[][] Norm1 { get; }
 
-        /// <summary>Pre-FFN RMSNorm gain (shared across layers in this version).</summary>
-        public float[] Norm2 { get; }
+        /// <summary>Pre-FFN RMSNorm gain, one vector per layer.</summary>
+        public float[][] Norm2 { get; }
 
         /// <summary>Final RMSNorm gain.</summary>
         public float[] NormF { get; }
@@ -108,6 +139,13 @@ namespace OPEN_LRD.Reasoning.Inference
                 throw new ArgumentException($"Weight matrix must be {rows} x {cols}.");
         }
 
+        private static float[][] OnesPerLayer(ModelConfig c)
+        {
+            var a = new float[c.Layers][];
+            for (int l = 0; l < c.Layers; l++) a[l] = Ones(c.Hidden);
+            return a;
+        }
+
         private static float[] Ones(int n)
         {
             float[] a = new float[n];
@@ -132,7 +170,7 @@ namespace OPEN_LRD.Reasoning.Inference
         private readonly MatVecEngine engine;
         private readonly float[] cos;
         private readonly float[] sin;
-        private readonly float[] x, xn, q, k, v, ctx, gate, up, hid, logits;
+        private readonly float[] x, xn, q, k, v, qkv, ctx, gateUp, hid, logits;
         private AttnKernel attnKernel;
         private MatVecKernel matVecKernel = MatVecKernel.Avx2Parallel;
         private int length;
@@ -173,26 +211,27 @@ namespace OPEN_LRD.Reasoning.Inference
             engine = new MatVecEngine(blocks ?? Environment.ProcessorCount);
             attnKernel = mode == KvMode.Int8 ? AttnKernel.FusedInt8 : AttnKernel.FusedFp32;
 
-            cos = new float[cfg.MaxSeq * cfg.HeadDim / 2];
+            int rot = cfg.EffectiveRotaryDims;
+            cos = new float[cfg.MaxSeq * rot / 2];
             sin = new float[cos.Length];
             for (int p = 0; p < cfg.MaxSeq; p++)
             {
-                for (int i = 0; i < cfg.HeadDim / 2; i++)
+                for (int i = 0; i < rot / 2; i++)
                 {
-                    double theta = p * Math.Pow(10000.0, -2.0 * i / cfg.HeadDim);
-                    cos[p * cfg.HeadDim / 2 + i] = (float)Math.Cos(theta);
-                    sin[p * cfg.HeadDim / 2 + i] = (float)Math.Sin(theta);
+                    double theta = p * Math.Pow(10000.0, -2.0 * i / rot);
+                    cos[p * rot / 2 + i] = (float)Math.Cos(theta);
+                    sin[p * rot / 2 + i] = (float)Math.Sin(theta);
                 }
             }
 
             x = new float[cfg.Hidden];
             xn = new float[cfg.Hidden];
             q = new float[cfg.Hidden];
+            qkv = new float[cfg.Hidden + 2 * cfg.KvDim];
+            gateUp = new float[2 * cfg.Ffn];
             k = new float[cfg.KvDim];
             v = new float[cfg.KvDim];
             ctx = new float[cfg.Hidden];
-            gate = new float[cfg.Ffn];
-            up = new float[cfg.Ffn];
             hid = new float[cfg.Ffn];
             logits = new float[cfg.Vocab];
         }
@@ -282,15 +321,16 @@ namespace OPEN_LRD.Reasoning.Inference
             long t0 = Stopwatch.GetTimestamp();
             int h = cfg.Hidden;
             ReadOnlySpan<sbyte> emb = w.Embedding.Row(token);
-            float es = w.Embedding.Scale[token];
-            for (int i = 0; i < h; i++) x[i] = emb[i] * es;
+            ReadOnlySpan<float> es = w.Embedding.RowScales(token);
+            for (int i = 0; i < h; i++) x[i] = emb[i] * es[i / QMat.GroupSize];
 
             for (int l = 0; l < cfg.Layers; l++)
             {
-                RmsNorm(x, w.Norm1, xn);
-                Mv(w.Wq[l], xn, q);
-                Mv(w.Wk[l], xn, k);
-                Mv(w.Wv[l], xn, v);
+                RmsNorm(x, w.Norm1[l], xn);
+                Mv(w.Qkv[l], xn, qkv);
+                qkv.AsSpan(0, h).CopyTo(q);
+                qkv.AsSpan(h, cfg.KvDim).CopyTo(k);
+                qkv.AsSpan(h + cfg.KvDim, cfg.KvDim).CopyTo(v);
                 Rope(q, cfg.Heads, position);
                 Rope(k, cfg.KvHeads, position);
                 if (seq is null) cache!.Write(l, position, k, v);
@@ -304,13 +344,13 @@ namespace OPEN_LRD.Reasoning.Inference
                 Mv(w.Wo[l], ctx, xn);
                 for (int i = 0; i < h; i++) x[i] += xn[i];
 
-                RmsNorm(x, w.Norm2, xn);
-                Mv(w.W1[l], xn, gate);
-                Mv(w.W3[l], xn, up);
+                RmsNorm(x, w.Norm2[l], xn);
+                Mv(w.GateUp[l], xn, gateUp);
+                ReadOnlySpan<float> gg = gateUp.AsSpan(0, cfg.Ffn), uu = gateUp.AsSpan(cfg.Ffn, cfg.Ffn);
                 for (int i = 0; i < cfg.Ffn; i++)
                 {
-                    float g = gate[i];
-                    hid[i] = g / (1f + MathF.Exp(-g)) * up[i];
+                    float g = gg[i];
+                    hid[i] = g / (1f + MathF.Exp(-g)) * uu[i];
                 }
                 Mv(w.W2[l], hid, xn);
                 for (int i = 0; i < h; i++) x[i] += xn[i];
@@ -523,13 +563,13 @@ namespace OPEN_LRD.Reasoning.Inference
             for (int i = 0; i < t; i++)
             {
                 ReadOnlySpan<sbyte> emb = w.Embedding.Row(toks[i]);
-                float es = w.Embedding.Scale[toks[i]];
-                for (int d = 0; d < h; d++) cx[i * h + d] = emb[d] * es;
+                ReadOnlySpan<float> es = w.Embedding.RowScales(toks[i]);
+                for (int d = 0; d < h; d++) cx[i * h + d] = emb[d] * es[d / QMat.GroupSize];
             }
 
             for (int l = 0; l < cfg.Layers; l++)
             {
-                for (int i = 0; i < t; i++) RmsNorm(cx.AsSpan(i * h, h), w.Norm1, cxn.AsSpan(i * h, h));
+                for (int i = 0; i < t; i++) RmsNorm(cx.AsSpan(i * h, h), w.Norm1[l], cxn.AsSpan(i * h, h));
                 MvBatch(w.Wq[l], t, cxn, cq);
                 MvBatch(w.Wk[l], t, cxn, ck);
                 MvBatch(w.Wv[l], t, cxn, cv);
@@ -545,7 +585,7 @@ namespace OPEN_LRD.Reasoning.Inference
                 MvBatch(w.Wo[l], t, cctx, cxn);
                 for (int i = 0; i < t * h; i++) cx[i] += cxn[i];
 
-                for (int i = 0; i < t; i++) RmsNorm(cx.AsSpan(i * h, h), w.Norm2, cxn.AsSpan(i * h, h));
+                for (int i = 0; i < t; i++) RmsNorm(cx.AsSpan(i * h, h), w.Norm2[l], cxn.AsSpan(i * h, h));
                 MvBatch(w.W1[l], t, cxn, cgate);
                 MvBatch(w.W3[l], t, cxn, cup);
                 for (int i = 0; i < t * f; i++)
@@ -592,9 +632,11 @@ namespace OPEN_LRD.Reasoning.Inference
             for (int i = 0; i < src.Length; i++) dst[i] = src[i] * inv * gain[i];
         }
 
+        // Rotates the leading EffectiveRotaryDims of each head in pairs (i, i + rot/2). Remaining dims pass through.
         private void Rope(Span<float> vec, int heads, int pos)
         {
-            int half = cfg.HeadDim / 2;
+            int rot = cfg.EffectiveRotaryDims;
+            int half = rot / 2;
             for (int hIdx = 0; hIdx < heads; hIdx++)
             {
                 int off = hIdx * cfg.HeadDim;

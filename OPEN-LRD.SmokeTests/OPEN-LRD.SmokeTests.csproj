@@ -60,6 +60,13 @@
     <Compile Include="../OPEN-LRD/Skills/Electromagnetism.cs" />
     <Compile Include="../OPEN-LRD/Skills/CondensedMatter.cs" />
     <Compile Include="../OPEN-LRD/Skills/ManyBodyInteractions.cs" />
+    <Compile Include="../OPEN-LRD/Skills/SymbolicSkills.cs" />
+    <Compile Include="../OPEN-LRD/Skills/SimSkills.cs" />
+    <Compile Include="../OPEN-LRD/Skills/ToolAllowlist.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Tools/ToolCallProtocol.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Tools/ToolRunner.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/PromptTemplate.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/RcPromptTexts.cs" />
     <Compile Include="../OPEN-LRD/Skills/CurvedSpacetime.cs" />
     <Compile Include="../OPEN-LRD/Skills/ExtremeScalars.cs" />
     <Compile Include="../OPEN-LRD/Skills/GraphAlgorithms.cs" />

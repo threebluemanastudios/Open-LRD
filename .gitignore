@@ -64,3 +64,12 @@ Testing/
 .logs/
 .plans/
 session-*.md
+
+# Models and Weight Maps
+Phi-4-mini-reasoning-GGUF/
+
+# RC corpus generated output (D18). Generator code is tracked.
+Generator/out/
+
+# Raw downloaded source datasets (third-party text, not redistributed). Fetched by Generator/fetch_*.py
+Generator/sources/

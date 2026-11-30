@@ -10,6 +10,16 @@ namespace OPEN_LRD.SmokeTests
 
         private static void Main(string[] args)
         {
+            if (Array.Exists(args, arg => string.Equals(arg, "--dispatch-diag", StringComparison.OrdinalIgnoreCase)))
+            {
+                var caps = OPEN_LRD.Skills.MathFunctionDispatcher.GetFunctionCapabilities();
+                var rejected = OPEN_LRD.Skills.MathFunctionDispatcher.GetDiscoveryDiagnostics();
+                Console.WriteLine("registered: " + caps.Count);
+                Console.WriteLine("rejected: " + rejected.Count);
+                foreach (string line in rejected) Console.WriteLine("  " + line);
+                return;
+            }
+
             int benchmarkIndex = Array.FindIndex(args, arg => string.Equals(arg, "--store-bench", StringComparison.OrdinalIgnoreCase));
             if (benchmarkIndex >= 0)
             {
@@ -85,6 +95,9 @@ namespace OPEN_LRD.SmokeTests
             LinkLearningTests.RunAll();
             PhysicsSimTests.RunAll();
             PhysicsSimHeadlessTests.RunAll();
+            SkillsIntegrationTests.RunAll();
+            ToolUseTests.RunAll();
+            InferenceShapeTests.RunAll();
             ReasoningInferenceTests.RunAll();
             RcDecoderTests.RunAll();
             OutputGateTests.RunAll();

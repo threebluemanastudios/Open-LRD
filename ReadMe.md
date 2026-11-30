@@ -565,8 +565,9 @@ and direct calls to registered functions.
 
 `OPEN_LRD.Reasoning.Inference` is a pure C# decoder for a
 small transformer shape (RMSNorm, RoPE, GQA, SwiGLU).
-Weights are int8 with per-row scales (`QMat`). No external
-packages and no `unsafe` code are used.
+Weights are int8 with fp32 scales per group of 64 columns (`QMat`,
+D22 in `.plans/ReasoningLayer2.md`).
+No external packages and no `unsafe` code are used.
 
 - `Kernels`: scalar, AVX2, and row-parallel matvec/matmat.
   Output is bit-identical across batch sizes.

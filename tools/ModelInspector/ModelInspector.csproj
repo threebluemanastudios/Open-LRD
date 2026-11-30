@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Read-only model header inspector (plan C2a, decision D20). Not referenced by OPEN-LRD.csproj.
+    Reads GGUF and safetensors headers only. Never writes model files or loads weights.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>ModelInspector</RootNamespace>
+    <AssemblyName>ModelInspector</AssemblyName>
+  </PropertyGroup>
+</Project>

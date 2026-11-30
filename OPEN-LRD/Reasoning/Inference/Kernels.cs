@@ -19,27 +19,34 @@ namespace OPEN_LRD.Reasoning.Inference
     }
 
     /// <summary>
-    /// int8 matrix-vector kernels. Each output element is reduced in a fixed order that depends only on the
-    /// row and the column count, so results do not change with thread count or batch size.
+    /// int8 matrix-vector kernels with group-64 scales (D22). Each group is reduced in a fixed order, and the group
+    /// sums are combined in group order, so results do not change with thread count or batch size.
     /// </summary>
     public static class Kernels
     {
         /// <summary>True when the AVX2 and FMA kernels can run on this machine.</summary>
         public static bool SimdSupported => Avx2.IsSupported && Fma.IsSupported;
 
-        /// <summary>Scalar reference: y[r] = Scale[r] * sum_c W[r,c] * x[c].</summary>
+        /// <summary>Scalar reference: y[r] = sum_g Scale[r,g] * sum_{c in g} W[r,c] * x[c].</summary>
         /// <param name="m">Weight matrix.</param>
         /// <param name="x">Input, length m.Cols.</param>
         /// <param name="y">Output, length at least m.Rows.</param>
         public static void MatVecScalar(QMat m, ReadOnlySpan<float> x, Span<float> y)
         {
             CheckShape(m, x, y);
+            int g0 = QMat.GroupSize;
             for (int r = 0; r < m.Rows; r++)
             {
                 ReadOnlySpan<sbyte> row = m.Row(r);
-                float acc = 0f;
-                for (int c = 0; c < row.Length; c++) acc += row[c] * x[c];
-                y[r] = acc * m.Scale[r];
+                ReadOnlySpan<float> sc = m.RowScales(r);
+                float total = 0f;
+                for (int g = 0; g < m.Groups; g++)
+                {
+                    float acc = 0f;
+                    for (int c = g * g0; c < (g + 1) * g0; c++) acc += row[c] * x[c];
+                    total += acc * sc[g];
+                }
+                y[r] = total;
             }
         }
 
@@ -53,7 +60,7 @@ namespace OPEN_LRD.Reasoning.Inference
             RequireSimd();
             for (int r = 0; r < m.Rows; r++)
             {
-                y[r] = DotRowAvx2(m.Row(r), x) * m.Scale[r];
+                y[r] = DotRowAvx2(m.Row(r), m.RowScales(r), x);
             }
         }
 
@@ -75,18 +82,18 @@ namespace OPEN_LRD.Reasoning.Inference
             for (int r = 0; r < rows; r++)
             {
                 ReadOnlySpan<sbyte> row = m.Row(r);
-                float scale = m.Scale[r];
+                ReadOnlySpan<float> sc = m.RowScales(r);
                 for (int b0 = 0; b0 < batch; b0 += 4)
                 {
                     int last = batch - 1;
-                    DotRowAvx2Group4(row,
+                    DotRowAvx2Group4(row, sc,
                         x.Slice(Math.Min(b0, last) * cols, cols), x.Slice(Math.Min(b0 + 1, last) * cols, cols),
                         x.Slice(Math.Min(b0 + 2, last) * cols, cols), x.Slice(Math.Min(b0 + 3, last) * cols, cols),
                         out float s0, out float s1, out float s2, out float s3);
-                    y[b0 * rows + r] = s0 * scale;
-                    if (b0 + 1 < batch) y[(b0 + 1) * rows + r] = s1 * scale;
-                    if (b0 + 2 < batch) y[(b0 + 2) * rows + r] = s2 * scale;
-                    if (b0 + 3 < batch) y[(b0 + 3) * rows + r] = s3 * scale;
+                    y[b0 * rows + r] = s0;
+                    if (b0 + 1 < batch) y[(b0 + 1) * rows + r] = s1;
+                    if (b0 + 2 < batch) y[(b0 + 2) * rows + r] = s2;
+                    if (b0 + 3 < batch) y[(b0 + 3) * rows + r] = s3;
                 }
             }
         }
@@ -100,68 +107,86 @@ namespace OPEN_LRD.Reasoning.Inference
         }
 
         /// <summary>
-        /// Dot product of one int8 row with a float vector. Each step covers 16 columns with two FMAs into one
-        /// accumulator. Reduction order is fixed by the column count.
+        /// Dot product of one int8 row with a float vector, using group-64 scales. Each group runs two independent
+        /// accumulator chains (even and odd 8-column steps), which hides FMA latency. The group sum is scaled as a
+        /// vector and added into one row total, so there is one horizontal reduction per row. The order is fixed by
+        /// the column count, so the result does not depend on thread count or batch size.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static float DotRowAvx2(ReadOnlySpan<sbyte> row, ReadOnlySpan<float> x)
+        internal static float DotRowAvx2(ReadOnlySpan<sbyte> row, ReadOnlySpan<float> scales, ReadOnlySpan<float> x)
         {
-            int cols = row.Length;
+            int groups = row.Length / QMat.GroupSize;
             ref byte wb = ref Unsafe.As<sbyte, byte>(ref MemoryMarshal.GetReference(row));
             ref float xr = ref MemoryMarshal.GetReference(x);
-            Vector256<float> acc = Vector256<float>.Zero;
-            int c = 0;
-            for (; c + 8 <= cols; c += 8)
+            Vector256<float> total = Vector256<float>.Zero;
+            for (int g = 0; g < groups; g++)
             {
-                // Read 8 int8 weights as one 64-bit value, widen to int32, then to float (same as the scratch kernel).
-                long packed = Unsafe.ReadUnaligned<long>(ref Unsafe.Add(ref wb, (nuint)c));
-                Vector128<sbyte> b8 = Vector128.CreateScalarUnsafe(packed).AsSByte();
-                Vector256<float> wf = Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(b8));
-                acc = Fma.MultiplyAdd(wf, Vector256.LoadUnsafe(ref xr, (nuint)c), acc);
+                Vector256<float> a0 = Vector256<float>.Zero, a1 = a0;
+                int end = (g + 1) * QMat.GroupSize;
+                for (int c = g * QMat.GroupSize; c < end; c += 16)
+                {
+                    // 8 int8 weights per half: one 64-bit load, widen to int32, then to float.
+                    Vector256<float> w0 = Widen(ref Unsafe.Add(ref wb, (nuint)c));
+                    Vector256<float> w1 = Widen(ref Unsafe.Add(ref wb, (nuint)(c + 8)));
+                    a0 = Fma.MultiplyAdd(w0, Vector256.LoadUnsafe(ref xr, (nuint)c), a0);
+                    a1 = Fma.MultiplyAdd(w1, Vector256.LoadUnsafe(ref xr, (nuint)(c + 8)), a1);
+                }
+                total = Fma.MultiplyAdd(a0 + a1, Vector256.Create(scales[g]), total);
             }
-            float sum = HorizontalSum(acc);
-            for (; c < cols; c++) sum += row[c] * x[c];
-            return sum;
+            return HorizontalSum(total);
         }
 
         /// <summary>
-        /// Four dot products of one int8 row with four inputs. The row is converted to float once per 8-column chunk and
-        /// fed to four accumulators. Each accumulator is reduced in the same order as <see cref="DotRowAvx2"/>, so each
-        /// result has the same bits as a single call.
+        /// Four dot products of one int8 row with four inputs, using group-64 scales. The row is widened once per
+        /// 8-column step and fed to four output accumulators, each with the same two-chain order as
+        /// <see cref="DotRowAvx2"/>. Each result has the same bits as a single call.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-        internal static void DotRowAvx2Group4(ReadOnlySpan<sbyte> row,
+        internal static void DotRowAvx2Group4(ReadOnlySpan<sbyte> row, ReadOnlySpan<float> scales,
             ReadOnlySpan<float> x0, ReadOnlySpan<float> x1, ReadOnlySpan<float> x2, ReadOnlySpan<float> x3,
             out float s0, out float s1, out float s2, out float s3)
         {
-            int cols = row.Length;
+            int groups = row.Length / QMat.GroupSize;
             ref byte wb = ref Unsafe.As<sbyte, byte>(ref MemoryMarshal.GetReference(row));
             ref float r0 = ref MemoryMarshal.GetReference(x0);
             ref float r1 = ref MemoryMarshal.GetReference(x1);
             ref float r2 = ref MemoryMarshal.GetReference(x2);
             ref float r3 = ref MemoryMarshal.GetReference(x3);
-            Vector256<float> a0 = Vector256<float>.Zero, a1 = a0, a2 = a0, a3 = a0;
-            int c = 0;
-            for (; c + 8 <= cols; c += 8)
+            Vector256<float> t0 = Vector256<float>.Zero, t1 = t0, t2 = t0, t3 = t0;
+            for (int g = 0; g < groups; g++)
             {
-                long packed = Unsafe.ReadUnaligned<long>(ref Unsafe.Add(ref wb, (nuint)c));
-                Vector128<sbyte> b8 = Vector128.CreateScalarUnsafe(packed).AsSByte();
-                Vector256<float> wf = Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(b8));
-                a0 = Fma.MultiplyAdd(wf, Vector256.LoadUnsafe(ref r0, (nuint)c), a0);
-                a1 = Fma.MultiplyAdd(wf, Vector256.LoadUnsafe(ref r1, (nuint)c), a1);
-                a2 = Fma.MultiplyAdd(wf, Vector256.LoadUnsafe(ref r2, (nuint)c), a2);
-                a3 = Fma.MultiplyAdd(wf, Vector256.LoadUnsafe(ref r3, (nuint)c), a3);
+                Vector256<float> a0 = Vector256<float>.Zero, a1 = a0, a2 = a0, a3 = a0;
+                Vector256<float> b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+                int end = (g + 1) * QMat.GroupSize;
+                for (int c = g * QMat.GroupSize; c < end; c += 16)
+                {
+                    Vector256<float> w0 = Widen(ref Unsafe.Add(ref wb, (nuint)c));
+                    Vector256<float> w1 = Widen(ref Unsafe.Add(ref wb, (nuint)(c + 8)));
+                    a0 = Fma.MultiplyAdd(w0, Vector256.LoadUnsafe(ref r0, (nuint)c), a0);
+                    a1 = Fma.MultiplyAdd(w0, Vector256.LoadUnsafe(ref r1, (nuint)c), a1);
+                    a2 = Fma.MultiplyAdd(w0, Vector256.LoadUnsafe(ref r2, (nuint)c), a2);
+                    a3 = Fma.MultiplyAdd(w0, Vector256.LoadUnsafe(ref r3, (nuint)c), a3);
+                    b0 = Fma.MultiplyAdd(w1, Vector256.LoadUnsafe(ref r0, (nuint)(c + 8)), b0);
+                    b1 = Fma.MultiplyAdd(w1, Vector256.LoadUnsafe(ref r1, (nuint)(c + 8)), b1);
+                    b2 = Fma.MultiplyAdd(w1, Vector256.LoadUnsafe(ref r2, (nuint)(c + 8)), b2);
+                    b3 = Fma.MultiplyAdd(w1, Vector256.LoadUnsafe(ref r3, (nuint)(c + 8)), b3);
+                }
+                Vector256<float> sc = Vector256.Create(scales[g]);
+                t0 = Fma.MultiplyAdd(a0 + b0, sc, t0);
+                t1 = Fma.MultiplyAdd(a1 + b1, sc, t1);
+                t2 = Fma.MultiplyAdd(a2 + b2, sc, t2);
+                t3 = Fma.MultiplyAdd(a3 + b3, sc, t3);
             }
-            float t0 = HorizontalSum(a0), t1 = HorizontalSum(a1), t2 = HorizontalSum(a2), t3 = HorizontalSum(a3);
-            for (; c < cols; c++)
-            {
-                float w = row[c];
-                t0 += w * x0[c];
-                t1 += w * x1[c];
-                t2 += w * x2[c];
-                t3 += w * x3[c];
-            }
-            s0 = t0; s1 = t1; s2 = t2; s3 = t3;
+            s0 = HorizontalSum(t0); s1 = HorizontalSum(t1); s2 = HorizontalSum(t2); s3 = HorizontalSum(t3);
+        }
+
+        /// <summary>Widens 8 int8 values at <paramref name="p"/> to 8 floats.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector256<float> Widen(ref byte p)
+        {
+            long packed = Unsafe.ReadUnaligned<long>(ref p);
+            Vector128<sbyte> b8 = Vector128.CreateScalarUnsafe(packed).AsSByte();
+            return Avx.ConvertToVector256Single(Avx2.ConvertToVector256Int32(b8));
         }
 
         private static float HorizontalSum(Vector256<float> v)
@@ -175,6 +200,7 @@ namespace OPEN_LRD.Reasoning.Inference
         internal static void CheckShape(QMat m, ReadOnlySpan<float> x, Span<float> y)
         {
             if (m is null) throw new ArgumentNullException(nameof(m));
+            if (m.Cols % QMat.GroupSize != 0) throw new ArgumentException($"Column count must be a multiple of {QMat.GroupSize}.", nameof(m));
             if (x.Length != m.Cols) throw new ArgumentException($"Input length must be {m.Cols}.", nameof(x));
             if (y.Length < m.Rows) throw new ArgumentException($"Output length must be at least {m.Rows}.", nameof(y));
         }
@@ -263,7 +289,7 @@ namespace OPEN_LRD.Reasoning.Inference
             for (int r = r0; r < r1; r++)
             {
                 ReadOnlySpan<sbyte> row = m.Row(r);
-                float scale = m.Scale[r];
+                ReadOnlySpan<float> sc = m.RowScales(r);
                 for (int b0 = 0; b0 < batch; b0 += 4)
                 {
                     int last = batch - 1;
@@ -271,11 +297,11 @@ namespace OPEN_LRD.Reasoning.Inference
                     ReadOnlySpan<float> x1 = inBuf.AsSpan(Math.Min(b0 + 1, last) * cols, cols);
                     ReadOnlySpan<float> x2 = inBuf.AsSpan(Math.Min(b0 + 2, last) * cols, cols);
                     ReadOnlySpan<float> x3 = inBuf.AsSpan(Math.Min(b0 + 3, last) * cols, cols);
-                    Kernels.DotRowAvx2Group4(row, x0, x1, x2, x3, out float s0, out float s1, out float s2, out float s3);
-                    outBuf[b0 * rows + r] = s0 * scale;
-                    if (b0 + 1 < batch) outBuf[(b0 + 1) * rows + r] = s1 * scale;
-                    if (b0 + 2 < batch) outBuf[(b0 + 2) * rows + r] = s2 * scale;
-                    if (b0 + 3 < batch) outBuf[(b0 + 3) * rows + r] = s3 * scale;
+                    Kernels.DotRowAvx2Group4(row, sc, x0, x1, x2, x3, out float s0, out float s1, out float s2, out float s3);
+                    outBuf[b0 * rows + r] = s0;
+                    if (b0 + 1 < batch) outBuf[(b0 + 1) * rows + r] = s1;
+                    if (b0 + 2 < batch) outBuf[(b0 + 2) * rows + r] = s2;
+                    if (b0 + 3 < batch) outBuf[(b0 + 3) * rows + r] = s3;
                 }
             }
         }

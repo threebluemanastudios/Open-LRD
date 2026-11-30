@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using OPEN_LRD.Reasoning.Inference;
 using OPEN_LRD.Reasoning.Safety;
+using OPEN_LRD.Reasoning.Tools;
 
 namespace OPEN_LRD.Reasoning
 {
@@ -23,6 +24,10 @@ namespace OPEN_LRD.Reasoning
             ReasoningPrompt = reasoningPrompt;
             SummaryPrompt = summaryPrompt;
         }
+
+        /// <summary>The paper's Appendix N prompts (I_R and I_S), version <see cref="RcPromptTexts.Version"/>.</summary>
+        public static RcPrompts Paper { get; } =
+            new RcPrompts(RcPromptTexts.Version, RcPromptTexts.ReasoningPrompt, RcPromptTexts.SummaryPrompt);
 
         /// <summary>Prompt version.</summary>
         public string Version { get; }
@@ -125,15 +130,32 @@ namespace OPEN_LRD.Reasoning
         private readonly RcConfig config;
         private readonly RcPrompts prompts;
         private readonly OutputGate gate;
+        private readonly ToolRunner? tools;
 
         /// <summary>Creates a decoder. The model and tokenizer must agree on the vocabulary size.</summary>
         public RcDecoder(ILocalModel model, IRcTokenizer tokenizer, RcConfig config, RcPrompts prompts, OutputGate gate)
+            : this(model, tokenizer, config, prompts, gate, null)
+        {
+        }
+
+        /// <summary>
+        /// Creates a decoder with an optional tool runner. With no runner, tool-call blocks in model output are
+        /// ordinary text, and behaviour is unchanged.
+        /// </summary>
+        /// <param name="model">Local model.</param>
+        /// <param name="tokenizer">Tokenizer.</param>
+        /// <param name="config">Loop configuration.</param>
+        /// <param name="prompts">Versioned prompts.</param>
+        /// <param name="gate">Output gate. Checks every generated token.</param>
+        /// <param name="tools">Runner for the allowlisted functions, or null for no tool use.</param>
+        public RcDecoder(ILocalModel model, IRcTokenizer tokenizer, RcConfig config, RcPrompts prompts, OutputGate gate, ToolRunner? tools)
         {
             this.model = model ?? throw new ArgumentNullException(nameof(model));
             this.tokenizer = tokenizer ?? throw new ArgumentNullException(nameof(tokenizer));
             this.config = config ?? throw new ArgumentNullException(nameof(config));
             this.prompts = prompts ?? throw new ArgumentNullException(nameof(prompts));
             this.gate = gate ?? throw new ArgumentNullException(nameof(gate));
+            this.tools = tools;
             RcConfig.ValidateBudget(config, model.MaxContext);
         }
 
@@ -157,10 +179,11 @@ namespace OPEN_LRD.Reasoning
                 turns.Add(new RcTurn(reasoningId, RcTurnKind.Reasoning, reasoning.Text, reasoning.PromptTokens,
                     reasoning.CompletionTokens, reasoning.FinishReason, previousSummaryId));
                 lastReasoning = reasoning.Text;
+                string toolResults = RunToolCalls(reasoning.Text);
                 if (reasoning.FinishReason == "boxed") break;
 
-                // Summary turn: z_S(t) ~ pi(. | I_S, x, z_R(t), z_S(t-1))
-                string summaryContext = Join(prompts.SummaryPrompt, problem, reasoning.Text, summary);
+                // Summary turn: z_S(t) ~ pi(. | I_S, x, z_R(t), z_S(t-1)). Tool results from this turn are included.
+                string summaryContext = Join(prompts.SummaryPrompt, problem, Join(reasoning.Text, toolResults), summary);
                 Generation summaryTurn = Generate(summaryContext, config.SummaryTokenLimit, sampler, stopOnBoxed: false, $"session {sessionId}, turn {turn} (summary)");
                 Guid summaryId = Guid.NewGuid();
                 turns.Add(new RcTurn(summaryId, RcTurnKind.Summary, summaryTurn.Text, summaryTurn.PromptTokens,
@@ -173,6 +196,36 @@ namespace OPEN_LRD.Reasoning
             // A2.3: the answer is the content of the last \boxed{} in the final reasoning turn.
             string? answer = lastReasoning == null ? null : ExtractLastBoxed(lastReasoning);
             return new RcOutcome(session, answer);
+        }
+
+        // Runs the complete tool-call blocks in one turn and returns their result blocks, in order. A malformed block
+        // is reported back as a failed result, not an exception, so one bad call does not end the run.
+        private string RunToolCalls(string turnText)
+        {
+            if (tools is null) return string.Empty;
+            IReadOnlyList<ToolCall> calls;
+            try
+            {
+                calls = ToolCallProtocol.Find(turnText);
+            }
+            catch (FormatException e)
+            {
+                return ToolCallProtocol.FormatResult(0, false, e.Message, ToolRunner.MaximumResultChars);
+            }
+            var sb = new StringBuilder();
+            int id = 0;
+            foreach (ToolCall call in calls)
+            {
+                id++;
+                if (id > ToolRunner.MaximumCallsPerTurn)
+                {
+                    sb.Append(ToolCallProtocol.FormatResult(id, false, "per-turn call limit reached", ToolRunner.MaximumResultChars));
+                    continue;
+                }
+                ToolOutcome outcome = tools.Run(call);
+                sb.Append(ToolRunner.Format(id, outcome));
+            }
+            return sb.ToString();
         }
 
         /// <summary>Content of the last complete \boxed{...} in the text, or null if there is none.</summary>

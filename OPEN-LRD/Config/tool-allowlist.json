@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "tools": [
+    { "function": "SymbolicSkills.Simplify", "writesFiles": false, "maxCallsPerRun": 200 },
+    { "function": "SymbolicSkills.Expand", "writesFiles": false, "maxCallsPerRun": 200 },
+    { "function": "SymbolicSkills.Factor", "writesFiles": false, "maxCallsPerRun": 200 },
+    { "function": "SymbolicSkills.Substitute", "writesFiles": false, "maxCallsPerRun": 200 },
+    { "function": "SymbolicSkills.Differentiate", "writesFiles": false, "maxCallsPerRun": 200 },
+    { "function": "SymbolicSkills.Integrate", "writesFiles": false, "maxCallsPerRun": 200 },
+    { "function": "SymbolicSkills.EvaluateAt", "writesFiles": false, "maxCallsPerRun": 500 },
+    { "function": "SymbolicSkills.PolynomialCoefficients", "writesFiles": false, "maxCallsPerRun": 200 },
+    { "function": "SimSkills.RunSimulation", "writesFiles": true, "maxCallsPerRun": 10 },
+    { "function": "SimSkills.ReadResultSummary", "writesFiles": false, "maxCallsPerRun": 50 }
+  ]
+}

@@ -1,0 +1,160 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using OPEN_LRD.PhysicsSim.Headless;
+using OPEN_LRD.PhysicsSim.Output;
+
+namespace OPEN_LRD.Skills
+{
+    /// <summary>
+    /// Simulator entry points for the function dispatcher. The output root is fixed by <c>sim-skills.json</c>,
+    /// read once at load, and cannot be chosen by a caller. Run limits are the existing <see cref="SimLimits"/>.
+    /// Arguments and results are strings and numbers, so every method is dispatchable.
+    /// </summary>
+    public static class SimSkills
+    {
+        /// <summary>Configuration file name, next to the executable.</summary>
+        public const string ConfigFileName = "sim-skills.json";
+
+        private static readonly object gate = new object();
+        private static string? outputRoot;
+        private static int maxSummaryRows;
+
+        /// <summary>Loads the fixed output root and summary limit from <c>sim-skills.json</c> in <paramref name="baseDirectory"/>.</summary>
+        /// <param name="baseDirectory">Directory holding the configuration file.</param>
+        /// <exception cref="InvalidDataException">The file is missing, too large, or invalid. Nothing is changed.</exception>
+        public static void Load(string baseDirectory)
+        {
+            string path = Path.Combine(baseDirectory, ConfigFileName);
+            FileInfo info = new FileInfo(path);
+            if (!info.Exists) throw new InvalidDataException($"{ConfigFileName} not found.");
+            if (info.Length > SimLimits.MaxConfigBytes) throw new InvalidDataException($"{ConfigFileName} exceeds the size limit.");
+
+            using JsonDocument doc = JsonDocument.Parse(File.ReadAllBytes(path));
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException($"{ConfigFileName} must be an object.");
+            if (!root.TryGetProperty("version", out JsonElement v) || v.ValueKind != JsonValueKind.Number || v.GetInt32() != 1)
+                throw new InvalidDataException("Unsupported sim-skills.json version.");
+            if (!root.TryGetProperty("outputRoot", out JsonElement r) || r.ValueKind != JsonValueKind.String)
+                throw new InvalidDataException("outputRoot is required.");
+            string root_ = r.GetString() ?? "";
+            if (root_.Length == 0 || Path.IsPathRooted(root_) || root_.Contains("..", StringComparison.Ordinal))
+                throw new InvalidDataException("outputRoot must be a relative path with no '..' segments.");
+            if (!root.TryGetProperty("maxSummaryRows", out JsonElement m) || m.ValueKind != JsonValueKind.Number)
+                throw new InvalidDataException("maxSummaryRows is required.");
+            int rows = m.GetInt32();
+            if (rows < 1 || rows > 1000) throw new InvalidDataException("maxSummaryRows must be between 1 and 1000.");
+
+            string fullRoot = Path.GetFullPath(Path.Combine(baseDirectory, root_));
+            lock (gate)
+            {
+                outputRoot = fullRoot;
+                maxSummaryRows = rows;
+            }
+            // The config directory is fixed next to the output root: <base>/sim-configs.
+        }
+
+        /// <summary>Clears the loaded configuration. Calls fail until <see cref="Load"/> runs again.</summary>
+        public static void Reset()
+        {
+            lock (gate)
+            {
+                outputRoot = null;
+                maxSummaryRows = 0;
+            }
+        }
+
+        /// <summary>
+        /// Runs a simulation from a configuration file and returns the result file path, relative to the fixed output root.
+        /// </summary>
+        /// <param name="configName">File name of a JSON run configuration in <c>sim-configs</c> next to the executable.</param>
+        /// <returns>Path of the written result file, relative to the output root.</returns>
+        public static string RunSimulation(string configName)
+        {
+            (string root, _) = Current();
+            if (configName is null) throw new ArgumentNullException(nameof(configName));
+            // Configs are read only from the fixed config directory, by file name, never by path.
+            if (!SimRunNameRule.IsMatch(configName) || !configName.EndsWith(".json", StringComparison.Ordinal))
+                throw new ArgumentException("Config must be a plain file name ending in .json.", nameof(configName));
+            string configPath = Path.Combine(ConfigDirectory(), configName);
+            if (!File.Exists(configPath)) throw new FileNotFoundException("Config file not found.", configName);
+            SimRunResult result = SimRunner.Run(configPath, root);
+            return Path.GetRelativePath(root, result.FilePath).Replace('\\', '/');
+        }
+
+        /// <summary>
+        /// Returns a bounded summary of a result file written under the output root: columns, row count, and the
+        /// first and last rows (at most the configured maximum), with the min and max of every column.
+        /// </summary>
+        /// <param name="resultPath">Result path, relative to the output root.</param>
+        /// <returns>A text summary.</returns>
+        public static string ReadResultSummary(string resultPath)
+        {
+            (string root, int maxRows) = Current();
+            if (resultPath is null) throw new ArgumentNullException(nameof(resultPath));
+            string full = ResolveInside(root, resultPath);
+            SimResultTable table = full.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)
+                ? SimResultFile.ReadCsv(full)
+                : SimResultFile.ReadBinary(full);
+
+            var sb = new StringBuilder();
+            sb.Append("columns: ").Append(string.Join(", ", table.Columns)).Append('\n');
+            sb.Append("rows: ").Append(table.Rows.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            for (int c = 0; c < table.Columns.Count; c++)
+            {
+                double min = double.PositiveInfinity, max = double.NegativeInfinity;
+                foreach (double[] row in table.Rows)
+                {
+                    min = Math.Min(min, row[c]);
+                    max = Math.Max(max, row[c]);
+                }
+                sb.Append($"{table.Columns[c]}: min {Fmt(min)}, max {Fmt(max)}\n");
+            }
+            int shown = Math.Min(maxRows, table.Rows.Count);
+            int head = (shown + 1) / 2, tail = shown - head;
+            sb.Append("first rows:\n");
+            for (int i = 0; i < head; i++) sb.Append(RowText(table.Rows[i])).Append('\n');
+            if (tail > 0)
+            {
+                sb.Append("last rows:\n");
+                for (int i = table.Rows.Count - tail; i < table.Rows.Count; i++) sb.Append(RowText(table.Rows[i])).Append('\n');
+            }
+            return sb.ToString();
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex SimRunNameRule =
+            new System.Text.RegularExpressions.Regex("^[A-Za-z0-9_-]{1,64}\\.json$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        private static string ConfigDirectory() => Path.Combine(AppContext.BaseDirectory, "sim-configs");
+
+        private static (string Root, int MaxRows) Current()
+        {
+            lock (gate)
+            {
+                if (outputRoot is null) throw new InvalidOperationException("SimSkills is not loaded. Call Load first.");
+                return (outputRoot, maxSummaryRows);
+            }
+        }
+
+        // A relative result path must resolve inside the output root. Absolute paths and '..' escapes are refused.
+        private static string ResolveInside(string root, string relative)
+        {
+            if (string.IsNullOrWhiteSpace(relative) || Path.IsPathRooted(relative))
+                throw new ArgumentException("Result path must be relative to the output root.", nameof(relative));
+            string full = Path.GetFullPath(Path.Combine(root, relative));
+            string rootWithSep = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
+            if (!full.StartsWith(rootWithSep, StringComparison.Ordinal))
+                throw new ArgumentException("Result path resolves outside the output root.", nameof(relative));
+            if (!File.Exists(full)) throw new FileNotFoundException("Result file not found.", relative);
+            return full;
+        }
+
+        private static string Fmt(double v) => v.ToString("G6", CultureInfo.InvariantCulture);
+
+        private static string RowText(double[] row) => string.Join(", ", row.Select(Fmt));
+    }
+}
