@@ -1,13 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.IO.Compression;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using OPEN_LRD.Reasoning.Inference;
 using static OPEN_LRD.SmokeTests.Program;
 
 namespace OPEN_LRD.SmokeTests
 {
-    // C3 (A1.2 weight file), C1 (LongRoPE and attention factor), C4 (byte-level tokenizer on a synthetic vocabulary).
+    // C3 (A1.2 weight file), C1 (LongRoPE and attention factor), C4 (synthetic and production tokenizer checks).
     internal static class WeightFileTests
     {
         public static void RunAll()
@@ -17,6 +19,7 @@ namespace OPEN_LRD.SmokeTests
             Run("A1.2 weight file: header fields that do not match the shape are refused", TestWeightHeaderValidation);
             Run("LongRoPE: unit factors and unit attention factor reproduce plain RoPE; factors change the output", TestLongRope);
             Run("Byte-level tokenizer: merges, specials, byte fallback, and round trips", TestTokenizer);
+            Run("Phi-4 tokenizer matches 107 Hugging Face golden ID vectors (C4)", TestProductionTokenizerGoldens);
             Run("LoRA adapter (C11): zero adapter is exact, non-zero changes output, detach restores the base", TestAdapterEffects);
             Run("LoRA adapter (C11): bound to the base checksum, corrupt files and wrong shapes refused", TestAdapterBinding);
         }
@@ -213,6 +216,61 @@ namespace OPEN_LRD.SmokeTests
             var bytesOnly = Enumerable.Range(0, 256).Select(b => ByteLevelTokenizer.ByteToken((byte)b)).ToList();
             AssertThrows<ArgumentException>(() => new ByteLevelTokenizer(new VocabData(bytesOnly,
                 new List<(string, string)> { ("h", "e"), ("h", "e") }, -1, -1, -1, -1)), "repeated merge pair refused");
+        }
+
+        private static void TestProductionTokenizerGoldens()
+        {
+            const string sourceSha256 = "58f7fb0c1ba81a477d2dea7f7f0aeb45ca914837558d9dfa48212688e553b90b";
+            string vocabPath = Path.Combine(AppContext.BaseDirectory, "phi4-tokenizer-vocab.json.gz");
+            string goldenPath = Path.Combine(AppContext.BaseDirectory, "phi4-tokenizer-golden.json");
+
+            using FileStream vocabFile = File.OpenRead(vocabPath);
+            using GZipStream vocabGzip = new GZipStream(vocabFile, CompressionMode.Decompress);
+            using JsonDocument vocabDocument = JsonDocument.Parse(vocabGzip);
+            JsonElement vocabRoot = vocabDocument.RootElement;
+            Assert(vocabRoot.GetProperty("sourceSha256").GetString() == sourceSha256,
+                "Tokenizer fixture must come from the pinned local BF16 GGUF.");
+            Assert(vocabRoot.GetProperty("ggufPreTokenizer").GetString() == "gpt-4o",
+                "Tokenizer fixture records the production pre-tokenizer.");
+
+            string[] tokens = vocabRoot.GetProperty("tokens").EnumerateArray().Select(token => token.GetString()!).ToArray();
+            var merges = vocabRoot.GetProperty("merges").EnumerateArray().Select(merge =>
+            {
+                string text = merge.GetString()!;
+                int split = text.IndexOf(' ');
+                Assert(split > 0 && split == text.LastIndexOf(' ') && split < text.Length - 1,
+                    "Each production merge contains exactly two tokens.");
+                return (text[..split], text[(split + 1)..]);
+            }).ToArray();
+            Assert(tokens.Length == 200_064 && merges.Length == 199_742,
+                $"Production tokenizer shape must match the model (got {tokens.Length} tokens and {merges.Length} merges).");
+            var vocab = new VocabData(tokens, merges, vocabRoot.GetProperty("bos").GetInt32(),
+                vocabRoot.GetProperty("eos").GetInt32(), vocabRoot.GetProperty("pad").GetInt32(),
+                vocabRoot.GetProperty("unk").GetInt32());
+            var tokenizer = new ByteLevelTokenizer(vocab);
+
+            using JsonDocument goldenDocument = JsonDocument.Parse(File.ReadAllBytes(goldenPath));
+            JsonElement goldenRoot = goldenDocument.RootElement;
+            Assert(goldenRoot.GetProperty("sourceSha256").GetString() == sourceSha256,
+                "Golden vectors must match the pinned tokenizer source.");
+            Assert(goldenRoot.GetProperty("reference").GetString() ==
+                "Hugging Face tokenizers 0.21.1 (Rust BPE, ByteLevel, gpt-4o pre-tokenizer)",
+                "Golden vectors record the independent reference implementation.");
+
+            JsonElement.ArrayEnumerator cases = goldenRoot.GetProperty("cases").EnumerateArray();
+            int count = 0;
+            foreach (JsonElement test in cases)
+            {
+                string name = test.GetProperty("name").GetString()!;
+                string text = test.GetProperty("text").GetString()!;
+                int[] expected = test.GetProperty("ids").EnumerateArray().Select(id => id.GetInt32()).ToArray();
+                int[] actual = tokenizer.Encode(text);
+                Assert(actual.SequenceEqual(expected),
+                    $"Production token IDs differ for {name}: expected [{string.Join(',', expected)}], got [{string.Join(',', actual)}].");
+                Assert(tokenizer.Decode(actual) == text, $"Production token round-trip failed for {name}.");
+                count++;
+            }
+            Assert(count == 107, $"Expected 107 reference vectors, got {count}.");
         }
 
         private static string BaseSha() => new string('d', 64);

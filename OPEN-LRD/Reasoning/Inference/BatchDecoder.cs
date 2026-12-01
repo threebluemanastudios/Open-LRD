@@ -34,15 +34,16 @@ namespace OPEN_LRD.Reasoning.Inference
             if (sequences is null) throw new ArgumentNullException(nameof(sequences));
             if (sequences.Count < 1) throw new ArgumentException("At least one sequence is required.", nameof(sequences));
             cfg = weights.Config;
-            KvBlockPool pool = sequences[0].Pool;
-            if (!pool.Config.Equals(cfg)) throw new ArgumentException("Pool shape does not match the weights.", nameof(sequences));
             seqs = new PagedKvSequence[sequences.Count];
+            KvBlockPool? pool = null;
             for (int i = 0; i < seqs.Length; i++)
             {
-                if (sequences[i] is null) throw new ArgumentException("Sequence list contains null.", nameof(sequences));
-                if (!ReferenceEquals(sequences[i].Pool, pool)) throw new ArgumentException("All sequences must share one pool.", nameof(sequences));
-                seqs[i] = sequences[i];
+                PagedKvSequence sequence = sequences[i] ?? throw new ArgumentException("Sequence list contains null.", nameof(sequences));
+                if (pool is null) pool = sequence.Pool;
+                else if (!ReferenceEquals(sequence.Pool, pool)) throw new ArgumentException("All sequences must share one pool.", nameof(sequences));
+                seqs[i] = sequence;
             }
+            if (!pool!.Config.Equals(cfg)) throw new ArgumentException("Pool shape does not match the weights.", nameof(sequences));
             batch = seqs.Length;
             attention = new Attention(cfg);
             engine = new MatVecEngine(blocks ?? Environment.ProcessorCount);
@@ -102,8 +103,8 @@ namespace OPEN_LRD.Reasoning.Inference
                 Mv(w.Wv[l], xn, v);
                 for (int b = 0; b < batch; b++)
                 {
-                    Rope(Q(b), cfg.Heads, pos[b]);
-                    Rope(K(b), cfg.KvHeads, pos[b]);
+                    Rope(Q(b), cfg.Heads, pos[b], cfg, cos, sin);
+                    Rope(K(b), cfg.KvHeads, pos[b], cfg, cos, sin);
                     seqs[b].Write(l, pos[b], K(b), V(b));
                     attention.RunPaged(seqs[b], l, pos[b], Q(b), Ctx(b));
                 }
@@ -147,9 +148,11 @@ namespace OPEN_LRD.Reasoning.Inference
         private Span<float> K(int b) => k.AsSpan(b * cfg.KvDim, cfg.KvDim);
         private Span<float> V(int b) => v.AsSpan(b * cfg.KvDim, cfg.KvDim);
 
-        private void Rope(Span<float> vec, int heads, int pos)
+        // Rotates the leading EffectiveRotaryDims of each head in pairs (i, i + rot/2); remaining dims pass through.
+        internal static void Rope(Span<float> vec, int heads, int pos, ModelConfig cfg, float[] cos, float[] sin)
         {
-            int half = cfg.HeadDim / 2;
+            int rot = cfg.EffectiveRotaryDims;
+            int half = rot / 2;
             for (int hIdx = 0; hIdx < heads; hIdx++)
             {
                 int off = hIdx * cfg.HeadDim;

@@ -244,12 +244,12 @@ namespace OPEN_LRD.Reasoning.Inference
             {
                 throw new InvalidDataException("Config is invalid: " + e.Message);
             }
-            if (c.MaxSeq > 65536) throw new InvalidDataException("MaxSeq is above the supported limit.");
 
             if (header.Rope is null) throw new InvalidDataException("Missing RoPE spec.");
-            var rope = new RopeSpec(header.Rope.LongFactors, header.Rope.AttentionFactor);
+            RopeSpec rope;
             try
             {
+                rope = new RopeSpec(header.Rope.LongFactors, header.Rope.AttentionFactor);
                 rope.Validate(cfg);
             }
             catch (ArgumentException e)
@@ -263,10 +263,15 @@ namespace OPEN_LRD.Reasoning.Inference
             WeightSource source = new WeightSource(header.Source.File ?? "", header.Source.Sha256 ?? "",
                 header.Source.License ?? "", header.Source.Attribution ?? "");
 
+            // Check the table count before building the plan, so a hostile header cannot drive unbounded allocation.
+            long dataStart = Magic.Length + 8 + headerLen;
+            int expectedTensors = checked(9 * cfg.Layers + 2);
+            if (header.Tensors is null || header.Tensors.Count != expectedTensors)
+                throw new InvalidDataException("Tensor table does not match the shape.");
+
             // The table must be exactly the plan for this shape, in order, with contiguous offsets.
             List<TensorPlan> plan = PlanTensors(cfg);
-            long dataStart = Magic.Length + 8 + headerLen;
-            if (header.Tensors is null || header.Tensors.Count != plan.Count) throw new InvalidDataException("Tensor table does not match the shape.");
+            if (plan.Count != expectedTensors) throw new InvalidDataException("Tensor table does not match the shape.");
             long expectOffset = dataStart;
             for (int i = 0; i < plan.Count; i++)
             {

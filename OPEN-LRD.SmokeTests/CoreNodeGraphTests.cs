@@ -42,7 +42,9 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Link path search honors the hop limit, tie cap, and assertion-once rule", LinkPathSearchEdgeCases());
             Program.Run("Paged link and by-target queries return deterministic pages", PagedLinkAndTargetQueriesAreDeterministic());
             Program.Run("Link removal keeps the skills graph synchronized", LinkRemovalKeepsSkillsGraphSynchronized());
-            Program.Run("Feedback penalty cap, zero learning rate, and self-path", FeedbackPenaltyCapZeroRateAndSelfPath());
+            Program.Run("Feedback penalty cap, positive learning rate, and self-path", FeedbackPenaltyCapPositiveRateAndSelfPath());
+            Program.Run("Feedback result reports post-update loss and weights", FeedbackResultReportsPostUpdateState());
+            Program.Run("Partial link-removal rollback preserves learning state; complete removal clears it", LinkRemovalClearsFeedbackState());
             Program.Run("StageRcAnswer mid-stage failure removes its own additions", StageRcAnswerMidStageFailureRollsBack());
             Program.Run("Parallel edges tie separately; oversized MaxHops matches the bounded search", ParallelEdgesAndHopBoundSmall());
             Program.Run("Feedback updates all tied paths and shared assertions once", FeedbackUpdatesTiedPathsOnce());
@@ -1616,7 +1618,7 @@ namespace OPEN_LRD.SmokeTests
                 // of its penalties is halved (decay 0.5).
                 List<Guid> selected = core.FindBestLinkPath(source, target, feedbackOptions).Best!.AssertionIds.ToList();
                 Dictionary<Guid, double> beforePenalty = selected.ToDictionary(id => id, id => core.GetLinkCost(id)?.Penalty ?? 0.0);
-                LinkFeedbackResult high = core.ApplyOutcomeFeedback(source, target, 1.0, 0.0, feedbackOptions);
+                LinkFeedbackResult high = core.ApplyOutcomeFeedback(source, target, 1.0, 0.01, feedbackOptions);
                 Program.Assert(high.Applied && high.Search.Best != null && high.Search.Best.AssertionIds.SequenceEqual(selected),
                     "The feedback step should select the predicted path.");
                 Program.Assert(selected.All(id => Math.Abs(core.GetLinkCost(id)!.Value.Penalty - beforePenalty[id] * 0.5) < 1e-12),
@@ -1731,7 +1733,7 @@ namespace OPEN_LRD.SmokeTests
             };
         }
 
-        private static Action FeedbackPenaltyCapZeroRateAndSelfPath()
+        private static Action FeedbackPenaltyCapPositiveRateAndSelfPath()
         {
             return () =>
             {
@@ -1760,20 +1762,96 @@ namespace OPEN_LRD.SmokeTests
                 Program.Assert(path.All(id => Math.Abs(core.GetLinkCost(id)!.Value.Penalty - 0.15) < 1e-12),
                     "Decay should still apply from a capped penalty.");
 
-                // Learning rate 0: weights unchanged, penalty step still applied (and capped).
-                Dictionary<Guid, double> before = WeightsByAssertion(core, NodeRelationType.Custom, "cap");
-                LinkFeedbackResult zeroRate = core.ApplyOutcomeFeedback(source, target, 0.0, 0.0, options);
-                Program.Assert(zeroRate.Applied, "A zero learning rate should still apply.");
-                Dictionary<Guid, double> after = WeightsByAssertion(core, NodeRelationType.Custom, "cap");
-                Program.Assert(path.All(id => Math.Abs(after[id] - before[id]) < 1e-12),
-                    "A zero learning rate should leave weights unchanged.");
-                Program.Assert(path.All(id => Math.Abs(core.GetLinkCost(id)!.Value.Penalty - 0.3) < 1e-12),
-                    "A zero learning rate should still apply the penalty step.");
+                Program.AssertThrows<ArgumentOutOfRangeException>(
+                    () => core.ApplyOutcomeFeedback(source, target, 0.0, 0.0, options),
+                    "A zero learning rate must be rejected.");
+                Program.AssertThrows<ArgumentOutOfRangeException>(
+                    () => core.ApplyOutcomeFeedback(source, target, 0.0, -0.1, options),
+                    "A negative learning rate must be rejected.");
 
                 // source == target: nothing is searched or applied.
                 LinkFeedbackResult selfPath = core.ApplyOutcomeFeedback(source, source, 0.0, 0.5, options);
                 Program.Assert(!selfPath.Applied && selfPath.Search.Best == null,
                     "source == target should apply nothing and return an empty result.");
+            };
+        }
+
+        private static Action FeedbackResultReportsPostUpdateState()
+        {
+            return () =>
+            {
+                LexicalFixture fixture = BuildLexicalChain();
+                LRD_Core core = LRD_Core.Instance;
+                Guid source = fixture.WordNodeId;
+                Guid target = AddWordNode(core, fixture, 'q');
+                Program.Assert(core.AddTrustedLink(source, target, NodeRelationType.Custom, 0.4, "post-update"),
+                    "The test assertion should be added.");
+                Guid assertionId = core.GetOutgoingLinks(source, NodeRelationType.Custom).Single(link =>
+                    link.TargetNodeId == target && link.Label == "post-update").Provenance.AssertionId;
+
+                LinkLearningOptions options = new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 4, 1000);
+                LinkFeedbackResult result = core.ApplyOutcomeFeedback(source, target, 1.0, 0.5, options);
+                double actualWeight = core.GetOutgoingLinks(source, NodeRelationType.Custom).Single(link =>
+                    link.Provenance.AssertionId == assertionId).Weight;
+
+                Program.Assert(result.Applied && result.NewWeights.Count == 1 && result.NewWeights.ContainsKey(assertionId),
+                    "The result should contain the changed weight keyed by assertion ID.");
+                Program.AssertEqual(result.NewWeights[assertionId], actualWeight,
+                    "Reported new weight should match the committed graph weight.");
+                Program.Assert(result.PredictedLossAfter < result.Loss,
+                    "Positive feedback toward outcome 1 should lower the predicted loss.");
+            };
+        }
+
+        private static Action LinkRemovalClearsFeedbackState()
+        {
+            return () =>
+            {
+                LexicalFixture fixture = BuildLexicalChain();
+                LRD_Core core = LRD_Core.Instance;
+                Guid source = fixture.WordNodeId;
+                Guid target = AddWordNode(core, fixture, 'q');
+                Program.Assert(core.AddTrustedLink(source, target, NodeRelationType.Synonym, 0.8, "cleanup"),
+                    "The symmetric assertion should be added.");
+                Guid assertionId = core.GetOutgoingLinks(source, NodeRelationType.Synonym).Single(link =>
+                    link.TargetNodeId == target && link.Label == "cleanup").Provenance.AssertionId;
+
+                LinkLearningOptions options = new LinkLearningOptions(1.0, 10.0, 0.5, 0.2, 0.5, 4, 1000);
+                LinkFeedbackResult feedback = core.ApplyOutcomeFeedback(source, target, 0.0, 0.5, options);
+                Program.Assert(feedback.Applied && core.GetLinkCost(assertionId) != null &&
+                    core.LinkLogitSnapshot().ContainsKey(assertionId),
+                    "Feedback should create both cost and cached logit state.");
+
+                LinkCost previousCost = core.GetLinkCost(assertionId)!.Value;
+                Dictionary<Guid, double> previousLogits = core.LinkLogitSnapshot();
+                int removalAttempts = 0;
+                core.RemoveTrustedLinkInternalFailureHook = _ => ++removalAttempts == 2;
+                bool removed;
+                try
+                {
+                    removed = core.RemoveTrustedLink(assertionId);
+                }
+                finally
+                {
+                    core.RemoveTrustedLinkInternalFailureHook = null;
+                }
+                Program.Assert(!removed && removalAttempts == 2,
+                    "An injected second-direction failure should trigger rollback after a partial removal.");
+                Program.Assert(core.GetOutgoingLinks(source, NodeRelationType.Synonym).Any(link =>
+                        link.TargetNodeId == target && link.Label == "cleanup") &&
+                    core.GetOutgoingLinks(target, NodeRelationType.Synonym).Any(link =>
+                        link.TargetNodeId == source && link.Label == "cleanup"),
+                    "The failed removal should restore both directions.");
+                Program.Assert(core.GetLinkCost(assertionId) is LinkCost restoredCost && restoredCost.Equals(previousCost),
+                    "A failed partial removal should preserve its cost and penalty.");
+                Dictionary<Guid, double> restoredLogits = core.LinkLogitSnapshot();
+                Program.Assert(restoredLogits.Count == previousLogits.Count && previousLogits.All(entry =>
+                    restoredLogits.TryGetValue(entry.Key, out double value) && value == entry.Value),
+                    "A failed partial removal should preserve cached logits.");
+
+                Program.Assert(core.RemoveTrustedLink(assertionId), "The complete symmetric assertion should be removed.");
+                Program.Assert(core.GetLinkCost(assertionId) == null && !core.LinkLogitSnapshot().ContainsKey(assertionId),
+                    "Removing the last directed link should clear orphaned cost and logit state.");
             };
         }
 

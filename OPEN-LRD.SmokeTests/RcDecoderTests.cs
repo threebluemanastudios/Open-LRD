@@ -67,7 +67,8 @@ namespace OPEN_LRD.SmokeTests
 
     internal static class RcDecoderTests
     {
-        private static readonly RcPrompts Prompts = new RcPrompts("test-1", "R:", "S:");
+        private static readonly RcPrompts Prompts = new RcPrompts("test-1",
+            "R:{curr_summary}\n{problem}", "S:{existing_summary}\n{reasoning}\n{problem}");
 
         /// <summary>Gate with one rule, matching the test rule text (Assembly.Load).</summary>
         private static readonly OPEN_LRD.Reasoning.Safety.OutputGate TestGate = BuildTestGate();
@@ -220,7 +221,7 @@ namespace OPEN_LRD.SmokeTests
             {
                 BpeTokenizer tokenizer = new BpeTokenizer(Array.Empty<(int, int)>());
                 const int limit = 10; // enough for "\boxed{1}" (9 characters), so the turn ends on the box
-                // The reasoning prompt for an empty summary is "R:\n" + problem (no summary line, empty parts are dropped).
+                // The reasoning template renders as "R:\n" + problem; the leading summary is empty on turn one.
                 string problem = "PROBLEM@";
                 int promptLength = tokenizer.Encode("R:\n" + problem).Length;
 
@@ -249,7 +250,7 @@ namespace OPEN_LRD.SmokeTests
                     "A context too small for the reserve and two summaries should be rejected.");
 
                 // A full-length turn that reaches MaxContext: a reasoning turn fills H_R, then the summary turn carries it.
-                // Reserve 24 covers "S:", "R:", the problem, and newlines; the summary prompt is about 46 positions.
+                // Reserve 24 covers the rendered prompt templates, the problem, and newlines.
                 ScriptedModel full = new ScriptedModel(Enumerable.Repeat("r@", 4), maxContext: 40 + 2 * 10 + 24);
                 RcConfig fullConfig = new RcConfig(2, 40, 10, null, 0.7, 0.8);
                 RcDecoder fullDecoder = new RcDecoder(full, tokenizer, fullConfig, Prompts, TestGate);

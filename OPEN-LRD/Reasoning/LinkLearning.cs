@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 
 namespace OPEN_LRD.Reasoning
@@ -131,11 +132,22 @@ namespace OPEN_LRD.Reasoning
     {
         /// <summary>Creates a result.</summary>
         public LinkFeedbackResult(bool applied, LinkPathSearchResult search, double confidence, double loss)
+            : this(applied, search, confidence, loss, applied ? loss : 0.0, new Dictionary<Guid, double>())
         {
+        }
+
+        /// <summary>Creates a result including post-update predictions and assertion weights.</summary>
+        public LinkFeedbackResult(bool applied, LinkPathSearchResult search, double confidence, double loss,
+            double predictedLossAfter, IReadOnlyDictionary<Guid, double> newWeights)
+        {
+            ArgumentNullException.ThrowIfNull(search);
+            ArgumentNullException.ThrowIfNull(newWeights);
             Applied = applied;
             Search = search;
             Confidence = confidence;
             Loss = loss;
+            PredictedLossAfter = predictedLossAfter;
+            NewWeights = new ReadOnlyDictionary<Guid, double>(new Dictionary<Guid, double>(newWeights));
         }
 
         /// <summary>True when a path existed and its weights and penalties were committed.</summary>
@@ -146,6 +158,10 @@ namespace OPEN_LRD.Reasoning
         public double Confidence { get; }
         /// <summary>Loss before the update.</summary>
         public double Loss { get; }
+        /// <summary>Loss predicted after updating the originally selected path; zero when no path was applied.</summary>
+        public double PredictedLossAfter { get; }
+        /// <summary>Updated weights for every changed assertion, keyed by assertion ID.</summary>
+        public IReadOnlyDictionary<Guid, double> NewWeights { get; }
     }
 
     /// <summary>Pure path selection (BP-4 and BP-5). No graph access.</summary>

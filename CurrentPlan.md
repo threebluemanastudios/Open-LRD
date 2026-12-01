@@ -21,7 +21,9 @@ Scope of this pass: ReasoningLayer2 (Tracks A and B, excluding Phase 6), Physics
 dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 ```
 
-- Default run: **380 passed, 0 failed** (verified on the current tree).
+- Phase 0 baseline: **412 passed, 0 failed**; `--scale-gate`: **414 passed, 0 failed**.
+- After Phase 3: **432 passed, 0 failed**; after Phase 4 code: **434 passed, 0 failed**; after C4 golden coverage and the final R-12/R-13 acceptance tests: **436 passed, 0 failed**. Final `--scale-gate`: **438 passed, 0 failed**.
+- Real-model opt-in: the initial attempt was stopped during CPU-bound execution. A focused full-budget rerun passed both real-model tests in about 28 minutes; the combined full suite passed **438 tests, 0 failed** with the RC run producing 3 turns and answer `391`.
 - `--scale-gate` adds two tests: the 10k/100k calibration and the worst-case search benchmark.
 - `OPEN-LRD.csproj` builds with `-p:EnableWindowsTargeting=true` on WSL.
 
@@ -41,8 +43,8 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 | Stream 3: PS-0 foundation | [Done] | None |
 | Stream 3: PS-2 N-body | [Done] | None |
 | Stream 3: PS-1 headless, graph bridge | [Done] | Limits listed under PS-1 |
-| Track C: model conversion, LoRA, growth (C1 to C12) | [Partial] | Done: C1, C2a, C2b, C3, C4, C5, C6, C7, C8, C11 (format and forward application). Remaining: C9 quality gate, C10 LoRA training, C12 growth test |
-| Phase 5: tests | [Done] | Default suite 412 passed. Real-model RC test is opt-in (`REAL_MODEL=1`) and passed |
+| Track C: model conversion and inference artifacts | [Done] | C1-C8 and C11 are recorded here. Future quantization, evaluation, training, growth, and attribution work is tracked in `CurrentPlan_2.md` |
+| Phase 5: tests | [Done] | Baseline 412 passed / scale 414; final default 436 passed / scale 438. Full-budget real-model opt-in also passed (combined suite 438 passed) |
 | Phase 6: answer promotion | [Deferred] | Design not settled |
 
 ## Stream 1: LRD_Core [Done]
@@ -62,7 +64,7 @@ Merged to main. The working tree has uncommitted changes; see Open items.
 Details:
 
 - **Phase 3 format.** `CurrentFormatVersion` is 4. Readers accept v1 to v3. Partitions 13 to 16 are optional only below format 4, so v1 to v3 files load with those partitions empty, which resets penalties once. The v3 to v4 release note is deferred until the first release. Format 4 is strict.
-- **Phase 4 deviation.** `StageRcAnswer` calls the `SetUntrusted*` methods directly, not `ReasoningWriteBatch`, because batch staging promotes to trusted. It undoes its own additions on failure. Reasoning and summary turns are not staged.
+- **Phase 4 deviation.** `StageRcAnswer` uses `ConversationCodec.StageText` (which stages through `SetUntrusted*`), not `ReasoningWriteBatch`, because batch staging promotes to trusted. It undoes its own additions on failure. Reasoning and summary turns are not staged.
 - **Search.** Hop-bounded Dijkstra over `(node, hops)` states, with Yen's algorithm for up to 17 loopless paths. Ties within 1e-9, capped at 16 with a `Truncated` flag. Assertion-once is enforced by loopless paths. Validated against exhaustive enumeration (40 random graphs). 10k nodes and 100k links: 61.6 ms average per search. Worst-case tie-heavy graphs: about 30 to 33 ms.
 - **Penalties.** Option A: if `y < threshold`, add `penaltyStep`; otherwise multiply by `decay`. Capped at `MaxCost`.
 - **Feedback.** `LinkFeedbackResult ApplyOutcomeFeedback(sourceId, targetId, observedOutcome, learningRate, LinkLearningOptions)`. One batch, one penalty step per assertion.
@@ -72,7 +74,7 @@ Details:
 
 1. Feedback atomicity: all values computed before any write; `LinkLogits` written after commit. Tested with `FeedbackBeforeCommitHook`.
 2. Penalty overflow: saturates at `MaxCost`.
-3. Undecided semantics: `learningRate == 0` leaves weights unchanged and still applies penalties. `source == target` returns an empty result.
+3. Learning-rate contract: `ApplyOutcomeFeedback` requires a finite positive rate. `source == target` returns an empty result.
 4. Dangling `LinkCosts` on load and merge: skipped with a warning. Merge preference `LinkCostMergePreference` implemented.
 5. Feedback scope: every tie is updated once per assertion. `StageRcAnswer` failure seam tested at each stage.
 6. Worst-case coverage: `RunWorstCaseSearchBenchmark` under `--scale-gate`. `MaxHops` clamped to N - 1.
@@ -87,7 +89,7 @@ Path confidence, loss, and logit gradients via prefix and suffix products. Finit
 
 | Item | Status | Result |
 |---|---|---|
-| A1.6: head-major KV cache, fused GQA kernel, chunked parallel attention with ordered merge | [Done] | `RCBench/Attention.cs` |
+| A1.6: head-major KV cache, fused GQA kernel, chunked parallel attention with ordered merge | [Done] | Archived prototype: `RCBench/Attention.cs.old`; active `RCBench/Program.cs` is a top-level benchmark driver that compiles production inference sources via `rcbench.csproj` |
 | A1.7: parallel attention across heads, fixed reduction order | [Done] | Chunks of 1024 positions |
 | A1.8: int8 KV quality | [Done] | 0.6% relative RMS vs fp32 on random data. Quality on real model not measured |
 | A1.9: numerical checks against scalar reference | [Done] | Tolerance 1e-5; max error 1.9e-7. Runs at every benchmark start |
@@ -134,8 +136,8 @@ Constraints from this area:
 
 | Item | Status |
 |---|---|
-| A1.1 byte-level BPE tokenizer (caller-supplied merge table) | [Partial]: algorithm done; Phi-4-mini 200k vocabulary not loaded (C4) |
-| A1.2 versioned weight format | [Not started] (C3) |
+| A1.1 byte-level BPE tokenizer (caller-supplied merge table) | [Done] | Production vocabulary/merges, GPT-4o pre-tokenizer, specials, and 107 external golden ID vectors are checked |
+| A1.2 versioned weight format | [Done] |
 | A1.3 forward pass (RMSNorm, RoPE, GQA, SwiGLU, KV cache) | [Done] |
 | A1.4 sampler (xoshiro256**, temperature 0.7, top-p 0.8) | [Done] |
 | A1.5 `ILocalModel` interface | [Done] |
@@ -145,7 +147,7 @@ Constraints from this area:
 - A2.1 loop per paper Eqs. 5.1 to 5.2: reasoning turn, then summary turn.
 - A2.2 config: T = 12, H_S = 2048, H_R = 16384. Stop on `\boxed{}`. Context budget checked; default fits 16384.
 - A2.3 answer extraction: last complete `\boxed{}` in the final reasoning turn.
-- Prompts I_R and I_S are supplied through the `RcPrompts` constructor (versioned). Text came from paper Appendix N (Figs. 17 and 18). **Follow-up:** move them into versioned constants and test placeholder substitution (C7).
+- Prompts I_R and I_S are versioned constants from paper Appendix N (Figs. 17 and 18), rendered through `PromptTemplate`; smoke tests cover placeholder placement, literal `\boxed{}`, and prior-summary carry-over.
 - The decoder does not stage or store the session; callers use `AddRcSession` and `StageRcAnswer`.
 
 ### Output gate (model output safety) [Done]
@@ -156,38 +158,31 @@ Steps 1 to 6 done. Decisions: gate RC turns, `StageRcAnswer`, and any future too
 - `InitializeCore(string expectedOutputGateSha256)`. The parameterless overload is kept for tests; RC refuses to run without a gate.
 - Tests in `OutputGateTests.cs` and `RcDecoderTests.cs`, including per-rule positive and negative cases and a split-token match.
 
-## Track C: Model conversion, LoRA, growth [Partial]
+## Track C: Model conversion and inference artifacts [Done for this record]
 
-Full detail in `.plans/ReasoningLayer2.md`. Done: C1 to C8, C11 (format and application). Not started: C9, C10, C12.
+Completed work is recorded here: C1-C8 and C11. Future quantization, evaluation, training, growth, and attribution work is tracked only in `CurrentPlan_2.md`.
 
-- **Model (D1):** Phi-4-mini-reasoning, `Phi3ForCausalLM`, about 3.8B, MIT. Source `Phi-4-mini-reasoning-BF16.gguf`. Tied embeddings. Initial tool scope is this model only (D21).
-- **Quantization (D22):** int8 with fp32 scales per group of **128** columns (group size chosen by the C5 comparison: 64 failed the top-1 criterion, 32 missed the fp32 decode minimum, 128 passed both). `QMat.GroupSize` is the single constant.
+- **Model:** Phi-4-mini-reasoning, `Phi3ForCausalLM`, about 3.8B; source `Phi-4-mini-reasoning-BF16.gguf`; tied embeddings. Model files are not committed.
+- **Current quantization:** int8 with fp32 scales per group of **128** columns; `QMat.GroupSize` is the single constant.
 - **Shape:** hidden 3072, 32 layers, 24 query and 8 KV heads, head dim 128, FFN 8192, vocab 200064, context 16384.
-- **Gate (D14):** 16k decode at 3.5 tok/s with int8 KV.
-- **Growth (D15):** fp32 LoRA rank 16 on Q, V, O, MLP down (frozen int8 base), plus learned links, weights, and penalties. Fallback (D19): test ranks 32 and 8 if rank 16 is poor.
-- **Training (D16):** manually triggered, in this repo.
-- **Tools (D20):** a `tools/` project in this repo. First version is read-only inspection (C2a). Conversion is C2b, later. Model files are never committed.
-- **Incorporation (D23):** learning from another model's outputs (distillation or corpus). Vocabulary and weight merging are not planned.
-- **Converter location (D17):** superseded by D20 and D21.
-- **Corpus (D18):** fixed RC corpus from the separate project.
+- **Speed gate:** 16k decode at 3.5 tok/s with int8 KV.
+- **Tools:** `tools/` provides read-only inspection and conversion. Converter and inspector are verified against the source file.
+- **Corpus:** fixed RC corpus from the separate project.
 
 | Step | Status | Notes |
 |---|---|---|
 | C1 engine shape support (partial RoPE 0.75, LongRoPE, tied head, per-layer norms, split fused QKV and gate/up, validation) | [Done] | Per-layer norms; partial RoPE (`RotaryDims` = 96); LongRoPE factors and attention factor 1.19 (`RopeSpec`, shared by both decoders); RMS epsilon from the file (1e-5); fused QKV and gate/up split in the converter and reader; tied head. Verified exact against the independent reference on dequantized weights (C5) |
-| C2a inspection tool in `tools/`: GGUF and safetensors headers, tensor table, vocabulary and specials, license, source SHA-256. Read-only | [Done] | `tools/ModelInspector`, 25 tests. Report in `tools/reports/` and `Benchmark.md`. 15 of 15 shape checks match. Findings in ReasoningLayer2.md, C1 |
-| C2b conversion (BF16 GGUF to group-128 int8, MIT notice, source hash) | [Done] | `tools/ModelConverter`. Output 3,966,979,083 bytes, source SHA-256 recorded, round trip verified on read |
+| C2a inspection tool in `tools/`: GGUF and safetensors headers, tensor table, vocabulary and specials, source SHA-256. Read-only | [Done] | `tools/ModelInspector`, 25 tests. Report in `tools/reports/` and `Benchmark.md`. 15 of 15 shape checks match. Findings in ReasoningLayer2.md, C1 |
+| C2b conversion (BF16 GGUF to group-128 int8, source hash) | [Done] | `tools/ModelConverter`. Output 3,966,979,083 bytes, source SHA-256 recorded, round trip verified on read |
 | C3 format A1.2 reader and writer, corrupt-file tests | [Done] | Checksum before parsing; exact tensor table; corrupt, truncated, bad magic, bad version, wrong group size, and shape mismatch tests |
-| C4 tokenizer: 200k vocab, merges, pre-tokenizer, specials, golden tests | [Partial] | Done: vocabulary and merges from the file; GPT-4o pre-tokenizer (llama.cpp expression); specials; round trips and pre-tokenizer test. Not done: golden token IDs checked against an external tokenizer (none available offline) |
+| C4 tokenizer: 200k vocab, merges, pre-tokenizer, specials, golden tests | [Done] | 107 Hugging Face `tokenizers` 0.21.1 golden vectors match the C# tokenizer. Vocab/merges and special IDs match local BF16 GGUF and g128 A1.2; source SHA-256 `58f7fb0c1ba81a477d2dea7f7f0aeb45ca914837558d9dfa48212688e553b90b`. Reproduction tooling: `tools/TokenizerConformance/` |
 | C5 logit check vs BF16 reference | [Done] | `tools/LogitCheck`: runtime vs independent fp32 reference. Arithmetic exact (max diff 0.0004 on dequantized weights). Quantized: relative logit RMS 7.54%, top-1 13 of 13 at every position. PASS. Benchmark.md, real-model section |
 | C6 speed gate at 16k, 3.5 tok/s (int8 KV) | [Done] | Real file, group 128: int8 4.53 tok/s median; fp32 3.31 median, min 3.21 (above the 3.0 goal). Benchmark.md |
-| C7 RC prompts I_R and I_S | [Done] | Verbatim text read from Appendix N figures (glyph ToUnicode map), in `Reasoning/RcPromptTexts.cs`; matches the PDF. Placeholder renderer `PromptTemplate`. `RcPrompts.Paper` is the default source. Smoke 405 passed |
+| C7 RC prompts I_R and I_S | [Done] | Verbatim text read from Appendix N figures (glyph ToUnicode map), in `Reasoning/RcPromptTexts.cs`; matches the PDF. Placeholder renderer `PromptTemplate`. `RcPrompts.Paper` is the default source. |
 | C8 fixed RC corpus (200k generated; published 116,010, accepted shortfall) | [Done] | Generator in `Generator/` (code tracked, `Generator/out/` ignored): 11 generators covering arithmetic, percent, units, physics, logic truth tables, modular arithmetic, sequences, counting, circuits. 200,000 items (seed 1), 2% holdout, selftest 16 passed. Published: 116,010 imported from GSM8K, MATH, ARC, DROP (targets 200k; short by 83,990; no duplication). DROP fetched in verified chunks (`fetch_chunked.py`) |
-| C9 quality gate: math set, int8 vs BF16 | [Not started] | Needs long generations on a math set, and generation with the BF16 reference is too slow for a full run (naive forward, about seconds per token). Plan the run before starting |
-| C10 LoRA training with gradient check | [Not started] | Needs a backward pass through attention, RMSNorm, RoPE, and SwiGLU for the four adapted projections, AdamW, and finite-difference gradient checks. Forward application of adapters exists (C11) |
 | C11 adapter save and load, bound to base checksum | [Done] | `LoraAdapter`: fp32 rank-r adapters (Q, V, O, down), checksum trailer, base SHA-256 binding, shape validation. Applied in `Decoder.Forward`; prefill paths refuse while attached. Tests in `WeightFileTests.cs` |
-| C12 growth test on real model | [Blocked] | C10 (training) |
 
-Order: C1, C2a, C3, C4 in parallel (C2a is in `tools/`). C2b after C3. C5 after C1 to C3. C6 gates C10.
+Order: C1, C2a, C3, C4 in parallel (C2a is in `tools/`). C2b after C3. C5 after C1 to C3. C6 validates the converted file.
 
 ## Perf: fp32 16k decode to 3.0 tok/s minimum [Met, with changed measurement method]
 
@@ -204,7 +199,7 @@ Steps:
 Checks: smoke suite (tolerance tests and batch bit-identity), int8 decode not regressed, fp32 and int8 C6 runs with four runs each, `BW_BENCH` unchanged.
 
 Progress:
-- Steps 1 to 3 done (`Kernels.cs`, `DotRowAvx2` and `DotRowAvx2Group4`). Smoke suite 382 passed, 0 failed.
+- Steps 1 to 3 done (`Kernels.cs`, `DotRowAvx2` and `DotRowAvx2Group4`). The baseline and current smoke counts are recorded in Verification above.
 - Measured (four runs each, Benchmark.md, "Matvec optimization, steps 1 to 3"): fp32 median **3.00 tok/s**, min **2.90**, max 3.07. Matvec median 202 to 182 ms. int8 4.09 tok/s (was 3.82).
 - Status: median budget met; minimum requirement **not met**. Re-measured after step 4 attempts (reverted): median 3.00, min 2.86, max 3.06.
 - Step 4 (persistent pool) tried twice, both slower. Stop rule triggered. Stopped and reported.
@@ -229,9 +224,9 @@ Done:
 - Runner (`Reasoning/Tools/ToolRunner.cs`): allowlist, per-run call limit per function, argument names and types from the registered signature, refusals returned as results, results capped at 4,096 characters, 8 calls per turn.
 - RC decoder: optional `ToolRunner` in a new constructor. Calls in a reasoning turn run after the turn and their results enter the next summary context. Without a runner the decoder is unchanged. The output gate still checks every token.
 
-Tests: smoke suite 399 passed, 0 failed (SkillsIntegrationTests, ToolUseTests added).
+Tests: `SkillsIntegrationTests` and `ToolUseTests` cover the integration paths; the baseline and current smoke counts are recorded in Verification above.
 
-Not done: real-model use (C1, C3, C4 open). Tool calls are tested with a scripted model. The tool-call loop runs once per reasoning turn, not per token. Sim calls write files, so the sim output root should be cleaned between runs by the caller.
+Not done: real-model tool-call use; tool calls are tested with a scripted model. The tool-call loop runs once per reasoning turn, not per token. Sim calls write files, so the sim output root should be cleaned between runs by the caller.
 
 ## Stream 3: PhysicsSim
 
@@ -247,7 +242,7 @@ Pair laws (gravity, Coulomb), softening, optional cutoff, energy and momentum di
 
 Notes:
 - N-body uses a system-level velocity-Verlet loop, not `Integrators.VelocityVerletStep`, because forces couple all particles.
-- With a cutoff, energy is not exactly conserved. No test checks this.
+- With a cutoff, energy is not exactly conserved. `PhysicsSimTests.cs` measures and bounds cutoff energy drift for the potential-shift and smoothed-force modes.
 
 ### PS-1 headless and graph bridge [Done]
 
@@ -268,14 +263,14 @@ Decisions:
 Limits:
 - No command to register laws. `RegisterLaw` is internal and used by tests. Expression laws reach a run only through a store that already contains them.
 - Each graph run rewrites the whole store and materializes it first. Cost grows with store size; not measured.
-- The `--sim` path is tested in-process, not as an executable. A WinExe build writes to the console only if one is attached.
+- The `--sim` path is tested in-process and as a Windows executable using `dotnet.exe`; a four-step local smoke run wrote its CSV result successfully. A WinExe writes to the console only when one is attached.
 - Law text is parsed with `ExpressionPairLaw.Parse` at registration (`SimGraphBridge`) and at run time (`SimRunner`). It does not call `Foundations/ExpressionParser` directly.
 
-## Phase 5: Tests [Partial]
+## Phase 5: Tests [Done]
 
 - [Done] RC decoder, BPE, BP-3 math, Stream 1 suites (`CoreNodeGraphTests`, `CoreDiskStreamingTests`), inference suite, output gate, PS-0, PS-1, PS-2.
-- [Not started] Real-model RC test. Needs C3 and the converted model.
-- [Done] Prompt placeholder substitution test (`InferenceShapeTests`, C7).
+- [Done] Real-model RC test: full-budget run passes with reasoning and summary turns under the output gate; focused runtime is about 28 minutes on this 4-core environment.
+- [Done] Prompt placeholder substitution test (`PromptRenderingTests`, C7).
 
 ## Constraints (shared)
 
@@ -300,21 +295,17 @@ Shared-file hotspots (edits serialized): `LRD_Core.cs`, `Persistence/Partitioned
 | 7 | PS-1 headless and graph bridge | [Done] |
 | 8 | A1.11 gate on benchmark shape (5 tok/s) | [Done] |
 | 9 | A1.11 gate on real shape (3.5 tok/s, C6) | [Done] | Real converted file, group 128: int8 4.53 tok/s median |
-| 10 | Track C: A1.2 format, tokenizer vocabulary, LoRA training, growth test | [Partial] | A1.2, tokenizer, and adapter format are done. LoRA training and growth test remain |
+| 10 | Track C: A1.2 format, tokenizer vocabulary, adapter format | [Done] | A1.2, tokenizer implementation, and adapter format are recorded above |
 | 11 | RC prompt constants (C7) | [Done] |
-| 12 | Real-model RC test | [Done] | Opt-in test (`REAL_MODEL=1`), RC turns end to end under the output gate |
+| 12 | Real-model RC test | [Done] | Opt-in full-budget run completed; 3 turns and boxed answer `391` under the output gate |
 
 ## Open items
 
 Still open after this pass:
 
-1. **C10 LoRA training with gradient check (not started).** The backward pass through attention, RMSNorm, RoPE, and SwiGLU for Q, V, O, and down, AdamW in fp32, and finite-difference checks on small shapes. Adapter application and file format (C11) are in place, so training can target them directly.
-2. **C12 growth test on the real model (blocked by C10).** Feedback updating links and penalties with the real model in the loop.
-3. **C9 quality gate (not started).** Math set with reference answers, int8 against the BF16 reference. The BF16 reference is a naive forward pass, so a full run needs its own plan (sample size, time budget). The logit check (C5) is the only quality evidence so far.
-4. **Uncommitted work.** Nothing from the recent sessions is committed. Commit or stash before relying on status. Large local model files stay in the gitignored `Phi-4-mini-reasoning-GGUF/` folder.
-5. **Cold-start versus steady-state reporting.** The fp32 perf goal is met under the warm-up method only. Decide whether the gate should report cold-start numbers too.
-6. **Release note** for the v3 to v4 penalty reset, due at first release.
-7. **Phase 6** (answer promotion): design not settled. Out of scope.
-8. **Optional performance work, not required by any milestone:** paged attention table-lookup tuning, batching attention across layers or sequences, a disk tier for `BatchDecoder`, compression of disk blocks, and fp16 KV (accepted, not needed for the current gates).
-9. **Golden tokenizer IDs.** The tokenizer is checked by round trips, specials, and the pre-tokenizer split on the real vocabulary, but not against IDs from an external tokenizer.
-10. **Published corpus shortfall** (83,990 items) was accepted and closed under item 3 of the earlier list; kept here for the record only.
+1. **Uncommitted work.** Nothing from the recent sessions is committed. Commit or stash before relying on status. Large local model files stay in the gitignored `Phi-4-mini-reasoning-GGUF/` folder.
+2. **Cold-start versus steady-state reporting.** The fp32 perf goal is met under the warm-up method only. Decide whether the gate should report cold-start numbers too.
+3. **Release note** for the v3 to v4 penalty reset, due at first release.
+4. **Phase 6** (answer promotion): design not settled. Out of scope.
+5. **Optional performance work, not required by any milestone:** paged attention table-lookup tuning, batching attention across layers or sequences, a disk tier for `BatchDecoder`, compression of disk blocks, and fp16 KV (accepted, not needed for the current gates).
+6. **Published corpus shortfall** (83,990 items) was accepted and closed under item 3 of the earlier list; kept here for the record only.

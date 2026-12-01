@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -24,7 +25,7 @@ namespace OPEN_LRD.SmokeTests
             }
             // One load shared by both tests: the converted model is about 4 GB, so a second copy would not fit.
             Run("Real model: converted file loads with its checksum and provenance", () => LoadsWithProvenance(Shared(file!)));
-            Run("Real model: RC turns run end to end under the output gate", () => RcRunsEndToEnd(Shared(file!)));
+            Run("Real model: bounded RC cycle runs end to end under the output gate", () => RcRunsEndToEnd(Shared(file!)));
         }
 
         private static WeightModel? shared;
@@ -42,14 +43,20 @@ namespace OPEN_LRD.SmokeTests
         private static void RcRunsEndToEnd(WeightModel m)
         {
             var tokenizer = new ByteLevelTokenizer(m.Vocab);
-            var decoder = new OPEN_LRD.Reasoning.Inference.Decoder(m.Weights);   // int8 KV for the long context
+            var decoder = new ProgressModel(new OPEN_LRD.Reasoning.Inference.Decoder(m.Weights));
             OutputGate gate = LoadRepoGate();
-            var config = new RcConfig(maxTurns: 2, reasoningTokenLimit: 256, summaryTokenLimit: 128, endOfTurnToken: null, temperature: 0.7, topP: 0.8);
+            bool fullBudget = Environment.GetEnvironmentVariable("REAL_MODEL_RC_FULL") == "1";
+            int maxTurns = fullBudget ? 2 : 1;
+            int reasoningLimit = fullBudget ? 256 : 16;
+            int summaryLimit = fullBudget ? 128 : 8;
+            Console.WriteLine($"  RC budget: turns={maxTurns}, reasoning={reasoningLimit}, summary={summaryLimit}, full={fullBudget}");
+            var config = new RcConfig(maxTurns, reasoningLimit, summaryLimit, endOfTurnToken: null, temperature: 0.7, topP: 0.8);
             var rc = new RcDecoder(decoder, tokenizer, config, RcPrompts.Paper, gate);
             RcOutcome outcome = rc.Run("What is 17 * 23? Think step by step.", seed: 1);
 
             var turns = outcome.Session.Turns;
-            Assert(turns.Count >= 2, "at least one reasoning and one summary turn ran");
+            Assert(turns.Count >= 2 && turns[0].Kind == RcTurnKind.Reasoning && turns[1].Kind == RcTurnKind.Summary,
+                "a reasoning turn and its summary turn ran");
             Assert(turns.All(t => t.CompletionTokens > 0), "every turn generated tokens");
             Assert(turns.Any(t => t.Text.Length > 0), "turns produced text");
             Console.WriteLine($"  turns: {turns.Count}; kinds: {string.Join(", ", turns.Select(t => t.Kind))}; answer: {outcome.Answer ?? "(none)"}");
@@ -71,6 +78,33 @@ namespace OPEN_LRD.SmokeTests
             if (path is null) throw new FileNotFoundException("OPEN-LRD/Config/output-gate.json not found above the working directory.");
             byte[] bytes = File.ReadAllBytes(path);
             return OutputGate.Create(OutputGateConfig.Load(bytes, Convert.ToHexString(SHA256.HashData(bytes))));
+        }
+
+        private sealed class ProgressModel : ILocalModel
+        {
+            private readonly OPEN_LRD.Reasoning.Inference.Decoder inner;
+            private readonly Stopwatch elapsed = Stopwatch.StartNew();
+            private int pass;
+
+            public ProgressModel(OPEN_LRD.Reasoning.Inference.Decoder inner) => this.inner = inner;
+            public int VocabSize => inner.VocabSize;
+            public int MaxContext => inner.MaxContext;
+            public int Length => inner.Length;
+
+            public void Reset()
+            {
+                inner.Reset();
+                pass++;
+                Console.WriteLine($"  RC pass {pass} started at {elapsed.Elapsed:mm\\:ss}");
+            }
+
+            public float[] Forward(int token, int position)
+            {
+                float[] logits = inner.Forward(token, position);
+                if (position == 0 || position % 64 == 0)
+                    Console.WriteLine($"    pass {pass}, position {position}, elapsed {elapsed.Elapsed:mm\\:ss}");
+                return logits;
+            }
         }
     }
 }

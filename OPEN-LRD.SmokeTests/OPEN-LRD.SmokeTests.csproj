@@ -86,6 +86,7 @@
     <Compile Include="../OPEN-LRD/PhysicsSim/Numerics/Solvers.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Laws/PairLaw.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Modules/NBody.cs" />
+    <Compile Include="../OPEN-LRD/PhysicsSim/SimulationException.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Laws/ExpressionPairLaw.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Headless/SimConfig.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Headless/SimRunner.cs" />
@@ -105,6 +106,15 @@
     <Compile Include="../OPEN-LRD/Reasoning/Inference/PrefixCache.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/KvPaging.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/BatchDecoder.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="phi4-tokenizer-vocab.json.gz">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="phi4-tokenizer-golden.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
 
 </Project>

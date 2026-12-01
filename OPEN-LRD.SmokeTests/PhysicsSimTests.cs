@@ -17,6 +17,7 @@ namespace OPEN_LRD.SmokeTests
             Run("Fixed-step loop timing", TestFixedStepLoop);
             Run("Conjugate gradient solves SPD system", TestConjugateGradient);
             Run("Conjugate gradient reports non-convergence", TestConjugateGradientCap);
+            Run("Conjugate gradient reports non-finite overflow as non-converged", TestConjugateGradientNonFinite);
             Run("FFT matches naive DFT (radix-2 and Bluestein)", TestFftAgainstDft);
             Run("FFT round-trip for power-of-two and other lengths", TestFftRoundTrip);
             Run("FFT validation", TestFftValidation);
@@ -27,9 +28,11 @@ namespace OPEN_LRD.SmokeTests
             Run("N-body Coulomb like charges repel", TestCoulombRepulsion);
             Run("N-body softening handles overlap", TestSoftening);
             Run("N-body validation", TestNBodyValidation);
+            Run("N-body rejects non-finite pair results at runtime", TestNBodyNonFiniteRuntime);
             Run("N-body overlap failure leaves the step unchanged", TestNBodyOverlapIsAtomic);
             Run("N-body cutoff potential is shifted to zero at the cutoff (P2 #6)", TestNBodyCutoffShift);
             Run("Pair law consistency F = -dU/dr accepts built-in laws and rejects a bad law (P2 #6)", TestPairLawConsistency);
+            Run("Pair law consistency rejects non-finite law results", TestPairLawConsistencyNonFinite);
             Run("N-body constructor law check is opt-in", TestNBodyLawCheckOptIn);
             Run("N-body cutoff modes: continuity and energy drift (smoothed force)", TestNBodyShiftedForceCutoff);
         }
@@ -180,6 +183,16 @@ namespace OPEN_LRD.SmokeTests
             }, b, 1e-14, 3);
             Assert(!res.Converged, "CG with 3 iterations on 50 unknowns should not converge");
             Assert(res.Iterations == 3, "iteration count should equal the cap");
+        }
+
+        private static void TestConjugateGradientNonFinite()
+        {
+            double[] b = { 1e200, 1e200 };
+            CgResult res = ConjugateGradient.Solve(v => (double[])v.Clone(), b, 1e-12, 10);
+            Assert(!res.Converged, "overflowing RHS norm must not report convergence");
+            Assert(double.IsInfinity(res.ResidualNorm), "overflowing residual norm is reported as infinite");
+            AssertThrows<ArgumentOutOfRangeException>(() => ConjugateGradient.Solve(v => (double[])v.Clone(),
+                new[] { 1.0, double.NaN }, 1e-12, 10), "NaN RHS is refused");
         }
 
         private static Complex[] NaiveDft(Complex[] x, bool inverse)
@@ -444,6 +457,14 @@ namespace OPEN_LRD.SmokeTests
             AssertThrows<ArgumentOutOfRangeException>(() => PairLawConsistency.RelativeMismatch(new NewtonianGravity(1.0), 0.0, 1.0, 1.0), "non-positive r rejected");
         }
 
+        private static void TestPairLawConsistencyNonFinite()
+        {
+            var law = new NonFiniteLaw();
+            Assert(double.IsNaN(PairLawConsistency.RelativeMismatch(law, 1.0, 1.0, 1.0)), "non-finite results give a NaN mismatch");
+            AssertThrows<InvalidOperationException>(() => PairLawConsistency.Verify(law, new[] { 0.5, 1.0, 2.0 }, 1.0, 1.0),
+                "non-finite consistency results are rejected");
+        }
+
         /// <summary>The constructor's law check runs only when requested, and rejects an inconsistent law when it does.</summary>
         private static void TestNBodyLawCheckOptIn()
         {
@@ -526,12 +547,28 @@ namespace OPEN_LRD.SmokeTests
             public double Potential(double r, double m1, double m2) => -0.25 * r * r;
         }
 
+        /// <summary>Custom law that always returns a non-finite force and potential.</summary>
+        private sealed class NonFiniteLaw : IPairLaw
+        {
+            public string Name => "non-finite";
+            public double Force(double r, double m1, double m2) => double.NaN;
+            public double Potential(double r, double m1, double m2) => double.NaN;
+        }
+
         /// <summary>Inconsistent custom law: force is the 1/r^2 gravity force but the potential is 1/r^3 based.</summary>
         private sealed class MismatchedLaw : IPairLaw
         {
             public string Name => "mismatched";
             public double Force(double r, double m1, double m2) => -1.0 / (r * r);
             public double Potential(double r, double m1, double m2) => -1.0 / (r * r * r);
+        }
+
+        private static void TestNBodyNonFiniteRuntime()
+        {
+            var sys = new NBodySystem(1, new NonFiniteLaw());
+            sys.AddParticle(1.0, new VecN(0.0), new VecN(0.0));
+            sys.AddParticle(1.0, new VecN(1.0), new VecN(0.0));
+            AssertThrows<SimulationException>(() => sys.Step(0.01), "non-finite pair force fails the step loudly");
         }
 
         private static void TestNBodyValidation()

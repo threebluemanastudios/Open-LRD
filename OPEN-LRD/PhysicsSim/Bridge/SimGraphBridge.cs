@@ -25,6 +25,10 @@ namespace OPEN_LRD.PhysicsSim.Bridge
         internal const string RunAuthor = "sim";
 
         private static readonly Regex LawNamePattern = new Regex("^[^|\\r\\n]{1,64}$", RegexOptions.CultureInvariant);
+        private static readonly HashSet<string> BuiltInLawNames = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Newtonian gravity", "Coulomb"
+        };
 
         /// <summary>
         /// Registers a pair-law text under a label. Registering the same name with the same text is a no-op.
@@ -32,12 +36,14 @@ namespace OPEN_LRD.PhysicsSim.Bridge
         /// <param name="core">Initialized core.</param>
         /// <param name="name">Law label.</param>
         /// <param name="text">Two lines: force, then potential.</param>
-        /// <exception cref="SimConfigException">The name or text is invalid, or the name exists with different text.</exception>
+        /// <exception cref="SimConfigException">The name or text is invalid, the name collides with a built-in law, or the name exists with different text.</exception>
         internal static void RegisterLaw(LRD_Core core, string name, string text)
         {
             if (core is null) throw new ArgumentNullException(nameof(core));
             if (name is null || !LawNamePattern.IsMatch(name) || name.Trim() != name)
                 throw new SimConfigException("Law name must be 1-64 characters, without '|' or line breaks, and without leading or trailing spaces.");
+            if (BuiltInLawNames.Contains(name))
+                throw new SimConfigException($"Law name '{name}' is reserved by a built-in law.");
 
             _ = ExpressionPairLaw.Parse(name, text);
             string[] lines = text.Replace("\r\n", "\n").Split('\n');

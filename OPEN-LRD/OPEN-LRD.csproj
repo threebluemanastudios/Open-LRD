@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="OPEN-LRD.ManualUiTests" />
+    <InternalsVisibleTo Include="OPEN-LRD.SmokeTests" />
   </ItemGroup>
 
   <ItemGroup>

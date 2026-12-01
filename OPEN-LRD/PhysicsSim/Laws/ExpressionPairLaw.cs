@@ -28,13 +28,13 @@ namespace OPEN_LRD.PhysicsSim
         }
 
         /// <summary>
-        /// Parses and checks law text. Every allowed variable set must evaluate to a finite value at a test point,
-        /// so unknown variables are rejected at load time.
+        /// Parses and checks law text. Each expression is evaluated at several radii and mass pairs, and the force
+        /// must agree with the negative potential derivative, so singularities and unknown variables are rejected at load time.
         /// </summary>
         /// <param name="label">Graph label of the law node, used for error messages and as <see cref="Name"/>.</param>
         /// <param name="text">Law text, two lines: force, then potential.</param>
         /// <returns>The parsed law.</returns>
-        /// <exception cref="SimConfigException">The text is not two non-empty lines, does not parse, or uses other variables.</exception>
+        /// <exception cref="SimConfigException">The text is not two non-empty lines, does not parse, uses other variables, or fails finite/consistency sampling.</exception>
         public static ExpressionPairLaw Parse(string label, string text)
         {
             if (text is null) throw new SimConfigException($"Law '{label}' has no text.");
@@ -46,20 +46,38 @@ namespace OPEN_LRD.PhysicsSim
             Expression potential = ParseLine(label, "potential", lines[1]);
             ExpressionPairLaw law = new ExpressionPairLaw(label, force, potential);
 
-            // Test point: every variable is 1. A value outside the allowed set throws here.
+            double[] radii = { 0.25, 0.5, 1.0, 2.0, 4.0, 16.0, 64.0 };
+            (double M1, double M2)[] massPairs = { (1.0, 1.0), (2.5, 0.7), (0.5, 3.0) };
+
             try
             {
-                law._variables["r"] = 1.0;
-                law._variables["m1"] = 1.0;
-                law._variables["m2"] = 1.0;
-                double f = Math_4.Evaluate(force, law._variables);
-                double u = Math_4.Evaluate(potential, law._variables);
-                if (!double.IsFinite(f) || !double.IsFinite(u))
-                    throw new SimConfigException($"Law '{label}' is not finite at r = m1 = m2 = 1.");
+                foreach (double r in radii)
+                {
+                    foreach ((double m1, double m2) in massPairs)
+                    {
+                        double f = law.Force(r, m1, m2);
+                        double u = law.Potential(r, m1, m2);
+                        if (!double.IsFinite(f) || !double.IsFinite(u))
+                            throw new SimConfigException($"Law '{label}' is not finite at r = {r:G17}, m1 = {m1:G17}, m2 = {m2:G17}.");
+                    }
+                }
+                foreach ((double m1, double m2) in massPairs)
+                {
+                    PairLawConsistency.Verify(law, radii, m1, m2);
+                }
             }
+            catch (SimConfigException) { throw; }
             catch (ArgumentException ex)
             {
                 throw new SimConfigException($"Law '{label}' uses an unknown variable: {ex.Message}");
+            }
+            catch (Exception ex) when (ex is DivideByZeroException or OverflowException)
+            {
+                throw new SimConfigException($"Law '{label}' failed finite sampling: {ex.Message}");
+            }
+            catch (InvalidOperationException ex)
+            {
+                throw new SimConfigException($"Law '{label}' failed consistency sampling: {ex.Message}");
             }
             return law;
         }

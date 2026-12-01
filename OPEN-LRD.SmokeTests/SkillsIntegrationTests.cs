@@ -1,6 +1,9 @@
 using System;
 using System.IO;
 using System.Linq;
+using OPEN_LRD.Foundations;
+using OPEN_LRD.PhysicsSim;
+using OPEN_LRD.PhysicsSim.Bridge;
 using OPEN_LRD.PhysicsSim.Output;
 using OPEN_LRD.Skills;
 using static OPEN_LRD.SmokeTests.Program;
@@ -19,6 +22,7 @@ namespace OPEN_LRD.SmokeTests
             Run("Sim skills: config must load before use", TestSimNotLoaded);
             Run("Sim skills: config file names are plain and fixed-directory only", TestSimConfigNames);
             Run("Sim skills: run and summary inside the fixed output root", TestSimRunAndSummary);
+            Run("Sim skills: graph configs resolve custom laws", TestSimSkillsGraphLaw);
             Run("Sim skills: result paths cannot escape the output root", TestSimPathContainment);
             Run("Sim skills: sim-skills.json validation fails closed", TestSimConfigValidation);
         }
@@ -116,6 +120,64 @@ namespace OPEN_LRD.SmokeTests
                 Assert(shown <= 4, $"summary shows at most maxSummaryRows (4) rows, showed {shown}");
             }
             finally { SimSkills.Reset(); Directory.Delete(b, true); }
+        }
+
+        private static void TestSimSkillsGraphLaw()
+        {
+            string b = TempRoot();
+            string configDirectory = Path.Combine(AppContext.BaseDirectory, "sim-configs");
+            Directory.CreateDirectory(configDirectory);
+            string configName = "graphlaw-" + Guid.NewGuid().ToString("N") + ".json";
+            string configPath = Path.Combine(configDirectory, configName);
+            const string lawText = "-m1*m2/r^2\n-m1*m2/r";
+            LRD_Core core = LRD_Core.Instance;
+            try
+            {
+                WriteSimSkillsConfig(b, "out");
+                SimSkills.Load(b);
+
+                string json = """
+                    {
+                      "module": "nbody",
+                      "dimensions": 2,
+                      "dt": 0.01,
+                      "steps": 5,
+                      "seed": 7,
+                      "outputDir": "results",
+                      "graphDir": "graph",
+                      "runName": "skillrun",
+                      "format": "csv",
+                      "diagnosticsEvery": 5,
+                      "laws": { "pairForce": "skill-law" },
+                      "particles": [
+                        { "mass": 1.0, "position": [1.0, 0.0], "velocity": [0.0, 0.5] },
+                        { "mass": 1.0, "position": [-1.0, 0.0], "velocity": [0.0, -0.5] }
+                      ]
+                    }
+                    """;
+                File.WriteAllText(configPath, json);
+
+                core.ResetCore();
+                core.InitializeCore();
+                SimGraphBridge.RegisterLaw(core, "skill-law", lawText);
+                core.StreamTrustedDictionariesToDisk(Path.Combine(b, "out", "graph"));
+                core.ResetCore();
+
+                string relative = SimSkills.RunSimulation(configName);
+                Assert(relative == "results/skillrun.csv", $"Graph run returns its relative path, got {relative}.");
+                Assert(File.Exists(Path.Combine(b, "out", relative)), "Graph run wrote the result file.");
+
+                core.InitializeCore();
+                core.StreamTrustedDictionariesFromDisk(Path.Combine(b, "out", "graph"));
+                Assert(SimGraphBridge.FindLawText(core, "skill-law") == lawText, "The graph law survived the run.");
+            }
+            finally
+            {
+                SimSkills.Reset();
+                core.ResetCore();
+                if (File.Exists(configPath)) File.Delete(configPath);
+                Directory.Delete(b, true);
+            }
         }
 
         private static void TestSimPathContainment()

@@ -54,6 +54,14 @@ namespace OPEN_LRD.SmokeTests
                 return;
             }
 
+            if (Array.Exists(args, arg => string.Equals(arg, "--real-model-only", StringComparison.OrdinalIgnoreCase)))
+            {
+                RealModelTests.RunAll();
+                Console.WriteLine($"{passed} passed, {failed} failed");
+                Environment.ExitCode = failed == 0 ? 0 : 1;
+                return;
+            }
+
             bool runScaleGate = Array.Exists(args, arg =>
                 string.Equals(arg, "--scale-gate", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(arg, "--scale", StringComparison.OrdinalIgnoreCase)) ||
@@ -98,9 +106,15 @@ namespace OPEN_LRD.SmokeTests
             SkillsIntegrationTests.RunAll();
             ToolUseTests.RunAll();
             InferenceShapeTests.RunAll();
+            BatchRopeTests.RunAll();
+            BatchSequenceValidationTests.RunAll();
+            PagedKvSequenceTests.RunAll();
+            PrefixCacheLeakTests.RunAll();
+            WeightFileBoundsTests.RunAll();
             WeightFileTests.RunAll();
             RealModelTests.RunAll();
             ReasoningInferenceTests.RunAll();
+            PromptRenderingTests.RunAll();
             RcDecoderTests.RunAll();
             OutputGateTests.RunAll();
 

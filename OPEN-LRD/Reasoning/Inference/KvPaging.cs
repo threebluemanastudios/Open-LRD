@@ -303,6 +303,8 @@ namespace OPEN_LRD.Reasoning.Inference
         {
             if (Length % Pool.BlockSize != 0 || table.Count != Length / Pool.BlockSize)
                 throw new InvalidOperationException("Shared blocks can only be appended at a block boundary.");
+            if (Length + Pool.BlockSize > Pool.Config.MaxSeq)
+                throw new InvalidOperationException("Appending a shared block would exceed the model context.");
             Pool.Retain(block);
             table.Add(block);
             Length += Pool.BlockSize;
@@ -402,6 +404,8 @@ namespace OPEN_LRD.Reasoning.Inference
         {
             block = -1;
             logits = Array.Empty<float>();
+            if (tokens.Length != Pool.BlockSize)
+                throw new ArgumentException("Looked-up prefix must hold a full block of tokens.", nameof(tokens));
             if (map.TryGetValue(hash, out LinkedListNode<Entry>? node)
                 && node.Value.Parent == parent && tokens.SequenceEqual(node.Value.Tokens))
             {
@@ -421,7 +425,15 @@ namespace OPEN_LRD.Reasoning.Inference
                 {
                     // Restore into a fresh pool block. Insert retains it for the index; then drop our allocation reference.
                     int b = Pool.Allocate();
-                    Pool.RestoreBlock(kb, b);
+                    try
+                    {
+                        Pool.RestoreBlock(kb, b);
+                    }
+                    catch
+                    {
+                        Pool.Release(b);
+                        throw;
+                    }
                     Insert(hash, parent, tokens, b, kb.Logits);
                     Pool.Release(b);
                     diskHits++;

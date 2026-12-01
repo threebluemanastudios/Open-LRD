@@ -73,3 +73,6 @@ Generator/out/
 
 # Raw downloaded source datasets (third-party text, not redistributed). Fetched by Generator/fetch_*.py
 Generator/sources/
+
+# Previous Version for comparison
+Open-LRDv1.0/

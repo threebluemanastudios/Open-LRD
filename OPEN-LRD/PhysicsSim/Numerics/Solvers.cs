@@ -20,7 +20,7 @@ namespace OPEN_LRD.PhysicsSim
         /// <param name="b">Right-hand side.</param>
         /// <param name="tolerance">Stop when the residual norm is at most tolerance * ||b||, positive and finite.</param>
         /// <param name="maxIterations">Iteration cap, positive.</param>
-        /// <returns>The solve result. <see cref="CgResult.Converged"/> is false if the cap was reached.</returns>
+        /// <returns>The solve result. <see cref="CgResult.Converged"/> is false if the cap was reached or a non-finite value appeared.</returns>
         public static CgResult Solve(Func<double[], double[]> apply, double[] b, double tolerance, int maxIterations)
         {
             if (apply is null) throw new ArgumentNullException(nameof(apply));
@@ -42,13 +42,17 @@ namespace OPEN_LRD.PhysicsSim
             {
                 return new CgResult(x, 0, 0.0, true);
             }
+            if (!double.IsFinite(bNorm)) return new CgResult(x, 0, bNorm, false);
             double target = tolerance * bNorm;
+            if (!double.IsFinite(target)) return new CgResult(x, 0, target, false);
 
             for (int it = 0; it < maxIterations; it++)
             {
-                if (Math.Sqrt(rr) <= target)
+                double residual = Math.Sqrt(rr);
+                if (!double.IsFinite(residual)) return new CgResult(x, it, residual, false);
+                if (residual <= target)
                 {
-                    return new CgResult(x, it, Math.Sqrt(rr), true);
+                    return new CgResult(x, it, residual, true);
                 }
                 double[] ap = apply(p);
                 if (ap is null || ap.Length != n) throw new InvalidOperationException("Operator returned a vector of the wrong length.");
@@ -56,9 +60,10 @@ namespace OPEN_LRD.PhysicsSim
                 if (!(pap > 0.0) || !double.IsFinite(pap))
                 {
                     // Not positive definite along p, or numerical breakdown.
-                    return new CgResult(x, it, Math.Sqrt(rr), false);
+                    return new CgResult(x, it, residual, false);
                 }
                 double alpha = rr / pap;
+                if (!double.IsFinite(alpha)) return new CgResult(x, it, residual, false);
                 for (int i = 0; i < n; i++)
                 {
                     x[i] += alpha * p[i];
@@ -66,6 +71,8 @@ namespace OPEN_LRD.PhysicsSim
                 }
                 double rrNew = Dot(r, r);
                 double beta = rrNew / rr;
+                if (!double.IsFinite(rrNew) || !double.IsFinite(beta))
+                    return new CgResult(x, it + 1, Math.Sqrt(rrNew), false);
                 for (int i = 0; i < n; i++)
                 {
                     p[i] = r[i] + beta * p[i];
@@ -73,7 +80,7 @@ namespace OPEN_LRD.PhysicsSim
                 rr = rrNew;
             }
             double finalNorm = Math.Sqrt(rr);
-            return new CgResult(x, maxIterations, finalNorm, finalNorm <= target);
+            return new CgResult(x, maxIterations, finalNorm, double.IsFinite(finalNorm) && finalNorm <= target);
         }
 
         private static double Dot(double[] a, double[] b)

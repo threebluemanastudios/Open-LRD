@@ -5155,16 +5155,22 @@ namespace OPEN_LRD
         /// Applies one observed outcome y in [0, 1] to the selected path. Each path weight moves in logit space by
         /// -learningRate * dL/dz, with L = 1/2 (c - y)^2. Each assertion's penalty then gets +PenaltyStep if y is below
         /// PenaltyThreshold, or is multiplied by PenaltyDecay otherwise. All weight and cost changes are staged in one
-        /// batch and committed together.
+        /// batch and committed together. The result includes the predicted post-update loss and updated weights.
         /// </summary>
+        /// <param name="sourceNodeId">Start node for path search.</param>
+        /// <param name="targetNodeId">Target node for path search.</param>
+        /// <param name="observedOutcome">Observed outcome in [0, 1].</param>
+        /// <param name="learningRate">Finite positive learning rate.</param>
+        /// <param name="options">Path-search and penalty options.</param>
+        /// <exception cref="ArgumentOutOfRangeException">The outcome or learning rate is invalid.</exception>
         public LinkFeedbackResult ApplyOutcomeFeedback(Guid sourceNodeId, Guid targetNodeId, double observedOutcome,
             double learningRate, LinkLearningOptions options)
         {
             ArgumentNullException.ThrowIfNull(options);
             if (!double.IsFinite(observedOutcome) || observedOutcome < 0.0 || observedOutcome > 1.0)
                 throw new ArgumentOutOfRangeException(nameof(observedOutcome), "Outcome must be finite and in [0, 1].");
-            if (!double.IsFinite(learningRate) || learningRate < 0.0)
-                throw new ArgumentOutOfRangeException(nameof(learningRate), "Learning rate must be finite and non-negative.");
+            if (!double.IsFinite(learningRate) || learningRate <= 0.0)
+                throw new ArgumentOutOfRangeException(nameof(learningRate), "Learning rate must be finite and positive.");
 
             return GraphSynchronization.Execute(() =>
             {
@@ -5174,7 +5180,7 @@ namespace OPEN_LRD
                 LinkPathSearchResult search = FindBestLinkPath(sourceNodeId, targetNodeId, options);
                 if (search.Best == null)
                 {
-                    return new LinkFeedbackResult(false, search, 0.0, 0.0);
+                    return new LinkFeedbackResult(false, search, 0.0, 0.0, 0.0, new Dictionary<Guid, double>());
                 }
 
                 // Confidence and loss report the selected path. Every tied path gets its gradient applied;
@@ -5205,10 +5211,17 @@ namespace OPEN_LRD
                     }
                 }
 
+                Dictionary<Guid, double> newWeights = new Dictionary<Guid, double>(newLogits.Count);
+                foreach (KeyValuePair<Guid, double> entry in newLogits)
+                    newWeights[entry.Key] = LinkLearningMath.Sigmoid(entry.Value);
+                double[] updatedBestWeights = best.AssertionIds.Select(assertionId => newWeights[assertionId]).ToArray();
+                double predictedLossAfter = LinkLearningMath.Loss(
+                    LinkLearningMath.PathConfidence(updatedBestWeights), observedOutcome);
+
                 using LRD_Core.ReasoningWriteBatch batch = BeginReasoningWriteBatch();
                 foreach (KeyValuePair<Guid, double> entry in newLogits)
                 {
-                    batch.StageLinkWeightUpdate(entry.Key, LinkLearningMath.Sigmoid(entry.Value), newCosts[entry.Key]);
+                    batch.StageLinkWeightUpdate(entry.Key, newWeights[entry.Key], newCosts[entry.Key]);
                 }
                 FeedbackBeforeCommitHook?.Invoke();
                 batch.Commit();
@@ -5217,7 +5230,7 @@ namespace OPEN_LRD
                 {
                     LinkLogits[entry.Key] = entry.Value;
                 }
-                return new LinkFeedbackResult(true, search, confidence, loss);
+                return new LinkFeedbackResult(true, search, confidence, loss, predictedLossAfter, newWeights);
             });
         }
 
@@ -5493,16 +5506,14 @@ namespace OPEN_LRD
                     }
                     return false;
                 }
-                // The assertion no longer exists, so its learning state goes with it.
-                if (!LinksByAssertionId.ContainsKey(assertionId))
-                {
-                    LinkLogits.Remove(assertionId);
-                    LinkCosts.Remove(assertionId);
-                }
+                RemoveLinkLearningStateIfOrphaned(assertionId);
                 RecalculateAllNodePresentationsInternal();
                 return true;
             });
         }
+
+        /// <summary>Test seam: when true for a link, simulates a removal failure before mutating that link.</summary>
+        internal Func<NodeLink, bool>? RemoveTrustedLinkInternalFailureHook { get; set; }
 
         /// <summary>
         /// Returns the logit for an assertion's stored weight. The cached value is used only if it still
@@ -6901,6 +6912,7 @@ namespace OPEN_LRD
 
         private bool RemoveTrustedLinkInternal(NodeLink identity)
         {
+            if (RemoveTrustedLinkInternalFailureHook?.Invoke(identity) == true) return false;
             if (!TrustedLinkKeys.Contains(identity) ||
                 !TrustedOutgoingLinks.TryGetValue(identity.SourceNodeId, out List<NodeLink>? outgoing) ||
                 !TrustedIncomingLinks.TryGetValue(identity.TargetNodeId, out List<NodeLink>? incoming))
@@ -6918,8 +6930,16 @@ namespace OPEN_LRD
             incoming.Remove(removed);
             if (outgoing.Count == 0) TrustedOutgoingLinks.Remove(identity.SourceNodeId);
             if (incoming.Count == 0) TrustedIncomingLinks.Remove(identity.TargetNodeId);
+            RemoveLinkLearningStateIfOrphaned(removed.Provenance.AssertionId);
             _graphEpoch = checked(_graphEpoch + 1);
             return true;
+        }
+
+        private void RemoveLinkLearningStateIfOrphaned(Guid assertionId)
+        {
+            if (LinksByAssertionId.ContainsKey(assertionId)) return;
+            LinkLogits.Remove(assertionId);
+            LinkCosts.Remove(assertionId);
         }
 
         private static bool ShouldStoreReverse(NodeRelationType relationType) =>

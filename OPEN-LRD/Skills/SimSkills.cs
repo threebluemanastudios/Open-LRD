@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using OPEN_LRD.PhysicsSim.Bridge;
 using OPEN_LRD.PhysicsSim.Headless;
 using OPEN_LRD.PhysicsSim.Output;
 
@@ -70,6 +71,7 @@ namespace OPEN_LRD.Skills
 
         /// <summary>
         /// Runs a simulation from a configuration file and returns the result file path, relative to the fixed output root.
+        /// Configurations with a graphDir resolve custom pair laws from that graph and record the run there.
         /// </summary>
         /// <param name="configName">File name of a JSON run configuration in <c>sim-configs</c> next to the executable.</param>
         /// <returns>Path of the written result file, relative to the output root.</returns>
@@ -82,7 +84,10 @@ namespace OPEN_LRD.Skills
                 throw new ArgumentException("Config must be a plain file name ending in .json.", nameof(configName));
             string configPath = Path.Combine(ConfigDirectory(), configName);
             if (!File.Exists(configPath)) throw new FileNotFoundException("Config file not found.", configName);
-            SimRunResult result = SimRunner.Run(configPath, root);
+            SimConfig config = SimRunner.LoadConfig(configPath);
+            SimRunResult result = config.GraphDir is null
+                ? SimRunner.RunConfig(config, root, lawLookup: null)
+                : SimGraphBridge.RunWithGraph(config, root);
             return Path.GetRelativePath(root, result.FilePath).Replace('\\', '/');
         }
 

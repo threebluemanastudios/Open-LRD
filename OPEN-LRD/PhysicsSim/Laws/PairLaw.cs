@@ -34,21 +34,25 @@ namespace OPEN_LRD.PhysicsSim
     {
         /// <summary>
         /// Relative mismatch between F(r) and -dU/dr at one separation.
-        /// Returns |F + dU/dr| / max(|F|, |dU/dr|), or 0 when both are exactly zero.
+        /// Returns |F + dU/dr| / max(|F|, |dU/dr|), 0 when both are exactly zero, or NaN if a result is non-finite.
         /// </summary>
         /// <param name="law">Law to check. Must not be null.</param>
         /// <param name="r">Separation, strictly positive and finite.</param>
         /// <param name="m1">Property of the first body.</param>
         /// <param name="m2">Property of the second body.</param>
-        /// <returns>Relative mismatch, non-negative and finite.</returns>
+        /// <returns>Relative mismatch, non-negative and finite, or NaN for a non-finite law result.</returns>
         public static double RelativeMismatch(IPairLaw law, double r, double m1, double m2)
         {
             if (law is null) throw new ArgumentNullException(nameof(law));
             if (!double.IsFinite(r) || r <= 0.0) throw new ArgumentOutOfRangeException(nameof(r));
 
             double h = 1e-5 * r;
-            double dUdr = (law.Potential(r + h, m1, m2) - law.Potential(r - h, m1, m2)) / (2.0 * h);
+            double above = law.Potential(r + h, m1, m2);
+            double below = law.Potential(r - h, m1, m2);
+            double dUdr = (above - below) / (2.0 * h);
             double f = law.Force(r, m1, m2);
+            if (!double.IsFinite(above) || !double.IsFinite(below) || !double.IsFinite(dUdr) || !double.IsFinite(f))
+                return double.NaN;
             double scale = Math.Max(Math.Abs(f), Math.Abs(dUdr));
             if (scale == 0.0) return 0.0;
             return Math.Abs(f + dUdr) / scale;
@@ -74,6 +78,11 @@ namespace OPEN_LRD.PhysicsSim
             foreach (double r in radii)
             {
                 double mismatch = RelativeMismatch(law, r, m1, m2);
+                if (!double.IsFinite(mismatch))
+                {
+                    throw new InvalidOperationException(
+                        $"Law '{law.Name}' produced a non-finite consistency result at r = {r:G6}.");
+                }
                 if (mismatch > relTolerance)
                 {
                     throw new InvalidOperationException(

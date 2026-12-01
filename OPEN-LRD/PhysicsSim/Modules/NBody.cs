@@ -270,28 +270,34 @@ namespace OPEN_LRD.PhysicsSim
             double rs = softenedDistance(r);
             force = law.Force(rs, massI, massJ);
             potential = law.Potential(rs, massI, massJ);
-            if (!double.IsFinite(cutoff)) return;
-
-            double rcs = softenedDistance(cutoff);
-            if (cutoffMode == CutoffMode.SmoothedForce)
+            if (double.IsFinite(cutoff))
             {
-                // V = S U, so F_sw = S F - S' U, with S the switch evaluated at the softened distance.
-                double s = SwitchValue(rs, rcs, out double ds);
-                force = s * force - ds * potential;
-                potential *= s;
-                return;
+                double rcs = softenedDistance(cutoff);
+                if (cutoffMode == CutoffMode.SmoothedForce)
+                {
+                    // V = S U, so F_sw = S F - S' U, with S the switch evaluated at the softened distance.
+                    double s = SwitchValue(rs, rcs, out double ds);
+                    force = s * force - ds * potential;
+                    potential *= s;
+                }
+                else
+                {
+                    double uc = law.Potential(rcs, massI, massJ);
+                    if (cutoffMode == CutoffMode.PotentialShift)
+                    {
+                        potential -= uc;
+                    }
+                    else
+                    {
+                        double fc = law.Force(rcs, massI, massJ);
+                        force -= fc;
+                        potential = potential - uc + fc * (rs - rcs);
+                    }
+                }
             }
 
-            double uc = law.Potential(rcs, massI, massJ);
-            if (cutoffMode == CutoffMode.PotentialShift)
-            {
-                potential -= uc;
-                return;
-            }
-
-            double fc = law.Force(rcs, massI, massJ);
-            force -= fc;
-            potential = potential - uc + fc * (rs - rcs);
+            if (!double.IsFinite(force) || !double.IsFinite(potential))
+                throw new SimulationException($"Law '{law.Name}' produced a non-finite pair result at r = {r:G17} (softened rs = {rs:G17}).");
         }
 
         /// <summary>

@@ -260,9 +260,32 @@ namespace OPEN_LRD.PhysicsSim.Headless
             string? graphDir = dto.GraphDir;
             if (graphDir is not null && (string.IsNullOrWhiteSpace(graphDir) || Path.IsPathRooted(graphDir)))
                 throw new SimConfigException("'graphDir' must be a non-empty relative path.");
+            if (graphDir is not null && IsSameOrNested(ResolveUnderProbeRoot(outputDir, "outputDir"),
+                    ResolveUnderProbeRoot(graphDir, "graphDir")))
+                throw new SimConfigException("'outputDir' and 'graphDir' must be disjoint directories.");
 
             return new SimConfig(module, dimensions, dt, steps, seed, outputDir, runName, format,
                 diagnosticsEvery, softening, pairForce, particles.AsReadOnly(), graphDir);
         }
+
+        private static string ResolveUnderProbeRoot(string relative, string field)
+        {
+            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "sim-root-probe")));
+            string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(root, relative)));
+            string prefix = root + Path.DirectorySeparatorChar;
+            if (!full.StartsWith(prefix, PathComparison))
+                throw new SimConfigException($"'{field}' resolves outside the output root.");
+            return full;
+        }
+
+        private static bool IsSameOrNested(string first, string second)
+        {
+            if (string.Equals(first, second, PathComparison)) return true;
+            return second.StartsWith(first + Path.DirectorySeparatorChar, PathComparison) ||
+                   first.StartsWith(second + Path.DirectorySeparatorChar, PathComparison);
+        }
+
+        private static StringComparison PathComparison => OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     }
 }

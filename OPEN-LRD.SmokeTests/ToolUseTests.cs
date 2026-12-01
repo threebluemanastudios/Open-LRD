@@ -116,8 +116,10 @@ namespace OPEN_LRD.SmokeTests
             string call = "<tool_call>{\"name\":\"SymbolicSkills.Simplify\",\"args\":{\"expression\":\"x+x\"}}</tool_call>@";
             ScriptedModel model = new ScriptedModel(new[] { call, "S-OUT@" }, 4096);
             RcDecoder decoder = new RcDecoder(model, new BpeTokenizer(Array.Empty<(int, int)>()),
-                new RcConfig(1, 400, 40, null, 0.7, 0.8), new RcPrompts("t", "R:", "S:"), BuildGate(), new ToolRunner(Allow(AllowJson)));
-            decoder.Run("problem", 1);
+                new RcConfig(1, 400, 40, null, 0.7, 0.8),
+                new RcPrompts("t", "R:{curr_summary}\n{problem}", "S:{existing_summary}\n{reasoning}\n{problem}"),
+                BuildGate(), new ToolRunner(Allow(AllowJson)));
+            decoder.Run("problem@", 1);
             string summaryContext = model.Contexts.First(c => c.Contains("S:"));
             Assert(summaryContext.Contains("<tool_result id=\"1\">"), "summary context contains the tool result. Contexts: " + string.Join(" || ", model.Contexts.Select(c => c.Replace("\n", "/"))));
             Assert(summaryContext.Contains("\"ok\":true"), "result reports success");
@@ -128,8 +130,10 @@ namespace OPEN_LRD.SmokeTests
             string call = "<tool_call>{\"name\":\"SymbolicSkills.Simplify\",\"args\":{\"expression\":\"x+x\"}}</tool_call>@";
             ScriptedModel model = new ScriptedModel(new[] { call, "S-OUT@" }, 4096);
             RcDecoder decoder = new RcDecoder(model, new BpeTokenizer(Array.Empty<(int, int)>()),
-                new RcConfig(1, 400, 40, null, 0.7, 0.8), new RcPrompts("t", "R:", "S:"), BuildGate());
-            decoder.Run("problem", 1);
+                new RcConfig(1, 400, 40, null, 0.7, 0.8),
+                new RcPrompts("t", "R:{curr_summary}\n{problem}", "S:{existing_summary}\n{reasoning}\n{problem}"),
+                BuildGate());
+            decoder.Run("problem@", 1);
             string summaryContext = model.Contexts.First(c => c.Contains("S:"));
             Assert(!summaryContext.Contains("<tool_result"), "no runner means no results are added");
         }

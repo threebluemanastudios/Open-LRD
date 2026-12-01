@@ -48,15 +48,18 @@ namespace OPEN_LRD.SmokeTests
             Run("Atomic write leaves no temporary files (PS-1 item 10)", TestAtomicWriteNoTemp);
             Run("Expression law matches built-in gravity (PS-1 item 8)", TestExpressionLawMatchesGravity);
             Run("Expression law rejects bad text (PS-1 item 8)", TestExpressionLawRejectsBadText);
+            Run("Expression law rejects singularities at sampled radii", TestExpressionLawSampling);
             Run("Run resolves expression law through lookup and rejects unknown labels (PS-1 item 8)", TestRunWithExpressionLaw);
             Run("--sim entry returns error codes without a window (PS-1 item 13)", TestSimEntryExitCodes);
             Run("Long multi-byte node label survives disk round trip (PS-1 Option A)", TestLongLabelPersists);
             Run("Node label over the 1 MiB serializer cap fails loudly on save (PS-1 Option A)", TestOverLimitLabelFails);
             Run("Failed save over the cap leaves the previous store intact (PS-1 Option A)", TestFailedSaveKeepsStore);
             Run("Law text registers in the graph and persists (PS-1 item 8)", TestGraphLaw);
+            Run("Built-in law names cannot be registered as graph laws", TestBuiltInLawNameCollision);
             Run("Graph run records parameters and summaries as links and persists (PS-1 items 9, 11)", TestGraphRunRecordsAndPersists);
             Run("Identical runs register separately (PS-1 item 9)", TestIdenticalGraphRuns);
             Run("graphDir cannot escape the output root (PS-1 item 10)", TestGraphDirEscape);
+            Run("Graph outputDir and graphDir must be disjoint", TestGraphOutputOverlap);
         }
 
         // ---------- helpers ----------
@@ -298,6 +301,14 @@ namespace OPEN_LRD.SmokeTests
             AssertThrows<SimConfigException>(() => ExpressionPairLaw.Parse("bad-syntax", "m1*m2/(r^2\n-m1*m2/r"), "Syntax error must be rejected.");
         }
 
+        private static void TestExpressionLawSampling()
+        {
+            AssertThrows<SimConfigException>(() => ExpressionPairLaw.Parse("singular", "-1/(r-2)^2\n-1/(r-2)"),
+                "A law with a singularity at the second sampled radius must be rejected.");
+            ExpressionPairLaw valid = ExpressionPairLaw.Parse("sampled-gravity", GravityText);
+            Assert(double.IsFinite(valid.Force(2.0, 1.0, 1.0)), "Valid laws are finite at every sampled radius.");
+        }
+
         private static void TestRunWithExpressionLaw()
         {
             string dir = TempDir();
@@ -489,6 +500,25 @@ namespace OPEN_LRD.SmokeTests
             }
         }
 
+        private static void TestBuiltInLawNameCollision()
+        {
+            LRD_Core core = LRD_Core.Instance;
+            try
+            {
+                core.ResetCore();
+                core.InitializeCore();
+                AssertThrows<SimConfigException>(() => SimGraphBridge.RegisterLaw(core, "Newtonian gravity", GravityText),
+                    "The Newtonian gravity label must stay reserved.");
+                AssertThrows<SimConfigException>(() => SimGraphBridge.RegisterLaw(core, "Coulomb", GravityText),
+                    "The Coulomb label must stay reserved.");
+                SimGraphBridge.RegisterLaw(core, "newtonian gravity", GravityText);
+            }
+            finally
+            {
+                core.ResetCore();
+            }
+        }
+
         private static void TestGraphRunRecordsAndPersists()
         {
             string dir = TempDir();
@@ -513,8 +543,9 @@ namespace OPEN_LRD.SmokeTests
                 Assert(ParamLinks(core, "param|dt|0.01").Count == 1, "The dt parameter should be recorded once.");
                 Assert(ParamLinks(core, "param|pairForce|gravity-expr").Count == 1, "The law label should be recorded.");
                 Assert(ParamLinks(core, "summary|rows|21").Count == 1, "The row count summary should be recorded.");
-                Assert(links.Any(link => link.Label != null && link.Label.StartsWith("file|", StringComparison.Ordinal) && link.Label.EndsWith("g1.csv", StringComparison.Ordinal)),
-                    "The result file path should be recorded.");
+                NodeLink fileLink = links.Single(link => link.Label != null && link.Label.StartsWith("file|", StringComparison.Ordinal));
+                Assert(fileLink.Label!.EndsWith("g1.csv", StringComparison.Ordinal), "The result file path should be recorded.");
+                Assert(File.Exists(fileLink.Label.Substring("file|".Length)), "The recorded result file path should still exist after the graph save.");
                 Assert(SimGraphBridge.FindLawText(core, "gravity-expr") == GravityText, "The law should still resolve after the graph run.");
             }
             finally
@@ -566,6 +597,17 @@ namespace OPEN_LRD.SmokeTests
             {
                 Cleanup(dir);
             }
+        }
+
+        private static void TestGraphOutputOverlap()
+        {
+            AssertThrows<SimConfigException>(() => SimConfig.Parse(GraphConfig("g6", "out")),
+                "The graph directory must not equal the result directory.");
+            AssertThrows<SimConfigException>(() => SimConfig.Parse(GraphConfig("g7", "out/nested")),
+                "The graph directory must not sit inside the result directory.");
+            string nestedOutput = GraphConfig("g8").Replace("\"outputDir\": \"out\",", "\"outputDir\": \"graph/nested\",", StringComparison.Ordinal);
+            AssertThrows<SimConfigException>(() => SimConfig.Parse(nestedOutput),
+                "The result directory must not sit inside the graph directory.");
         }
 
         private static void TestSimEntryExitCodes()

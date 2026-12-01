@@ -9,8 +9,8 @@ using OPEN_LRD.Reasoning.Tools;
 namespace OPEN_LRD.Reasoning
 {
     /// <summary>
-    /// Prompts for the alternating turns (paper Eq. 5.1-5.2). The texts of I_R (paper Fig. 17) and I_S (paper Fig. 18)
-    /// are not yet extracted into the repo; callers supply them until they are added as versioned constants.
+    /// Versioned prompts for the alternating turns (paper Eq. 5.1-5.2, Appendix N figures 17 and 18). Prompt text is
+    /// rendered through <see cref="PromptTemplate"/> so every placeholder is filled at its labeled position.
     /// </summary>
     public sealed class RcPrompts
     {
@@ -173,7 +173,11 @@ namespace OPEN_LRD.Reasoning
             for (int turn = 0; turn < config.MaxTurns; turn++)
             {
                 // Reasoning turn: z_R(t) ~ pi(. | I_R, x, z_S(t-1))
-                string reasoningContext = Join(prompts.ReasoningPrompt, problem, summary);
+                string reasoningContext = PromptTemplate.Render(prompts.ReasoningPrompt, new Dictionary<string, string>
+                {
+                    ["problem"] = problem,
+                    ["curr_summary"] = summary
+                });
                 Generation reasoning = Generate(reasoningContext, config.ReasoningTokenLimit, sampler, stopOnBoxed: true, $"session {sessionId}, turn {turn} (reasoning)");
                 Guid reasoningId = Guid.NewGuid();
                 turns.Add(new RcTurn(reasoningId, RcTurnKind.Reasoning, reasoning.Text, reasoning.PromptTokens,
@@ -183,7 +187,12 @@ namespace OPEN_LRD.Reasoning
                 if (reasoning.FinishReason == "boxed") break;
 
                 // Summary turn: z_S(t) ~ pi(. | I_S, x, z_R(t), z_S(t-1)). Tool results from this turn are included.
-                string summaryContext = Join(prompts.SummaryPrompt, problem, Join(reasoning.Text, toolResults), summary);
+                string summaryContext = PromptTemplate.Render(prompts.SummaryPrompt, new Dictionary<string, string>
+                {
+                    ["problem"] = problem,
+                    ["existing_summary"] = summary,
+                    ["reasoning"] = Join(reasoning.Text, toolResults)
+                });
                 Generation summaryTurn = Generate(summaryContext, config.SummaryTokenLimit, sampler, stopOnBoxed: false, $"session {sessionId}, turn {turn} (summary)");
                 Guid summaryId = Guid.NewGuid();
                 turns.Add(new RcTurn(summaryId, RcTurnKind.Summary, summaryTurn.Text, summaryTurn.PromptTokens,
@@ -256,6 +265,7 @@ namespace OPEN_LRD.Reasoning
             return null;
         }
 
+        // Concatenates non-empty parts, used only to combine reasoning text with tool results before rendering.
         private static string Join(params string[] parts) =>
             string.Join("\n", parts.Where(part => part.Length > 0));
 
