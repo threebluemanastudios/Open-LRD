@@ -1,6 +1,8 @@
 # OPEN-LRD: Current Plan 2
 
-Scope: the remaining work in `CurrentPlan.md` after the real-model pass. Items: D22 group-32 switch (step 0), C9 quality gate, C12 link and penalty learning (separate from LoRA), C10 LoRA training, and licensing and attribution. `CurrentPlan.md` remains the record of completed work. Background decisions are in `.plans/ReasoningLayer2.md`.
+Scope: the remaining work in `CurrentPlan.md` after the real-model pass. Items: D22 group-32 switch (step 0), C9 quality gate, C12 link and penalty learning (separate from LoRA), C10 LoRA training, licensing and attribution, and GCIDE lexicon import. `CurrentPlan.md` remains the record of completed work and active core bridge items (note: `IBatchedPrefillModel` batched prompt prefill in `RcDecoder` and live `RcProgressUpdate` streaming are already completed in `CurrentPlan.md`; the Foundation Box / Node Graph / RC Knowledge Bridge is complete in Stream 4 of `CurrentPlan.md` and Pass 2 of `New_UI_Plan.md`). Background decisions are in `.plans/ReasoningLayer2.md`.
+
+Pass 2 bridge verification: Debug and Release solution builds completed with 0 warnings/errors; 445 smoke tests and 55 Desktop tests passed. Optional real-model benchmarks remained excluded.
 
 ## Decisions in force
 
@@ -214,7 +216,7 @@ Multi-word headword (contains a space):
 - One trusted sentence per headword. The sentence's words are the space-separated tokens, each a trusted word (single-word or punctuation-token rule above).
 - Whitespace and punctuation between headwords are not separate entries; they are carried in the sentence structure only where the token rule requires it.
 
-Part of speech: map GCIDE `<pos>` to `PartOfSpeech`. The mapping is listed in the manifest. Entries whose class has no clear mapping get a stated default (for example `prop. n.` maps to Noun; `imp. & p. p.` and similar participle forms map to Verb). Entries with no `<pos>` use Unknown and are not trusted as words, since `CanTrustWord` requires a final classification; they are counted and reported.
+Part of speech: map GCIDE `<pos>` to `PartOfSpeech` (note: `PartOfSpeech` is being extended in `CurrentPlan.md` Stream 4 KB-1 with `Whitespace`, `Image`, `Audio`, `Video`, `Model`, and `Punctuation` appended after `Unknown = 10`, with `Function` reserved for mathematical function representations and `Punctuation` for sentence structure). The mapping is listed in the manifest. Entries whose class has no clear mapping get a stated default (for example `prop. n.` maps to Noun; `imp. & p. p.` and similar participle forms map to Verb). Entries with no `<pos>` use Unknown and are not trusted as words, since `CanTrustWord` requires a final classification; they are counted and reported.
 
 Definitions with entities or markup (`<qex>`, `<sn>`, `<source>`): strip the markup to plain text before storing. Record the stripping rule in the manifest. The raw entry is not stored.
 

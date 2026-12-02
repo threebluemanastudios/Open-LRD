@@ -73,6 +73,7 @@ namespace OPEN_LRD.SmokeTests
             NodeDerivationTests.RunAll();
             CoreDiskStreamingTests.RunAll();
             FoundationHardeningTests.RunAll();
+            Pass2Step8Tests.RunAll();
             SmokeHarnessTests.RunAll();
             ToolFileParsingTests.RunAll();
             AlgebraTests.RunAll();
@@ -116,6 +117,7 @@ namespace OPEN_LRD.SmokeTests
             ReasoningInferenceTests.RunAll();
             PromptRenderingTests.RunAll();
             RcDecoderTests.RunAll();
+            RepetitionGuardTests.RunAll();
             OutputGateTests.RunAll();
 
             Console.WriteLine($"{passed} passed, {failed} failed");

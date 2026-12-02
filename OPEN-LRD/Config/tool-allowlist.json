@@ -10,6 +10,11 @@
     { "function": "SymbolicSkills.EvaluateAt", "writesFiles": false, "maxCallsPerRun": 500 },
     { "function": "SymbolicSkills.PolynomialCoefficients", "writesFiles": false, "maxCallsPerRun": 200 },
     { "function": "SimSkills.RunSimulation", "writesFiles": true, "maxCallsPerRun": 10 },
-    { "function": "SimSkills.ReadResultSummary", "writesFiles": false, "maxCallsPerRun": 50 }
+    { "function": "SimSkills.ReadResultSummary", "writesFiles": false, "maxCallsPerRun": 50 },
+    { "function": "KnowledgeSkills.SearchSentences", "writesFiles": false, "maxCallsPerRun": 20 },
+    { "function": "KnowledgeSkills.GetGroupSentences", "writesFiles": false, "maxCallsPerRun": 20 },
+    { "function": "KnowledgeSkills.SearchGraphNodes", "writesFiles": false, "maxCallsPerRun": 20 },
+    { "function": "KnowledgeSkills.GetNodeLinks", "writesFiles": false, "maxCallsPerRun": 20 },
+    { "function": "KnowledgeSkills.FindBestGraphPath", "writesFiles": false, "maxCallsPerRun": 10 }
   ]
 }

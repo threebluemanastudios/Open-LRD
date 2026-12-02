@@ -27,6 +27,32 @@ namespace OPEN_LRD.Reasoning
             return names;
         }
 
+        /// <summary>
+        /// Renders the template, but first removes the whole "### HEADER" section of any placeholder whose value is empty.
+        /// This keeps empty context (for example, no previous summary on the first RC turn) from appearing as a blank section.
+        /// </summary>
+        public static string RenderSkippingEmpty(string template, IReadOnlyDictionary<string, string> values)
+        {
+            ArgumentNullException.ThrowIfNull(template);
+            ArgumentNullException.ThrowIfNull(values);
+            string text = template;
+            var kept = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, string> kv in values)
+            {
+                if (kv.Value.Length == 0)
+                {
+                    var section = new Regex(@"(?m)^### [^\r\n]*\r?\n\{" + Regex.Escape(kv.Key) + @"\}\r?\n(\r?\n)?");
+                    if (section.IsMatch(text))
+                    {
+                        text = section.Replace(text, string.Empty, 1);
+                        continue;
+                    }
+                }
+                kept[kv.Key] = kv.Value;
+            }
+            return Render(text, kept);
+        }
+
         /// <summary>Renders the template with the given values.</summary>
         /// <param name="template">Template text.</param>
         /// <param name="values">Placeholder values.</param>

@@ -14,6 +14,19 @@ using OPEN_LRD.Persistence;
 
 namespace OPEN_LRD
 {
+    /// <summary>Immutable normalized position statistics for staged occurrences of one foundation target.</summary>
+    /// <param name="MatchingSentenceCount">Number of staged sentences containing the target.</param>
+    /// <param name="OccurrenceCount">Total target occurrences in those sentences.</param>
+    /// <param name="AverageWordPosition">Mean per-sentence mean normalized word position.</param>
+    /// <param name="AverageSentencePosition">Mean normalized corpus-sentence position.</param>
+    /// <param name="AverageSpread">Mean normalized distance between first and last occurrence.</param>
+    public sealed record StagedSenseMetrics(
+        int MatchingSentenceCount,
+        int OccurrenceCount,
+        double AverageWordPosition,
+        double AverageSentencePosition,
+        double AverageSpread);
+
     /// <summary>Owns the graph, runtime registries, conversations, and persistence hooks.</summary>
     internal class LRD_Core
     {
@@ -975,6 +988,61 @@ namespace OPEN_LRD
             });
         }
 
+        /// <summary>Returns a deterministic, paged snapshot of canonical trusted foundation target identifiers.</summary>
+        public List<Guid> GetTrustedTargetIds(NodeTargetKind kind, int? limit = null, int offset = 0)
+        {
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureCoreInitialized();
+                if (!Enum.IsDefined(kind)) throw new ArgumentOutOfRangeException(nameof(kind));
+                ValidatePaging(limit, offset);
+                IEnumerable<Guid> query = TrustedNodeByTargetIndex
+                    .Where(entry => entry.Key.Kind == kind)
+                    .Select(entry => entry.Key.TargetId)
+                    .OrderBy(id => id);
+                if (offset > 0) query = query.Skip(offset);
+                if (limit.HasValue) query = query.Take(limit.Value);
+                return query.ToList();
+            });
+        }
+
+        /// <summary>Returns staged symbol identifiers in deterministic order.</summary>
+        public List<Guid> GetUntrustedSymbolIds(int? limit = null, int offset = 0) =>
+            GetSortedUntrustedIds(UntrustedSymbolDictionary.Keys, limit, offset);
+
+        /// <summary>Returns staged word identifiers in deterministic order.</summary>
+        public List<Guid> GetUntrustedWordIds(int? limit = null, int offset = 0) =>
+            GetSortedUntrustedIds(UntrustedWordDictionary.Keys, limit, offset);
+
+        /// <summary>Returns staged sentence identifiers in deterministic order.</summary>
+        public List<Guid> GetUntrustedSentenceIds(int? limit = null, int offset = 0) =>
+            GetSortedUntrustedIds(UntrustedSentenceDictionary.Keys, limit, offset);
+
+        /// <summary>Returns trusted sense identifiers, including disk-paged records, in deterministic order.</summary>
+        public List<Guid> GetTrustedSenseIds(int? limit = null, int offset = 0) =>
+            GetTrustedTargetIds(NodeTargetKind.Sense, limit, offset);
+
+        /// <summary>Returns trusted usage identifiers, including disk-paged records, in deterministic order.</summary>
+        public List<Guid> GetTrustedUsageIds(int? limit = null, int offset = 0) =>
+            GetTrustedTargetIds(NodeTargetKind.Usage, limit, offset);
+
+        /// <summary>Returns registered text conversation identifiers in deterministic order.</summary>
+        public List<Guid> GetTextConversationIds(int? limit = null, int offset = 0) =>
+            GetSortedUntrustedIds(TextConversationDictionary.Keys, limit, offset);
+
+        private List<Guid> GetSortedUntrustedIds(IEnumerable<Guid> ids, int? limit, int offset)
+        {
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureCoreInitialized();
+                ValidatePaging(limit, offset);
+                IEnumerable<Guid> query = ids.OrderBy(id => id);
+                if (offset > 0) query = query.Skip(offset);
+                if (limit.HasValue) query = query.Take(limit.Value);
+                return query.ToList();
+            });
+        }
+
         /// <summary>Returns a deterministically ordered snapshot of trusted node identifiers with optional kind filtering and paging.</summary>
         public List<Guid> GetTrustedNodeIds(NodeTargetKind? kindFilter = null, int? limit = null, int offset = 0)
         {
@@ -1264,6 +1332,28 @@ namespace OPEN_LRD
                 Dictionary<Guid, NodeDerivationSnapshot> snapshots = BuildNodeDerivationSnapshots();
                 return NodeLayoutCalculator.Calculate(snapshots, DeriveNodeSizes(snapshots),
                     SplitNodePresentationKinds, _nodeLayoutOptions);
+            });
+        }
+
+        /// <summary>Returns an isolated snapshot of virtual spoke bounds and node bucket assignments.</summary>
+        internal NodeLayoutSnapshot GetNodeLayoutSnapshot(
+            IReadOnlyDictionary<Guid, NodeDerivationSnapshot>? snapshots = null)
+        {
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureCoreInitialized();
+                snapshots ??= BuildNodeDerivationSnapshots();
+                return new NodeLayoutSnapshot(NodeLayoutCalculator.Calculate(
+                    snapshots, DeriveNodeSizes(snapshots), SplitNodePresentationKinds, _nodeLayoutOptions));
+            });
+        }
+
+        internal IReadOnlyDictionary<Guid, NodeDerivationSnapshot> GetNodeDerivationSnapshots()
+        {
+            return GraphSynchronization.Execute<IReadOnlyDictionary<Guid, NodeDerivationSnapshot>>(() =>
+            {
+                EnsureCoreInitialized();
+                return BuildNodeDerivationSnapshots();
             });
         }
 
@@ -1708,6 +1798,104 @@ namespace OPEN_LRD
             return text.ToString();
         }
 
+        /// <summary>
+        /// Reconstructs a trusted or staged word by concatenating its symbol characters in their stored order.
+        /// No separators are inserted. Returns an empty string when the word does not exist.
+        /// </summary>
+        public string ReconstructWordText(Guid wordId)
+        {
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureCoreInitialized();
+                WordBox? word = GetTrustedWordBox(wordId) ??
+                    (UntrustedWordDictionary.TryGetValue(wordId, out WordBox? staged) ? staged : null);
+                return word == null ? string.Empty : GetTextFromWordBox(word, includeUntrustedSymbols: true);
+            });
+        }
+
+        /// <summary>
+        /// Exactly reconstructs a trusted or staged sentence by concatenating reconstructed words in stored order.
+        /// Whitespace and punctuation must therefore be represented by their own words/symbols; no spaces are added.
+        /// Returns an empty string when the sentence does not exist.
+        /// </summary>
+        public string ReconstructSentenceText(Guid sentenceId)
+        {
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureCoreInitialized();
+                SentenceBox? sentence = GetTrustedSentenceBox(sentenceId) ??
+                    (UntrustedSentenceDictionary.TryGetValue(sentenceId, out SentenceBox? staged) ? staged : null);
+                if (sentence == null) return string.Empty;
+                System.Text.StringBuilder text = new System.Text.StringBuilder();
+                foreach (Guid wordId in sentence.GetWords() ?? new List<Guid>())
+                {
+                    text.Append(ReconstructWordText(wordId));
+                }
+                return text.ToString();
+            });
+        }
+
+        /// <summary>
+        /// Calculates staged occurrence metrics for a Symbol, Word, or Sentence target. Staged sentences are ordered by
+        /// sentence GUID, with corpus positions i/(N-1) (or 0 when N=1). Within each matching sentence, each matching
+        /// word occurrence has position j/(W-1) (or 0 when W=1); AverageWordPosition averages the per-sentence means,
+        /// and AverageSpread averages (lastJ-firstJ)/(W-1). A Sentence target has word position and spread 0.
+        /// Empty results contain zero counts and zero metrics. All normalized values are in [0,1].
+        /// </summary>
+        public StagedSenseMetrics CalculateStagedSenseMetrics(Guid targetId, NodeTargetKind targetKind)
+        {
+            if (targetKind != NodeTargetKind.Symbol && targetKind != NodeTargetKind.Word && targetKind != NodeTargetKind.Sentence)
+                throw new ArgumentOutOfRangeException(nameof(targetKind), "Staged sense metrics support Symbol, Word, and Sentence targets.");
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureCoreInitialized();
+                List<SentenceBox> sentences = UntrustedSentenceDictionary
+                    .OrderBy(entry => entry.Key)
+                    .Select(entry => entry.Value)
+                    .ToList();
+                int sentenceDenominator = Math.Max(1, sentences.Count - 1);
+                var matches = new List<(double WordPosition, double SentencePosition, double Spread, int Occurrences)>();
+                for (int sentenceIndex = 0; sentenceIndex < sentences.Count; sentenceIndex++)
+                {
+                    List<Guid> words = sentences[sentenceIndex].GetWords() ?? new List<Guid>();
+                    List<int> positions = new List<int>();
+                    if (targetKind == NodeTargetKind.Sentence)
+                    {
+                        if (sentences[sentenceIndex].GetSentenceID() == targetId) positions.Add(0);
+                    }
+                    else
+                    {
+                        for (int wordIndex = 0; wordIndex < words.Count; wordIndex++)
+                        {
+                            bool match = targetKind == NodeTargetKind.Word && words[wordIndex] == targetId;
+                            if (targetKind == NodeTargetKind.Symbol &&
+                                GetWordByGuid(words[wordIndex])?.GetSymbols()?.Contains(targetId) == true)
+                            {
+                                match = true;
+                            }
+                            if (match) positions.Add(wordIndex);
+                        }
+                    }
+                    if (positions.Count == 0) continue;
+                    int wordDenominator = Math.Max(1, words.Count - 1);
+                    double spread = targetKind == NodeTargetKind.Sentence
+                        ? 0.0
+                        : (positions.Max() - positions.Min()) / (double)wordDenominator;
+                    double wordPosition = targetKind == NodeTargetKind.Sentence
+                        ? 0.0
+                        : positions.Average(position => position / (double)wordDenominator);
+                    matches.Add((wordPosition, sentenceIndex / (double)sentenceDenominator, spread, positions.Count));
+                }
+                if (matches.Count == 0) return new StagedSenseMetrics(0, 0, 0.0, 0.0, 0.0);
+                return new StagedSenseMetrics(
+                    matches.Count,
+                    matches.Sum(match => match.Occurrences),
+                    matches.Average(match => match.WordPosition),
+                    matches.Average(match => match.SentencePosition),
+                    matches.Average(match => match.Spread));
+            });
+        }
+
         /// <summary>Disposes any attached disk store and clears all trusted and untrusted registries, indexes, and conversations.</summary>
         public void ClearAllDictionaries()
         {
@@ -2005,6 +2193,74 @@ namespace OPEN_LRD
                     return true;
                 }
                 return false;
+            });
+        }
+
+        /// <summary>Replaces a staged symbol's null/default sense placeholder after validating the new sense.</summary>
+        public bool UpdateUntrustedSymbol(Guid symbolId, Guid senseId)
+        {
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureMutableStorageMode();
+                if (!UntrustedSymbolDictionary.TryGetValue(symbolId, out SymbolBox? symbol) || !HasTrustedSense(senseId)) return false;
+                Guid? current = symbol.GetSenseID();
+                if (current.HasValue && current.Value != DefaultSenseId) return false;
+                symbol.SetSenseID(senseId);
+                RecalculateAllNodePresentationsInternal();
+                return true;
+            });
+        }
+
+        /// <summary>
+        /// Replaces all staged word classification placeholders in one prevalidated operation. Existing non-placeholder
+        /// classifications are immutable; no field is changed when any supplied classification is invalid.
+        /// </summary>
+        public bool UpdateUntrustedWord(Guid wordId, Guid senseId, Guid usageId, PartOfSpeech partOfSpeech)
+        {
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureMutableStorageMode();
+                if (!UntrustedWordDictionary.TryGetValue(wordId, out WordBox? word) ||
+                    !HasTrustedSense(senseId) || usageId == DefaultUsageId || !TrustedUsageDictionary.ContainsKey(usageId) ||
+                    !Enum.IsDefined(partOfSpeech) || partOfSpeech == PartOfSpeech.Unknown)
+                {
+                    return false;
+                }
+                Guid? currentSense = word.GetSenseID();
+                Guid? currentUsage = word.GetUsageID();
+                PartOfSpeech? currentPos = word.GetPartOfSpeech();
+                if ((currentSense.HasValue && currentSense.Value != DefaultSenseId && currentSense.Value != senseId) ||
+                    (currentUsage.HasValue && currentUsage.Value != DefaultUsageId && currentUsage.Value != usageId) ||
+                    (currentPos.HasValue && currentPos.Value != PartOfSpeech.Unknown && currentPos.Value != partOfSpeech))
+                {
+                    return false;
+                }
+
+                if (!currentSense.HasValue || currentSense.Value == DefaultSenseId) word.SetSenseID(senseId);
+                if (!currentUsage.HasValue || currentUsage.Value == DefaultUsageId) word.SetUsageID(usageId);
+                if (!currentPos.HasValue || currentPos.Value == PartOfSpeech.Unknown) word.SetPartOfSpeech(partOfSpeech);
+                RecalculateAllNodePresentationsInternal();
+                return true;
+            });
+        }
+
+        /// <summary>Replaces a staged sentence's null/default sense placeholder and atomically refreshes its identity index.</summary>
+        public bool UpdateUntrustedSentence(Guid sentenceId, Guid senseId)
+        {
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureMutableStorageMode();
+                if (!UntrustedSentenceDictionary.TryGetValue(sentenceId, out SentenceBox? sentence) || !HasTrustedSense(senseId)) return false;
+                Guid? current = sentence.GetSenseID();
+                if ((current.HasValue && current.Value != DefaultSenseId) ||
+                    WouldConflictUntrustedSentenceIdentity(sentenceId, sentence, null, senseId))
+                {
+                    return false;
+                }
+                sentence.SetSenseID(senseId);
+                ReindexUntrustedSentence(sentenceId, sentence);
+                RecalculateAllNodePresentationsInternal();
+                return true;
             });
         }
 
@@ -2907,6 +3163,57 @@ namespace OPEN_LRD
             });
         }
 
+
+        /// <summary>
+        /// Resolves or promotes a staged sentence subgraph and adds its canonical sentence to a trusted group.
+        /// The group and every sentence/word/symbol classification are prevalidated before mutation, so normal
+        /// validation failures (missing dependencies, placeholders, or an existing group membership) make no changes.
+        /// Existing canonical membership is idempotent success. This is not a general rollback guarantee: an unexpected
+        /// graph/index exception after promotion has begun is not rolled back by this convenience operation.
+        /// </summary>
+        /// <returns>The canonical trusted sentence identifier, or null when prevalidation or promotion fails.</returns>
+        public Guid? ResolveOrPromoteUntrustedSentenceAndAddToTrustedGroup(Guid sentenceId, Guid groupId)
+        {
+            return GraphSynchronization.Execute<Guid?>(() =>
+            {
+                EnsureMutableStorageMode();
+                if (!TrustedGroupDictionary.TryGetValue(groupId, out GroupBox? group)) return null;
+                if (TrustedSentenceDictionary.ContainsKey(sentenceId))
+                    return group.ContainsSentence(sentenceId) || AddSentenceToTrustedGroupInternal(groupId, sentenceId, true)
+                        ? sentenceId : null;
+                if (!UntrustedSentenceDictionary.TryGetValue(sentenceId, out SentenceBox? sentence) ||
+                    !sentence.HasCompleteIdentity || !HasTrustedSense(sentence.GetSenseID()))
+                {
+                    return null;
+                }
+
+                foreach (Guid wordId in (sentence.GetWords() ?? new List<Guid>()).Distinct())
+                {
+                    if (TrustedWordDictionary.ContainsKey(wordId)) continue;
+                    if (!UntrustedWordDictionary.TryGetValue(wordId, out WordBox? word) ||
+                        !word.HasCompleteIdentity || !HasFinalWordClassification(word.GetSenseID(), word.GetUsageID(), word.GetPartOfSpeech()) ||
+                        !HasTrustedSense(word.GetSenseID()) || !word.GetUsageID().HasValue ||
+                        !TrustedUsageDictionary.ContainsKey(word.GetUsageID()!.Value))
+                    {
+                        return null;
+                    }
+                    foreach (Guid symbolId in (word.GetSymbols() ?? new List<Guid>()).Distinct())
+                    {
+                        if (TrustedSymbolDictionary.ContainsKey(symbolId)) continue;
+                        if (!UntrustedSymbolDictionary.TryGetValue(symbolId, out SymbolBox? symbol) ||
+                            !symbol.HasCompleteIdentity || !HasTrustedSense(symbol.GetSenseID()))
+                        {
+                            return null;
+                        }
+                    }
+                }
+
+                Guid? canonicalId = ResolveOrPromoteUntrustedSentenceSubgraph(sentenceId);
+                if (!canonicalId.HasValue) return null;
+                if (group.ContainsSentence(canonicalId.Value)) return canonicalId;
+                return AddSentenceToTrustedGroupInternal(groupId, canonicalId.Value, true) ? canonicalId : null;
+            });
+        }
 
         public bool SetUntrustedNode(Node node)
         {

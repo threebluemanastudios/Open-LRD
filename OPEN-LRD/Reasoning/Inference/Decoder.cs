@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Threading;
 
 namespace OPEN_LRD.Reasoning.Inference
 {
@@ -186,10 +187,10 @@ namespace OPEN_LRD.Reasoning.Inference
 
     /// <summary>
     /// Single-sequence transformer forward pass with an int8 weight path, a KV cache, and optional
-    /// fused attention. Implements <see cref="ILocalModel"/>. Positions must be processed in order.
-    /// Not thread-safe.
+    /// fused attention. Implements <see cref="ILocalModel"/> and <see cref="IBatchedPrefillModel"/>.
+    /// Positions must be processed in order. Not thread-safe.
     /// </summary>
-    public sealed class Decoder : ILocalModel
+    public sealed class Decoder : IBatchedPrefillModel
     {
         private readonly DecoderWeights w;
         private readonly ModelConfig cfg;
@@ -348,6 +349,12 @@ namespace OPEN_LRD.Reasoning.Inference
 
         /// <summary>The attached adapter, or null.</summary>
         public LoraAdapter? Adapter => adapter;
+
+        /// <inheritdoc />
+        public bool CanPrefillBatched => seq is not null && adapter is null;
+
+        /// <inheritdoc />
+        float[] IBatchedPrefillModel.PrefillBatched(ReadOnlySpan<int> tokens) => PrefillBatched(tokens);
 
         private void RequireNoAdapter(string operation)
         {
@@ -529,8 +536,10 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <param name="tokens">Prompt token ids, at least one, at most MaxSeq.</param>
         /// <param name="chunk">Tokens per chunk, between 1 and 256.</param>
         /// <param name="index">Optional prefix index on this sequence's pool. Reused blocks are shared; computed full blocks are indexed.</param>
+        /// <param name="cancellationToken">Checked before each chunk, so cancellation takes effect within one chunk.</param>
         /// <returns>A copy of the logits after the last prompt token.</returns>
-        public float[] PrefillBatched(ReadOnlySpan<int> tokens, int chunk = 64, PagedPrefixIndex? index = null)
+        public float[] PrefillBatched(ReadOnlySpan<int> tokens, int chunk = 64, PagedPrefixIndex? index = null,
+            CancellationToken cancellationToken = default)
         {
             RequireNoAdapter("PrefillBatched");
             if (seq is null) throw new InvalidOperationException("Batched prefill needs a paged decoder.");
@@ -562,6 +571,7 @@ namespace OPEN_LRD.Reasoning.Inference
 
             while (length < n)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 int start = length;
                 int t = Math.Min(chunk, n - start);
                 EnsureChunkScratch(t);

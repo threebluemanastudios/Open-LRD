@@ -1,0 +1,580 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using OPEN_LRD.Desktop.Models;
+using OPEN_LRD.Desktop.Services;
+
+namespace OPEN_LRD.Desktop.Tests.Mocks
+{
+    public class MockCoreEngineService : ICoreEngineService
+    {
+        public event Action? StateChanged;
+
+        public void RaiseStateChanged() => StateChanged?.Invoke();
+
+        public bool IsInitialized { get; set; }
+        public long CurrentGraphEpoch { get; set; } = 1;
+        public int TrustedNodeCount { get; set; } = 10;
+        public int UntrustedNodeCount { get; set; } = 2;
+        public int TrustedLinkCount { get; set; } = 15;
+        public bool OutputGateLoaded { get; set; } = true;
+        public string StorageMode { get; set; } = "In-Memory Mutable";
+        public bool IsMutableStorage => IsInitialized && StorageMode == "In-Memory Mutable";
+        public bool IsModelLoaded { get; set; }
+        public string LoadedModelSummary { get; set; } = "No .a12 model loaded";
+        public bool LastEnableOutputGateArg { get; private set; } = true;
+        public string? LastRcPrompt { get; private set; }
+        public string? LastDirectPrompt { get; private set; }
+        public RcRunOptionsDto? LastRcOptions { get; private set; }
+        public DirectPromptOptionsDto? LastDirectOptions { get; private set; }
+
+        public List<string> MutableStoreWarnings { get; } = new();
+        public IReadOnlyList<string> StoreWarnings => MutableStoreWarnings;
+
+        public Func<bool, CancellationToken, Task>? OnInitializeCore { get; set; }
+        public Func<CancellationToken, Task>? OnResetCore { get; set; }
+        public Func<string, ImportOptionsDto, IProgress<ImportProgressDto>?, CancellationToken, Task<ImportProgressDto>>? OnIngestFileText { get; set; }
+        public Func<string, Guid?, bool, CancellationToken, Task<DirectIngestResultDto>>? OnIngestDirectText { get; set; }
+        public Func<string, CancellationToken, Task<QueryAnswerResultDto>>? OnAsk { get; set; }
+        public Func<string, RcRunOptionsDto, IProgress<InferenceStreamUpdateDto>?, CancellationToken, Task<QueryAnswerResultDto>>? OnRunRc { get; set; }
+        public Func<string, DirectPromptOptionsDto, IProgress<InferenceStreamUpdateDto>?, CancellationToken, Task<QueryAnswerResultDto>>? OnRunDirectPrompt { get; set; }
+        public Func<int, int, CancellationToken, Task<VisualizerSnapshotDto>>? OnBuildGraphSnapshot { get; set; }
+
+        public List<VisualizerNodeDto> MockSnapshotNodes { get; } = new()
+        {
+            new VisualizerNodeDto(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                "Node1",
+                "Word",
+                1.5, 2.0, -0.5,
+                1.0, 0.9, 50, 120, 200,
+                Guid.Parse("aaaaaaaa-1111-1111-1111-111111111111"),
+                true, "Implies", 0.85, "Word: Node1", 2, 0, 1, "Word:trusted"),
+            new VisualizerNodeDto(
+                Guid.Parse("22222222-2222-2222-2222-222222222222"),
+                "Node2",
+                "Sentence",
+                -2.0, 1.0, 3.0,
+                1.2, 0.8, 200, 100, 50,
+                Guid.Parse("bbbbbbbb-2222-2222-2222-222222222222"),
+                false, "ContainsWord", 0.7, "Sentence: Node2", 0, 0, 1, "Sentence:untrusted")
+        };
+
+        public List<VisualizerLinkDto> MockSnapshotLinks { get; } = new()
+        {
+            new VisualizerLinkDto(
+                Guid.Parse("11111111-1111-1111-1111-111111111111"),
+                Guid.Parse("22222222-2222-2222-2222-222222222222"),
+                "ContainsWord",
+                0.9,
+                Guid.Parse("99999999-9999-9999-9999-999999999999"),
+                "Node1",
+                "Node2",
+                "step:1",
+                "Reasoning",
+                "Workbench",
+                DateTimeOffset.UtcNow,
+                0.1,
+                0.05)
+        };
+
+        public VisualizerLayoutDto MockSnapshotLayout { get; } = new(
+            new[]
+            {
+                new VisualizerLayoutBucketDto("Word:trusted", "Word", true, 12.0, 0.0, 0.0, 6.0),
+                new VisualizerLayoutBucketDto("Sentence:untrusted", "Sentence", false, -12.0, 0.0, 0.0, 7.0)
+            },
+            0.0,
+            0.0,
+            0.0);
+
+        public async Task InitializeCoreAsync(
+            bool enableOutputGate = true,
+            string? expectedOutputGateSha256 = null,
+            CancellationToken cancellationToken = default)
+        {
+            LastEnableOutputGateArg = enableOutputGate;
+            if (OnInitializeCore is not null)
+            {
+                await OnInitializeCore(enableOutputGate, cancellationToken);
+            }
+            IsInitialized = true;
+            OutputGateLoaded = enableOutputGate;
+            StorageMode = "In-Memory Mutable";
+            CurrentGraphEpoch++;
+        }
+
+        public async Task ResetCoreAsync(CancellationToken cancellationToken = default)
+        {
+            if (OnResetCore is not null)
+            {
+                await OnResetCore(cancellationToken);
+            }
+            IsInitialized = false;
+            OutputGateLoaded = false;
+            StorageMode = "Uninitialized";
+            TrustedNodeCount = 0;
+            UntrustedNodeCount = 0;
+            TrustedLinkCount = 0;
+            CurrentGraphEpoch++;
+        }
+
+        public Task<IReadOnlyList<SourceSummaryDto>> GetProvenanceCatalogAsync(CancellationToken cancellationToken = default)
+        {
+            IReadOnlyList<SourceSummaryDto> list = new[]
+            {
+                new SourceSummaryDto(
+                    Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000002"),
+                    "User",
+                    new[] { new GroupSummaryDto(Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000102"), "TextBox", 0) }),
+                new SourceSummaryDto(
+                    Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000003"),
+                    "Import",
+                    new[] { new GroupSummaryDto(Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000104"), "FileLoad", 0) })
+            };
+            return Task.FromResult(list);
+        }
+
+        public Task StreamCheckpointsAsync(string directoryPath, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task ImportCheckpointAsync(string directoryPath, bool replaceExisting = true, bool incomingLayoutWins = false, CancellationToken cancellationToken = default)
+        {
+            IsInitialized = true;
+            CurrentGraphEpoch++;
+            return Task.CompletedTask;
+        }
+
+        public Task OpenDiskStoreAsync(string directoryPath, CancellationToken cancellationToken = default)
+        {
+            IsInitialized = true;
+            StorageMode = "Disk-Paged Read-Only";
+            return Task.CompletedTask;
+        }
+
+        public Task MaterializeDiskStoreAsync(CancellationToken cancellationToken = default)
+        {
+            StorageMode = "In-Memory Mutable";
+            return Task.CompletedTask;
+        }
+
+        public Task FlushDiskStoreAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task CompactDiskStoreAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ValidateDiskStoreAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task UpgradeLegacyStoreAsync(CancellationToken cancellationToken = default)
+        {
+            StorageMode = "In-Memory Mutable";
+            return Task.CompletedTask;
+        }
+
+        public Task<DiskStoreDiagnosticsDto> GetDiagnosticsAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(new DiskStoreDiagnosticsDto(16, 500, 120, 10, null, StorageMode, 4, "C:\\store"));
+        }
+
+        public Task<ImportProgressDto> IngestFileTextAsync(
+            string filePath,
+            ImportOptionsDto options,
+            IProgress<ImportProgressDto>? progress = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (OnIngestFileText is not null)
+            {
+                return OnIngestFileText(filePath, options, progress, cancellationToken);
+            }
+
+            progress?.Report(new ImportProgressDto(1, 1, options.IsDryRun ? 0 : 1, 0, 0, "Processed 1 of 1 chunks", 100));
+            return Task.FromResult(new ImportProgressDto(1, 1, options.IsDryRun ? 0 : 1, 0, 0, "Complete", 100, Guid.NewGuid(), options.SourceId));
+        }
+
+        public Task<DirectIngestResultDto> IngestDirectTextAsync(
+            string text,
+            Guid? topicId = null,
+            bool isDryRun = false,
+            CancellationToken cancellationToken = default)
+        {
+            if (OnIngestDirectText is not null)
+            {
+                return OnIngestDirectText(text, topicId, isDryRun, cancellationToken);
+            }
+
+            return Task.FromResult(new DirectIngestResultDto(1, isDryRun ? 0 : 1, Guid.NewGuid(), topicId ?? Guid.NewGuid(), "Success"));
+        }
+
+        public Task<IReadOnlyList<NodeSummaryDto>> SearchNodesAsync(
+            string? query = null,
+            string? targetKind = null,
+            bool includeUntrusted = true,
+            int limit = 100,
+            CancellationToken cancellationToken = default)
+        {
+            IReadOnlyList<NodeSummaryDto> nodes = new[]
+            {
+                new NodeSummaryDto(
+                    MockSnapshotNodes[0].Id,
+                    MockSnapshotNodes[0].TargetId,
+                    "Word",
+                    "Node1",
+                    "Word: Node1",
+                    true,
+                    "Implies",
+                    0.85,
+                    0.9,
+                    1)
+            };
+            return Task.FromResult(nodes);
+        }
+
+        public Task<Guid> AddSemanticLinkAsync(
+            Guid sourceNodeId,
+            Guid targetNodeId,
+            string relationType,
+            double confidence,
+            string? label = null,
+            bool asReasoningLink = true,
+            CancellationToken cancellationToken = default)
+        {
+            TrustedLinkCount++;
+            return Task.FromResult(Guid.NewGuid());
+        }
+
+        public Task<PathSearchOutcomeDto> FindBestPathsAsync(
+            Guid sourceNodeId,
+            Guid targetNodeId,
+            LinkLearningParamsDto options,
+            CancellationToken cancellationToken = default)
+        {
+            if (sourceNodeId == targetNodeId)
+            {
+                return Task.FromResult(new PathSearchOutcomeDto(false, double.NegativeInfinity, false, Array.Empty<CandidateDisplayRow>(), "No path."));
+            }
+
+            var paths = new[]
+            {
+                new CandidateDisplayRow(targetNodeId, "Node2", "Word", 0.9, -0.105, 1, "Implies", "Node1 -[Implies]-> Node2", 0.0)
+            };
+            return Task.FromResult(new PathSearchOutcomeDto(true, -0.105, false, paths, "Found 1 path."));
+        }
+
+        public Task<LinkFeedbackOutcomeDto> ApplyLinkFeedbackAsync(
+            Guid sourceNodeId,
+            Guid targetNodeId,
+            double observedOutcome,
+            double learningRate,
+            LinkLearningParamsDto options,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(new LinkFeedbackOutcomeDto(true, 0.8, 0.22, 0.15, 1, "Feedback applied."));
+        }
+
+        public Task<string> EvaluateExpressionAsync(
+            string operation,
+            string expression,
+            string variable = "x",
+            double numericValue = 0.0,
+            int derivativeOrder = 1,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult($"{operation}({expression}) = 2*x");
+        }
+
+        public IReadOnlyList<SkillCapabilityDto> GetSkillCapabilities()
+        {
+            return new[]
+            {
+                new SkillCapabilityDto("Math_1.Gcd", "Gcd", new[] { "long", "long" }, "long", true),
+                new SkillCapabilityDto("SymbolicSkills.Simplify", "Simplify", new[] { "string" }, "string", true)
+            };
+        }
+
+        public Task<SkillDispatchResultDto> DispatchSkillFunctionAsync(
+            string functionKey,
+            IReadOnlyList<SkillArgumentDto> arguments,
+            string? expectedUnit = null,
+            bool stageFunction = false,
+            bool promoteTrusted = false,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(new SkillDispatchResultDto(
+                functionKey,
+                "42",
+                "long",
+                expectedUnit,
+                true,
+                true,
+                stageFunction || promoteTrusted ? Guid.NewGuid() : null,
+                promoteTrusted));
+        }
+
+        public Task LoadModelWeightsAsync(string a12FilePath, CancellationToken cancellationToken = default)
+        {
+            IsModelLoaded = true;
+            LoadedModelSummary = $"MockModel ({a12FilePath.Trim()})";
+            StateChanged?.Invoke();
+            return Task.CompletedTask;
+        }
+
+        public void UnloadModelWeights()
+        {
+            IsModelLoaded = false;
+            LoadedModelSummary = "No .a12 model loaded";
+            StateChanged?.Invoke();
+        }
+
+        public Task AttachLoraAdapterAsync(string loraFilePath, CancellationToken cancellationToken = default)
+        {
+            LoadedModelSummary += " + LoRA";
+            StateChanged?.Invoke();
+            return Task.CompletedTask;
+        }
+
+        public void DetachLoraAdapter()
+        {
+            LoadedModelSummary = LoadedModelSummary.Replace(" + LoRA", string.Empty);
+            StateChanged?.Invoke();
+        }
+
+        public Task<QueryAnswerResultDto> RunRcInferenceAsync(
+            string problemPrompt,
+            RcRunOptionsDto options,
+            IProgress<InferenceStreamUpdateDto>? streamProgress = null,
+            CancellationToken cancellationToken = default)
+        {
+            string trimmed = problemPrompt.Trim();
+            LastRcPrompt = trimmed;
+            LastRcOptions = options;
+            if (OnRunRc is not null)
+            {
+                return OnRunRc(trimmed, options, streamProgress, cancellationToken);
+            }
+
+            var rTurn = new TurnDisplayRow(1, "Reasoning", "Step-by-step reasoning... \\boxed{391}", DateTime.UtcNow, false, 32, 24);
+            var sTurn = new TurnDisplayRow(2, "Summary", "Summary of multiplication: 391.", DateTime.UtcNow, false, 56, 12);
+
+            streamProgress?.Report(new InferenceStreamUpdateDto("Round 1/2 (Reasoning): batched prefill (32 prompt tok)...", string.Empty, null));
+            streamProgress?.Report(new InferenceStreamUpdateDto("Round 1/2 (Reasoning): generating 12/128 tok...", "Step-by-step...", null));
+            streamProgress?.Report(new InferenceStreamUpdateDto("Round 1/2 (Reasoning): completed (24 tok).", "[Turn 1 - Reasoning]\nStep-by-step reasoning... \\boxed{391}", rTurn));
+            streamProgress?.Report(new InferenceStreamUpdateDto("Round 1/2 (Summary): completed (12 tok).", "[Turn 1 - Reasoning]\nStep-by-step reasoning... \\boxed{391}\n\n---\n\n[Turn 2 - Summary]\nSummary of multiplication: 391.", sTurn));
+
+            var turns = new List<TurnDisplayRow>
+            {
+                new(0, "Problem", trimmed, DateTime.UtcNow),
+                rTurn,
+                sTurn
+            };
+            return Task.FromResult(new QueryAnswerResultDto(
+                "391",
+                "[Turn 1 - Reasoning]\nStep-by-step reasoning... \\boxed{391}",
+                false,
+                null,
+                Array.Empty<CandidateDisplayRow>(),
+                turns,
+                Guid.NewGuid(),
+                options.AutoStageBoxedAnswer ? Guid.NewGuid() : null));
+        }
+
+        public Task<QueryAnswerResultDto> RunDirectPromptAsync(
+            string prompt,
+            DirectPromptOptionsDto options,
+            IProgress<InferenceStreamUpdateDto>? streamProgress = null,
+            CancellationToken cancellationToken = default)
+        {
+            string trimmed = prompt.Trim();
+            LastDirectPrompt = trimmed;
+            LastDirectOptions = options;
+            if (OnRunDirectPrompt is not null)
+            {
+                return OnRunDirectPrompt(trimmed, options, streamProgress, cancellationToken);
+            }
+
+            var outTurn = new TurnDisplayRow(2, "Assistant", $"Hello! You said: {trimmed}", DateTime.UtcNow, false, 8, 6);
+            streamProgress?.Report(new InferenceStreamUpdateDto("Direct Prompt: batched prefill (8 prompt tok)...", string.Empty, null));
+            streamProgress?.Report(new InferenceStreamUpdateDto("Direct Prompt: generating 3/256 tok...", "Hello!", null));
+            streamProgress?.Report(new InferenceStreamUpdateDto("Direct Prompt complete (6 tok).", outTurn.Content, outTurn));
+
+            var turns = new List<TurnDisplayRow>
+            {
+                new(1, "User", trimmed, DateTime.UtcNow, false, 8, 0),
+                outTurn
+            };
+            return Task.FromResult(new QueryAnswerResultDto(outTurn.Content, outTurn.Content, false, null, Array.Empty<CandidateDisplayRow>(), turns));
+        }
+
+        public Task<Guid> StageRcAnswerAsync(Guid sessionId, string boxedAnswer, CancellationToken cancellationToken = default)
+        {
+            UntrustedNodeCount++;
+            return Task.FromResult(Guid.NewGuid());
+        }
+
+        public Task<QueryAnswerResultDto> AskAsync(string query, CancellationToken cancellationToken = default)
+        {
+            if (OnAsk is not null)
+            {
+                return OnAsk(query, cancellationToken);
+            }
+
+            var candidates = new List<CandidateDisplayRow>
+            {
+                new(Guid.NewGuid(), "TargetConcept", "Word", 0.95, 0.95, 1, "Implies", "NodeA -> NodeB")
+            };
+            var turns = new List<TurnDisplayRow>
+            {
+                new(1, "User", query, DateTime.UtcNow),
+                new(2, "Core", "Simulated answer", DateTime.UtcNow)
+            };
+
+            return Task.FromResult(new QueryAnswerResultDto("Simulated answer", "Detailed explanation", false, null, candidates, turns));
+        }
+
+        public Task<VisualizerSnapshotDto> BuildGraphSnapshotAsync(
+            int maxNodes = 5000,
+            int maxLinks = 15000,
+            CancellationToken cancellationToken = default)
+        {
+            if (OnBuildGraphSnapshot is not null)
+            {
+                return OnBuildGraphSnapshot(maxNodes, maxLinks, cancellationToken);
+            }
+
+            return Task.FromResult(new VisualizerSnapshotDto(
+                MockSnapshotNodes.ToArray(),
+                MockSnapshotLinks.ToArray(),
+                MockSnapshotNodes.Count,
+                MockSnapshotLinks.Count(link => !link.IsVisualOnly),
+                1,
+                MockSnapshotLayout));
+        }
+
+        // Staging review test doubles. These members intentionally model only the Step 9 service surface.
+        public Guid MockStagedSentenceId { get; } = Guid.Parse("aaaaaaaa-0000-0000-0000-000000000009");
+        public Guid MockStagedWordId { get; } = Guid.Parse("bbbbbbbb-0000-0000-0000-000000000009");
+        public Guid MockStagedSymbolId { get; } = Guid.Parse("cccccccc-0000-0000-0000-000000000009");
+        public Guid MockTrustedSenseId { get; } = Guid.Parse("dddddddd-0000-0000-0000-000000000009");
+        public Guid MockTrustedUsageId { get; } = Guid.Parse("eeeeeeee-0000-0000-0000-000000000009");
+
+        public List<StagedItemDto> StagedItems { get; } = new();
+        public Dictionary<Guid, List<StagedTokenDto>> StagedTokens { get; } = new();
+        public StagingCatalogDto? MutableStagingCatalog { get; set; }
+        public Guid? LastMetricsTargetId { get; private set; }
+        public string? LastMetricsTargetKind { get; private set; }
+        public Guid? LastSenseTargetId { get; private set; }
+        public Guid? LastUpdatedSymbolId { get; private set; }
+        public Guid? LastUpdatedWordId { get; private set; }
+        public Guid? LastUpdatedSentenceId { get; private set; }
+        public string? LastUpdatedPartOfSpeech { get; private set; }
+        public Guid? LastPromotedSentenceId { get; private set; }
+        public Guid? LastPromotionGroupId { get; private set; }
+        public StagingPromotionResultDto? NextPromotionResult { get; set; }
+        public Func<Guid, string, CancellationToken, Task<StagedSenseMetricsDto>>? OnCalculateStagedSenseMetrics { get; set; }
+
+        private void EnsureStagingData()
+        {
+            if (MutableStagingCatalog is null)
+            {
+                MutableStagingCatalog = new StagingCatalogDto(
+                    new[]
+                    {
+                        new TrustedSenseDto(Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000301"), 0, 0, 0, true),
+                        new TrustedSenseDto(MockTrustedSenseId, 0.25, 0.5, 0.75, false)
+                    },
+                    new[]
+                    {
+                        new TrustedUsageDto(Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000302"), true),
+                        new TrustedUsageDto(MockTrustedUsageId, false)
+                    });
+            }
+
+            if (StagedTokens.Count == 0)
+            {
+                StagedTokens[MockStagedSentenceId] = new List<StagedTokenDto>
+                {
+                    new(MockStagedWordId, 0, "42", Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000301"), Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000302"), "Unknown", "Value", new[] { MockStagedSymbolId })
+                };
+            }
+
+            if (StagedItems.Count == 0)
+            {
+                StagedItems.Add(new StagedItemDto(MockStagedSentenceId, "Sentence", "42", Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000301"), null, null, true, false, false, false, "Select a non-default sentence sense.", new[] { MockStagedWordId }));
+                StagedItems.Add(new StagedItemDto(MockStagedWordId, "Word", "42", Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000301"), Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000302"), "Unknown", true, true, true, false, "Select sense, usage, and part of speech.", new[] { MockStagedSymbolId }));
+                StagedItems.Add(new StagedItemDto(MockStagedSymbolId, "Symbol", "4", Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000301"), null, null, true, false, false, false, "Select a non-default sense."));
+            }
+        }
+
+        public Task<IReadOnlyList<StagedItemDto>> GetStagedItemsAsync(CancellationToken cancellationToken = default)
+        {
+            EnsureStagingData();
+            return Task.FromResult<IReadOnlyList<StagedItemDto>>(StagedItems.ToArray());
+        }
+
+        public Task<IReadOnlyList<StagedTokenDto>> GetStagedSentenceTokensAsync(Guid sentenceId, CancellationToken cancellationToken = default)
+        {
+            EnsureStagingData();
+            return Task.FromResult<IReadOnlyList<StagedTokenDto>>(StagedTokens.TryGetValue(sentenceId, out var tokens) ? tokens.ToArray() : Array.Empty<StagedTokenDto>());
+        }
+
+        public Task<StagingCatalogDto> GetStagingCatalogAsync(CancellationToken cancellationToken = default)
+        {
+            EnsureStagingData();
+            return Task.FromResult(MutableStagingCatalog!);
+        }
+
+        public Task<StagedSenseMetricsDto> CalculateStagedSenseMetricsAsync(Guid targetId, string targetKind, CancellationToken cancellationToken = default)
+        {
+            LastMetricsTargetId = targetId;
+            LastMetricsTargetKind = targetKind;
+            return OnCalculateStagedSenseMetrics?.Invoke(targetId, targetKind, cancellationToken)
+                ?? Task.FromResult(new StagedSenseMetricsDto(2, 3, 0.25, 0.5, 0.75));
+        }
+
+        public Task<TrustedSenseDto> CreateTrustedSenseFromStagedAsync(Guid targetId, string targetKind, CancellationToken cancellationToken = default)
+        {
+            LastSenseTargetId = targetId;
+            var created = new TrustedSenseDto(Guid.NewGuid(), 0.25, 0.5, 0.75, false);
+            var senses = MutableStagingCatalog!.Senses.ToList();
+            senses.Add(created);
+            MutableStagingCatalog = MutableStagingCatalog with { Senses = senses };
+            return Task.FromResult(created);
+        }
+
+        public Task<TrustedUsageDto> CreateTrustedUsageAsync(CancellationToken cancellationToken = default)
+        {
+            var created = new TrustedUsageDto(Guid.NewGuid(), false);
+            var usages = MutableStagingCatalog!.Usages.ToList();
+            usages.Add(created);
+            MutableStagingCatalog = MutableStagingCatalog with { Usages = usages };
+            return Task.FromResult(created);
+        }
+
+        public Task UpdateUntrustedSymbolAsync(Guid symbolId, Guid senseId, CancellationToken cancellationToken = default)
+        {
+            LastUpdatedSymbolId = symbolId;
+            int index = StagedItems.FindIndex(item => item.Id == symbolId);
+            if (index >= 0) StagedItems[index] = StagedItems[index] with { SenseId = senseId, HasSensePlaceholder = false };
+            return Task.CompletedTask;
+        }
+
+        public Task UpdateUntrustedWordAsync(Guid wordId, Guid senseId, Guid usageId, string partOfSpeech, CancellationToken cancellationToken = default)
+        {
+            LastUpdatedWordId = wordId;
+            LastUpdatedPartOfSpeech = partOfSpeech;
+            int index = StagedItems.FindIndex(item => item.Id == wordId);
+            if (index >= 0) StagedItems[index] = StagedItems[index] with { SenseId = senseId, UsageId = usageId, PartOfSpeech = partOfSpeech, HasSensePlaceholder = false, HasUsagePlaceholder = false, HasPartOfSpeechPlaceholder = false };
+            return Task.CompletedTask;
+        }
+
+        public Task UpdateUntrustedSentenceAsync(Guid sentenceId, Guid senseId, CancellationToken cancellationToken = default)
+        {
+            LastUpdatedSentenceId = sentenceId;
+            int index = StagedItems.FindIndex(item => item.Id == sentenceId);
+            if (index >= 0) StagedItems[index] = StagedItems[index] with { SenseId = senseId, HasSensePlaceholder = false };
+            return Task.CompletedTask;
+        }
+
+        public Task<StagingPromotionResultDto> PromoteStagedSentenceToGroupAsync(Guid sentenceId, Guid groupId, CancellationToken cancellationToken = default)
+        {
+            LastPromotedSentenceId = sentenceId;
+            LastPromotionGroupId = groupId;
+            return Task.FromResult(NextPromotionResult ?? new StagingPromotionResultDto(true, true, sentenceId, "Promoted and grouped by mock.", true));
+        }
+    }
+}

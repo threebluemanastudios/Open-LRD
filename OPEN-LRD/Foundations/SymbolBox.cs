@@ -74,13 +74,13 @@ namespace OPEN_LRD.Foundations
             GraphSynchronization.Execute(() =>
             {
                 EnsureIdentityMutable();
-                if (SenseID == null)
+                if (SenseID == null || SenseID == LRD_Core.DefaultSenseId)
                 {
                     SenseID = senseId;
                 }
                 else
                 {
-                    throw new InvalidOperationException("SenseID is already set and cannot be changed.");
+                    throw new InvalidOperationException("Only a null or default placeholder SenseID can be replaced.");
                 }
             });
         }

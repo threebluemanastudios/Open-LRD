@@ -64,6 +64,7 @@ Testing/
 .logs/
 .plans/
 session-*.md
+.Storage/
 
 # Models and Weight Maps
 Phi-4-mini-reasoning-GGUF/

@@ -1,0 +1,338 @@
+using System;
+using System.IO;
+using System.Threading.Tasks;
+using OPEN_LRD.Desktop.Models;
+using OPEN_LRD.Desktop.Tests.Mocks;
+using OPEN_LRD.Desktop.ViewModels.Tools;
+
+namespace OPEN_LRD.Desktop.Tests
+{
+    public static class ToolsViewModelTests
+    {
+        public static void RunAll()
+        {
+            TestHarness.Run("TopicSelection validates Base, GUID, SourceBox, GroupBox, and NodeLabel modes", TopicSelectionTest);
+            TestHarness.Run("FileImport auto-detects formats, overrides, and validates parameters", FileImportValidationTest);
+            TestHarness.Run("FileImport executes successfully and logs report", FileImportExecutionTest);
+            TestHarness.Run("FileImport supports cooperative mid-run cancellation", FileImportCancellationTest);
+            TestHarness.Run("DirectIngestion validates empty and over-length text and clears cleanly", DirectIngestionValidationTest);
+            TestHarness.Run("DirectIngestion executes dry run and real staging", DirectIngestionExecutionTest);
+            TestHarness.Run("CheckpointViewModel handles export, import/merge, paged mode, and diagnostics", CheckpointTest);
+            TestHarness.Run("StagingReview filters staged items and exposes all POS values and token suggestions", StagingReviewBrowserTest);
+            TestHarness.Run("StagingReview calculates metrics and creates trusted SenseBox and UsageBox catalogs", StagingReviewCatalogTest);
+            TestHarness.Run("StagingReview applies staged edits and promotes into the resolved trusted group", StagingReviewEditAndPromotionTest);
+            TestHarness.Run("StatusLog appends and clears messages", StatusLogTest);
+        }
+
+        private static void TopicSelectionTest()
+        {
+            var engine = new MockCoreEngineService { IsInitialized = true };
+            var vm = new TopicSelectionViewModel(engine);
+            vm.RefreshCatalogAsync().GetAwaiter().GetResult();
+
+            TestHarness.AssertEqual(2, vm.AvailableSources.Count, "Catalog should load 2 mock SourceBoxes.");
+
+            vm.SelectedMode = TopicMode.Base;
+            TestHarness.Assert(vm.ValidateTopic(), "Base mode should be valid.");
+            TestHarness.AssertNull(vm.ResolvedTopicId, "Base mode resolved topic should be null.");
+
+            vm.SelectedMode = TopicMode.Guid;
+            vm.TopicValue = "not-a-guid";
+            TestHarness.Assert(!vm.ValidateTopic(), "Invalid GUID string should fail validation.");
+            TestHarness.Assert(vm.ValidationError.Contains("non-empty GUID"), "Error should mention non-empty GUID.");
+
+            Guid testGuid = Guid.NewGuid();
+            vm.TopicValue = testGuid.ToString();
+            TestHarness.Assert(vm.ValidateTopic(), "Valid GUID should pass validation.");
+            TestHarness.AssertEqual(testGuid, vm.ResolvedTopicId!.Value, "Resolved GUID should match input.");
+
+            vm.SelectedMode = TopicMode.SourceBox;
+            TestHarness.Assert(vm.ValidateTopic(), "SourceBox mode should validate.");
+            TestHarness.AssertNotNull(vm.ResolvedTopicId, "SourceBox should resolve SourceId.");
+            TestHarness.AssertNotNull(vm.ResolvedGroupId, "SourceBox should resolve default GroupId.");
+
+            vm.SelectedMode = TopicMode.NodeLabel;
+            vm.TopicValue = "Node1";
+            TestHarness.Assert(vm.ValidateTopic(), "Matching NodeLabel should resolve via engine search.");
+            TestHarness.AssertEqual(engine.MockSnapshotNodes[0].Id, vm.ResolvedTopicId!.Value, "Should resolve Node1 ID.");
+        }
+
+        private static void FileImportValidationTest()
+        {
+            var engine = new MockCoreEngineService();
+            var dialog = new MockDialogService();
+            var dispatcher = new ImmediateDispatcherService();
+            var topic = new TopicSelectionViewModel();
+
+            var vm = new FileImportViewModel(engine, dialog, dispatcher, topic);
+
+            vm.FilePath = "";
+            vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.AssertEqual("Choose a text file first.", vm.StatusMessage, "Empty path status mismatch.");
+
+            vm.FilePath = "C:\\does-not-exist.csv";
+            TestHarness.AssertEqual("CSV", vm.DetectedFormatText, "Extension .csv should detect CSV.");
+            vm.FormatOverride = "JSON";
+            TestHarness.Assert(vm.DetectedFormatText.Contains("JSON (override; extension suggests CSV)"), "Format override note should show.");
+            vm.FormatOverride = "Auto-Detect";
+
+            vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.AssertEqual("The selected text file no longer exists.", vm.StatusMessage, "Missing file status mismatch.");
+
+            string tempFile = Path.GetTempFileName();
+            try
+            {
+                vm.FilePath = tempFile;
+
+                vm.SourceIdText = "invalid-source";
+                vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.AssertEqual("Source ID must be a non-empty GUID, or blank.", vm.StatusMessage, "Bad source status mismatch.");
+                vm.SourceIdText = "";
+
+                vm.MaxFileMb = "0";
+                vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.AssertEqual("Max file MB must be a positive whole number.", vm.StatusMessage, "Bad MB status mismatch.");
+                vm.MaxFileMb = "500";
+
+                vm.MaxChunks = "-5";
+                vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.AssertEqual("Max chunks must be a positive whole number.", vm.StatusMessage, "Bad chunks status mismatch.");
+                vm.MaxChunks = "10000";
+            }
+            finally
+            {
+                File.Delete(tempFile);
+            }
+        }
+
+        private static void FileImportExecutionTest()
+        {
+            var engine = new MockCoreEngineService();
+            var dialog = new MockDialogService();
+            var dispatcher = new ImmediateDispatcherService();
+            var topic = new TopicSelectionViewModel();
+
+            var vm = new FileImportViewModel(engine, dialog, dispatcher, topic);
+            string loggedReport = string.Empty;
+            vm.OnLogOutput = msg => loggedReport = msg;
+
+            string tempFile = Path.GetTempFileName();
+            try
+            {
+                File.WriteAllText(tempFile, "Sample content for testing import.");
+                vm.FilePath = tempFile;
+                vm.IsDryRun = false;
+
+                vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+
+                TestHarness.AssertEqual(100.0, vm.ProgressPercent, "Progress should reach 100%.");
+                TestHarness.Assert(vm.StatusMessage.Contains("1 ingested", StringComparison.Ordinal), "Status should report 1 ingested.");
+                TestHarness.Assert(loggedReport.Contains("Text import complete.", StringComparison.Ordinal), "Report should be logged.");
+            }
+            finally
+            {
+                File.Delete(tempFile);
+            }
+        }
+
+        private static void FileImportCancellationTest()
+        {
+            var tcs = new TaskCompletionSource<ImportProgressDto>();
+            var engine = new MockCoreEngineService
+            {
+                OnIngestFileText = (_, _, _, ct) =>
+                {
+                    ct.Register(() => tcs.TrySetCanceled(ct));
+                    return tcs.Task;
+                }
+            };
+            var dialog = new MockDialogService();
+            var dispatcher = new ImmediateDispatcherService();
+            var topic = new TopicSelectionViewModel();
+
+            var vm = new FileImportViewModel(engine, dialog, dispatcher, topic);
+            string tempFile = Path.GetTempFileName();
+            try
+            {
+                vm.FilePath = tempFile;
+                Task runTask = vm.ImportFileCommand.ExecuteAsync();
+                TestHarness.Assert(vm.IsBusy, "Import should be busy while awaiting engine.");
+
+                vm.ImportFileCommand.Cancel();
+                runTask.GetAwaiter().GetResult();
+
+                TestHarness.Assert(!vm.IsBusy, "IsBusy should reset after cancellation.");
+                TestHarness.AssertEqual("Import cancelled.", vm.StatusMessage, "Status should report cancellation.");
+            }
+            finally
+            {
+                File.Delete(tempFile);
+            }
+        }
+
+        private static void DirectIngestionValidationTest()
+        {
+            var engine = new MockCoreEngineService();
+            var dialog = new MockDialogService();
+            var dispatcher = new ImmediateDispatcherService();
+            var topic = new TopicSelectionViewModel();
+
+            var vm = new DirectIngestionViewModel(engine, dialog, dispatcher, topic);
+
+            vm.InputText = "";
+            TestHarness.Assert(!vm.IngestDirectCommand.CanExecute(null), "Empty input should disable IngestDirectCommand.");
+
+            vm.InputText = new string('a', 1001);
+            TestHarness.Assert(vm.IngestDirectCommand.CanExecute(null), "Non-empty input enables command.");
+            vm.IngestDirectCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.Assert(vm.StatusMessage.Contains("1,000 characters"), "Should report 1,000 character limit.");
+
+            vm.ClearTextCommand.Execute(null);
+            TestHarness.AssertEqual(string.Empty, vm.InputText, "ClearTextCommand should empty InputText.");
+        }
+
+        private static void DirectIngestionExecutionTest()
+        {
+            var engine = new MockCoreEngineService();
+            var dialog = new MockDialogService();
+            var dispatcher = new ImmediateDispatcherService();
+            var topic = new TopicSelectionViewModel();
+
+            var vm = new DirectIngestionViewModel(engine, dialog, dispatcher, topic);
+            string log = string.Empty;
+            vm.OnLogOutput = msg => log = msg;
+
+            vm.InputText = "Alice lives in Wonderland.";
+            vm.IsDryRun = true;
+            vm.IngestDirectCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.Assert(vm.StatusMessage.Contains("Dry run: 1 sentence"), "Dry run status mismatch.");
+
+            vm.IsDryRun = false;
+            vm.IngestDirectCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.Assert(vm.StatusMessage.Contains("1 ingested"), "Real run should report 1 ingested.");
+            TestHarness.Assert(log.Contains("Direct text ingested."), "Log report should note direct ingestion.");
+        }
+
+        private static void CheckpointTest()
+        {
+            var engine = new MockCoreEngineService { IsInitialized = true };
+            var dialog = new MockDialogService();
+            var dispatcher = new ImmediateDispatcherService();
+
+            var vm = new CheckpointViewModel(engine, dialog, dispatcher);
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "open-lrd-test-checkpoint-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                dialog.OpenFolderDialogResult = tempDir;
+                vm.BrowseDirectoryCommand.Execute(null);
+                TestHarness.AssertEqual(tempDir, vm.CheckpointDirectory, "BrowseDirectoryCommand should set CheckpointDirectory.");
+
+                vm.StreamCheckpointsCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.Assert(vm.DiagnosticsSummary.Contains("Partitions: 16"), "Diagnostics should report 16 partitions.");
+
+                vm.OpenDiskStoreCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.AssertEqual("Disk-Paged Read-Only", vm.StorageMode, "OpenDiskStore should transition to Disk-Paged Read-Only.");
+
+                vm.MaterializeCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.AssertEqual("In-Memory Mutable", vm.StorageMode, "Materialize should transition back to In-Memory Mutable.");
+
+                vm.ReplaceExisting = false;
+                vm.IncomingLayoutWins = true;
+                vm.ImportCheckpointCommand.ExecuteAsync().GetAwaiter().GetResult();
+            }
+            finally
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
+
+        private static void StagingReviewBrowserTest()
+        {
+            var engine = new MockCoreEngineService { IsInitialized = true };
+            var topic = new TopicSelectionViewModel(engine);
+            var vm = new StagingReviewViewModel(engine, topic);
+            vm.RefreshAsync().GetAwaiter().GetResult();
+
+            TestHarness.AssertEqual(3, vm.TotalItemCount, "Browser should load sentence, word, and symbol rows.");
+            TestHarness.AssertEqual(3, vm.VisibleItemCount, "All rows should initially be visible.");
+            TestHarness.AssertNotNull(vm.SelectedItem, "Refresh should select a staged row.");
+            TestHarness.AssertEqual(1, vm.Tokens.Count, "Selected sentence should load its token row.");
+            TestHarness.AssertEqual("Value", vm.Tokens[0].SelectedPartOfSpeech, "Numeric token should preselect Value.");
+            TestHarness.AssertEqual(17, StagingReviewViewModel.PartOfSpeechValues.Count, "All 17 POS values should be exposed.");
+            TestHarness.Assert(StagingReviewViewModel.PartOfSpeechValues.Contains("Whitespace"), "Whitespace POS should be available.");
+            TestHarness.Assert(StagingReviewViewModel.PartOfSpeechValues.Contains("Punctuation"), "Punctuation POS should be available.");
+            TestHarness.Assert(StagingReviewViewModel.PartOfSpeechValues.Contains("Value"), "Value POS should be available.");
+
+            vm.FilterText = "42";
+            TestHarness.AssertEqual(2, vm.VisibleItemCount, "Text filter should retain matching sentence and word.");
+            vm.SelectedKindFilter = "Word";
+            TestHarness.AssertEqual(1, vm.VisibleItemCount, "Kind and text filters should combine.");
+            vm.SelectedKindFilter = "All";
+            vm.FilterText = "non-default sense";
+            TestHarness.Assert(vm.VisibleItemCount >= 1, "Diagnostics text should be filterable.");
+        }
+
+        private static void StagingReviewCatalogTest()
+        {
+            var engine = new MockCoreEngineService { IsInitialized = true };
+            var vm = new StagingReviewViewModel(engine, new TopicSelectionViewModel(engine));
+            vm.RefreshAsync().GetAwaiter().GetResult();
+
+            vm.CalculateMetricsCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.AssertEqual(engine.MockStagedSentenceId, engine.LastMetricsTargetId!.Value, "Metrics should target the selected sentence.");
+            TestHarness.AssertEqual("Sentence", engine.LastMetricsTargetKind, "Metrics should carry the staged target kind.");
+            TestHarness.Assert(vm.MetricsSummary.Contains("Occurrences: 3"), "Calculated metric summary should be visible.");
+
+            int sensesBefore = vm.Senses.Count;
+            int usagesBefore = vm.Usages.Count;
+            vm.CreateSenseCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.CreateUsageCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.AssertEqual(sensesBefore + 1, vm.Senses.Count, "Created SenseBox should be added to trusted catalog.");
+            TestHarness.AssertEqual(usagesBefore + 1, vm.Usages.Count, "Created UsageBox should be added to trusted catalog.");
+            TestHarness.Assert(vm.SelectedSense is not null && !vm.SelectedSense.IsPlaceholder, "New trusted sense should be selected.");
+            TestHarness.Assert(vm.SelectedUsage is not null && !vm.SelectedUsage.IsPlaceholder, "New trusted usage should be selected.");
+        }
+
+        private static void StagingReviewEditAndPromotionTest()
+        {
+            var engine = new MockCoreEngineService { IsInitialized = true };
+            var topic = new TopicSelectionViewModel(engine);
+            topic.RefreshCatalogAsync().GetAwaiter().GetResult();
+            topic.SelectedMode = TopicMode.GroupBox;
+            var vm = new StagingReviewViewModel(engine, topic);
+            vm.RefreshAsync().GetAwaiter().GetResult();
+
+            vm.SelectedItem = vm.StagedItems.First(item => item.Kind == "Symbol");
+            vm.ApplyEditsCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.AssertEqual(engine.MockStagedSymbolId, engine.LastUpdatedSymbolId!.Value, "Symbol placeholder edit should use async service mutation.");
+
+            vm.SelectedItem = vm.StagedItems.First(item => item.Kind == "Sentence");
+            vm.ApplyEditsCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.AssertEqual(engine.MockStagedSentenceId, engine.LastUpdatedSentenceId!.Value, "Sentence sense should be updated through service.");
+            TestHarness.AssertEqual(engine.MockStagedWordId, engine.LastUpdatedWordId!.Value, "Sentence token should be updated through service.");
+            TestHarness.AssertEqual("Value", engine.LastUpdatedPartOfSpeech, "Token suggestion should be applied as POS.");
+
+            vm.PromoteCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.AssertEqual(engine.MockStagedSentenceId, engine.LastPromotedSentenceId!.Value, "Selected sentence should be promoted.");
+            TestHarness.AssertEqual(topic.ResolvedGroupId!.Value, engine.LastPromotionGroupId!.Value, "Promotion must use TopicSelection.ResolvedGroupId.");
+            TestHarness.Assert(vm.StatusMessage.Contains("Promoted"), "Successful promotion should be reported.");
+        }
+
+        private static void StatusLogTest()
+        {
+            var dialog = new MockDialogService();
+            var vm = new StatusLogViewModel(dialog);
+
+            vm.Append("Test message 1");
+            vm.Append("Test message 2");
+
+            TestHarness.Assert(vm.LogText.Contains("Test message 1"), "Log should contain message 1.");
+            TestHarness.Assert(vm.LogText.Contains("Test message 2"), "Log should contain message 2.");
+
+            vm.ClearLogCommand.Execute(null);
+            TestHarness.AssertEqual(string.Empty, vm.LogText, "Log text should be empty after clear.");
+        }
+    }
+}

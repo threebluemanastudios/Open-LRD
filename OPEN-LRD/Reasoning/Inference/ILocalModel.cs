@@ -1,3 +1,5 @@
+using System;
+
 namespace OPEN_LRD.Reasoning.Inference
 {
     /// <summary>
@@ -25,5 +27,19 @@ namespace OPEN_LRD.Reasoning.Inference
 
         /// <summary>Discards all processed positions so a new sequence can start.</summary>
         void Reset();
+    }
+
+    /// <summary>
+    /// Optional extension of <see cref="ILocalModel"/> supporting chunked/batched prompt prefill when eligible
+    /// (for example, a paged <see cref="Decoder"/> with no attached LoRA adapter).
+    /// </summary>
+    public interface IBatchedPrefillModel : ILocalModel
+    {
+        /// <summary>True when batched prefill can run on the model's current configuration and adapter state.</summary>
+        bool CanPrefillBatched { get; }
+
+        /// <summary>Resets the sequence and prefills <paramref name="tokens"/> in chunks, returning logits after the last token.</summary>
+        /// <param name="tokens">Non-empty prompt token sequence.</param>
+        float[] PrefillBatched(ReadOnlySpan<int> tokens);
     }
 }

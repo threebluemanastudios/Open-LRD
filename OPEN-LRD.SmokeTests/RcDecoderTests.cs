@@ -105,6 +105,64 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("RC decoder refuses to run without a gate", RcRequiresGate());
             Program.Run("RC output gate: summary turns are gated too", RcSummaryTurnIsGated());
             Program.Run("RC output gate: every output path is checked, including the last token", RcEveryOutputPathIsGated());
+            Program.Run("RC prompts: empty summary sections are omitted, filled ones are kept", RcEmptySummarySectionIsOmitted());
+            Program.Run("RC loop: any extra stop token ends a turn without the token", RcLoopHonorsExtraStopTokens());
+            Program.Run("RC loop: turn prefix and suffix frame every turn prompt", RcLoopFramesTurns());
+        }
+
+        private static Action RcLoopFramesTurns()
+        {
+            return () =>
+            {
+                var model = new ScriptedModel(new[] { "ab@" });
+                var config = new RcConfig(1, 40, 40, null, 0.7, 0.8) { TurnPrefix = "[[", TurnSuffix = "]]" };
+                var rc = new RcDecoder(model, new BpeTokenizer(Array.Empty<(int, int)>()), config, Prompts, TestGate);
+                rc.Run("P@", 1);
+                Program.Assert(model.Contexts[0].StartsWith("[[", StringComparison.Ordinal) &&
+                               model.Contexts[0].Contains("]]", StringComparison.Ordinal),
+                    "The reasoning turn prompt should be wrapped in the configured prefix and suffix.");
+            };
+        }
+
+        private static Action RcLoopHonorsExtraStopTokens()
+        {
+            return () =>
+            {
+                const int stop = (int)'|';
+                // Plan emits "abc|def@": the '|' should end the reasoning turn.
+                var model = new ScriptedModel(new[] { "abc|def@" });
+                var config = new RcConfig(1, 40, 40, null, 0.7, 0.8) { ExtraStopTokens = new[] { stop } };
+                var rc = new RcDecoder(model, new BpeTokenizer(Array.Empty<(int, int)>()), config, Prompts, TestGate);
+                RcOutcome outcome = rc.Run("P@", 1);
+                RcTurn first = outcome.Session.Turns[0];
+                Program.Assert(first.Text == "abc", "Turn text should stop before the extra stop token. Got: [" + first.Text + "] " + first.FinishReason);
+                Program.Assert(first.FinishReason == "end", "Extra stop token should finish the turn as 'end'.");
+            };
+        }
+
+        private static Action RcEmptySummarySectionIsOmitted()
+        {
+            return () =>
+            {
+                const string template = "### PROBLEM\n{problem}\n\n### SUMMARY OF PREVIOUS ATTEMPT\n{curr_summary}\n\n### INSTRUCTIONS\nGo.";
+                string first = PromptTemplate.RenderSkippingEmpty(template, new Dictionary<string, string>
+                {
+                    ["problem"] = "hello",
+                    ["curr_summary"] = string.Empty
+                });
+                Program.Assert(first == "### PROBLEM\nhello\n\n### INSTRUCTIONS\nGo.",
+                    "An empty summary must remove its whole section, including the header.");
+                Program.Assert(!first.Contains("SUMMARY OF PREVIOUS ATTEMPT", StringComparison.Ordinal),
+                    "No summary header should appear on the first turn.");
+
+                string later = PromptTemplate.RenderSkippingEmpty(template, new Dictionary<string, string>
+                {
+                    ["problem"] = "hello",
+                    ["curr_summary"] = "prior work"
+                });
+                Program.Assert(later.Contains("### SUMMARY OF PREVIOUS ATTEMPT\nprior work\n\n"),
+                    "A non-empty summary must be rendered in its section.");
+            };
         }
 
         private static RcConfig SmallConfig(int turns, int reasoningLimit = 40, int summaryLimit = 40, int? eot = null) =>

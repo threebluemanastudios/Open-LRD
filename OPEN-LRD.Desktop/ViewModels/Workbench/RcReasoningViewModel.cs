@@ -1,0 +1,420 @@
+using System;
+using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
+using OPEN_LRD.Desktop.Models;
+using OPEN_LRD.Desktop.Mvvm;
+using OPEN_LRD.Desktop.Services;
+
+namespace OPEN_LRD.Desktop.ViewModels.Workbench
+{
+    /// <summary>
+    /// ViewModel for Tab 3 (strictly RcDecoder-only): .a12 WeightFile + .lora management,
+    /// multi-turn Reasoning Cache (I_R / I_S) execution with live token &amp; turn streaming, and StageRcAnswer.
+    /// </summary>
+    public class RcReasoningViewModel : ObservableObject
+    {
+        private readonly ICoreEngineService engineService;
+        private readonly IDialogService dialogService;
+        private readonly IDispatcherService dispatcherService;
+        private readonly SessionHistoryViewModel sessionHistory;
+
+        private string modelFilePath = string.Empty;
+        private string loraFilePath = string.Empty;
+        private string modelStatus = "No .a12 model loaded";
+        private string problemPrompt = "What is 17 * 23? Think step by step.";
+        private string maxTurnsText = "2";
+        private string reasoningLimitText = "128";
+        private string summaryLimitText = "64";
+        private string seedText = "1";
+        private bool autoStageAnswer;
+        private bool groundWithCoreKnowledge;
+        private bool includeUntrustedStagedText;
+        private bool enableKnowledgeTools;
+        private Guid? lastSessionId;
+        private string lastExtractedAnswer = string.Empty;
+        private string statusMessage = "Load a converted .a12 weight file (weights & BPE vocab stay in flat SIMD buffers; stage \\boxed{} answers to add graph nodes).";
+        private bool isBusy;
+
+        /// <summary>Callback invoked as live tokens stream so DetailedAnswer updates in real time.</summary>
+        public Action<string, string>? OnStreamProgress { get; set; }
+
+        /// <summary>Callback invoked when an RC run finishes or triggers OutputGate.</summary>
+        public Action<QueryAnswerResultDto>? OnRcCompleted { get; set; }
+
+        /// <summary>Gets or sets the .a12 weight file path.</summary>
+        public string ModelFilePath
+        {
+            get => modelFilePath;
+            set
+            {
+                if (SetProperty(ref modelFilePath, value))
+                {
+                    LoadModelCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        /// <summary>Gets or sets the optional .lora adapter file path.</summary>
+        public string LoraFilePath
+        {
+            get => loraFilePath;
+            set
+            {
+                if (SetProperty(ref loraFilePath, value))
+                {
+                    AttachLoraCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        /// <summary>Gets human-readable status of the loaded model and adapter.</summary>
+        public string ModelStatus
+        {
+            get => modelStatus;
+            private set => SetProperty(ref modelStatus, value);
+        }
+
+        /// <summary>Gets or sets the math/reasoning problem prompt for RcDecoder.</summary>
+        public string ProblemPrompt
+        {
+            get => problemPrompt;
+            set
+            {
+                if (SetProperty(ref problemPrompt, value))
+                {
+                    RunRcCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        /// <summary>Gets or sets MaxTurns.</summary>
+        public string MaxTurnsText
+        {
+            get => maxTurnsText;
+            set => SetProperty(ref maxTurnsText, value);
+        }
+
+        /// <summary>Gets or sets ReasoningTokenLimit (H_R).</summary>
+        public string ReasoningLimitText
+        {
+            get => reasoningLimitText;
+            set => SetProperty(ref reasoningLimitText, value);
+        }
+
+        /// <summary>Gets or sets SummaryTokenLimit (H_S).</summary>
+        public string SummaryLimitText
+        {
+            get => summaryLimitText;
+            set => SetProperty(ref summaryLimitText, value);
+        }
+
+        /// <summary>Gets or sets RNG seed.</summary>
+        public string SeedText
+        {
+            get => seedText;
+            set => SetProperty(ref seedText, value);
+        }
+
+        /// <summary>Gets or sets whether a final \boxed{} answer is automatically staged into Core.</summary>
+        public bool AutoStageAnswer
+        {
+            get => autoStageAnswer;
+            set => SetProperty(ref autoStageAnswer, value);
+        }
+
+        /// <summary>Gets or sets whether trusted core context is retrieved before the run.</summary>
+        public bool GroundWithCoreKnowledge
+        {
+            get => groundWithCoreKnowledge;
+            set => SetProperty(ref groundWithCoreKnowledge, value);
+        }
+
+        /// <summary>Gets or sets whether explicitly labelled staged text may also be retrieved.</summary>
+        public bool IncludeUntrustedStagedText
+        {
+            get => includeUntrustedStagedText;
+            set => SetProperty(ref includeUntrustedStagedText, value);
+        }
+
+        /// <summary>Gets or sets whether allowlisted knowledge, math, and simulation tools are available mid-run.</summary>
+        public bool EnableKnowledgeTools
+        {
+            get => enableKnowledgeTools;
+            set => SetProperty(ref enableKnowledgeTools, value);
+        }
+
+        /// <summary>Gets the status message for RC operations.</summary>
+        public string StatusMessage
+        {
+            get => statusMessage;
+            private set => SetProperty(ref statusMessage, value);
+        }
+
+        /// <summary>Gets whether a model load or RC run is active.</summary>
+        public bool IsBusy
+        {
+            get => isBusy;
+            private set
+            {
+                if (SetProperty(ref isBusy, value))
+                {
+                    NotifyCommands();
+                }
+            }
+        }
+
+        /// <summary>Gets command to browse for an .a12 file.</summary>
+        public RelayCommand BrowseModelCommand { get; }
+
+        /// <summary>Gets command to load the .a12 model file.</summary>
+        public AsyncRelayCommand LoadModelCommand { get; }
+
+        /// <summary>Gets command to unload the .a12 model file.</summary>
+        public RelayCommand UnloadModelCommand { get; }
+
+        /// <summary>Gets command to browse for a .lora file.</summary>
+        public RelayCommand BrowseLoraCommand { get; }
+
+        /// <summary>Gets command to attach the .lora adapter.</summary>
+        public AsyncRelayCommand AttachLoraCommand { get; }
+
+        /// <summary>Gets command to detach any attached .lora adapter.</summary>
+        public RelayCommand DetachLoraCommand { get; }
+
+        /// <summary>Gets command to run multi-turn RcDecoder inference (with CancelCommand).</summary>
+        public AsyncRelayCommand RunRcCommand { get; }
+
+        /// <summary>Gets command to manually stage the last extracted answer via StageRcAnswer.</summary>
+        public AsyncRelayCommand StageLastAnswerCommand { get; }
+
+        /// <summary>Creates a new <see cref="RcReasoningViewModel"/>.</summary>
+        public RcReasoningViewModel(
+            ICoreEngineService engineService,
+            IDialogService dialogService,
+            IDispatcherService dispatcherService,
+            SessionHistoryViewModel sessionHistory)
+        {
+            this.engineService = engineService ?? throw new ArgumentNullException(nameof(engineService));
+            this.dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
+            this.dispatcherService = dispatcherService ?? throw new ArgumentNullException(nameof(dispatcherService));
+            this.sessionHistory = sessionHistory ?? throw new ArgumentNullException(nameof(sessionHistory));
+
+            BrowseModelCommand = new RelayCommand(() =>
+            {
+                string? p = dialogService.OpenFileDialog("A1.2 Weight Files (*.a12)|*.a12|All files (*.*)|*.*", ".a12");
+                if (!string.IsNullOrEmpty(p)) ModelFilePath = p;
+            }, () => !IsBusy);
+
+            LoadModelCommand = new AsyncRelayCommand(LoadModelAsync, () => !IsBusy && !string.IsNullOrWhiteSpace(ModelFilePath));
+            UnloadModelCommand = new RelayCommand(UnloadModel, () => !IsBusy && engineService.IsModelLoaded);
+
+            BrowseLoraCommand = new RelayCommand(() =>
+            {
+                string? p = dialogService.OpenFileDialog("LoRA Adapter Files (*.lora)|*.lora|All files (*.*)|*.*", ".lora");
+                if (!string.IsNullOrEmpty(p)) LoraFilePath = p;
+            }, () => !IsBusy);
+
+            AttachLoraCommand = new AsyncRelayCommand(AttachLoraAsync, () => !IsBusy && engineService.IsModelLoaded && !string.IsNullOrWhiteSpace(LoraFilePath));
+            DetachLoraCommand = new RelayCommand(DetachLora, () => !IsBusy && engineService.IsModelLoaded);
+
+            RunRcCommand = new AsyncRelayCommand(RunRcAsync, () => !IsBusy && !string.IsNullOrWhiteSpace(ProblemPrompt));
+            StageLastAnswerCommand = new AsyncRelayCommand(StageLastAnswerAsync, () => !IsBusy && lastSessionId.HasValue && !string.IsNullOrWhiteSpace(lastExtractedAnswer));
+
+            ModelStatus = engineService.LoadedModelSummary;
+            this.engineService.StateChanged += () =>
+            {
+                dispatcherService.Invoke(() =>
+                {
+                    ModelStatus = this.engineService.LoadedModelSummary;
+                    NotifyCommands();
+                });
+            };
+        }
+
+        private void NotifyCommands()
+        {
+            BrowseModelCommand?.RaiseCanExecuteChanged();
+            LoadModelCommand?.RaiseCanExecuteChanged();
+            UnloadModelCommand?.RaiseCanExecuteChanged();
+            BrowseLoraCommand?.RaiseCanExecuteChanged();
+            AttachLoraCommand?.RaiseCanExecuteChanged();
+            DetachLoraCommand?.RaiseCanExecuteChanged();
+            RunRcCommand?.RaiseCanExecuteChanged();
+            StageLastAnswerCommand?.RaiseCanExecuteChanged();
+        }
+
+        private async Task LoadModelAsync(CancellationToken cancellationToken)
+        {
+            IsBusy = true;
+            StatusMessage = "Loading .a12 weight file into paged SIMD buffers & verifying SHA-256 trailer...";
+            try
+            {
+                await engineService.LoadModelWeightsAsync(ModelFilePath.Trim(), cancellationToken);
+                ModelStatus = engineService.LoadedModelSummary;
+                StatusMessage = $"Loaded {ModelStatus} (weights & BPE vocab reside in inference memory; stage RC answers to add graph nodes).";
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Model load failed: {ex.Message}";
+                dialogService.ShowError(StatusMessage);
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private void UnloadModel()
+        {
+            engineService.UnloadModelWeights();
+            ModelStatus = engineService.LoadedModelSummary;
+            StatusMessage = "Model unloaded.";
+            NotifyCommands();
+        }
+
+        private async Task AttachLoraAsync(CancellationToken cancellationToken)
+        {
+            IsBusy = true;
+            try
+            {
+                await engineService.AttachLoraAdapterAsync(LoraFilePath.Trim(), cancellationToken);
+                ModelStatus = engineService.LoadedModelSummary;
+                StatusMessage = "Attached LoRA adapter (sequential Forward active).";
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"LoRA attach failed: {ex.Message}";
+                dialogService.ShowError(StatusMessage);
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private void DetachLora()
+        {
+            engineService.DetachLoraAdapter();
+            ModelStatus = engineService.LoadedModelSummary;
+            StatusMessage = "Detached LoRA adapter (batched prefill re-enabled).";
+        }
+
+        private async Task RunRcAsync(CancellationToken cancellationToken)
+        {
+            string trimmedProblem = ProblemPrompt?.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(trimmedProblem))
+            {
+                StatusMessage = "Enter a non-empty problem prompt first.";
+                return;
+            }
+            if (!int.TryParse(MaxTurnsText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int maxTurns) || maxTurns < 1)
+            {
+                StatusMessage = "Max Turns must be >= 1.";
+                return;
+            }
+            if (!int.TryParse(ReasoningLimitText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int hR) || hR < 1)
+            {
+                StatusMessage = "Reasoning Token Limit must be >= 1.";
+                return;
+            }
+            if (!int.TryParse(SummaryLimitText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int hS) || hS < 1)
+            {
+                StatusMessage = "Summary Token Limit must be >= 1.";
+                return;
+            }
+            if (!ulong.TryParse(SeedText, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong seed))
+            {
+                StatusMessage = "Seed must be a non-negative integer.";
+                return;
+            }
+
+            IsBusy = true;
+            StatusMessage = "Starting RcDecoder loop...";
+
+            await dispatcherService.InvokeAsync(() =>
+            {
+                sessionHistory.Clear();
+                sessionHistory.AddTurn(new TurnDisplayRow(0, "Problem", trimmedProblem, DateTime.UtcNow));
+            });
+
+            bool activeRun = true;
+            var progress = new Progress<InferenceStreamUpdateDto>(update =>
+            {
+                dispatcherService.Invoke(() =>
+                {
+                    if (!activeRun) return;
+                    StatusMessage = update.StatusLine;
+                    OnStreamProgress?.Invoke(update.StatusLine, update.LiveTranscript);
+
+                    if (update.CompletedTurn is { } doneTurn)
+                    {
+                        sessionHistory.AddTurn(doneTurn);
+                    }
+                });
+            });
+
+            try
+            {
+                var opts = new RcRunOptionsDto(maxTurns, hR, hS, 0.7, 0.8, seed, AutoStageAnswer,
+                    GroundWithCoreKnowledge, IncludeUntrustedStagedText, EnableKnowledgeTools);
+                var result = await engineService.RunRcInferenceAsync(trimmedProblem, opts, progress, cancellationToken);
+                activeRun = false;
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    lastSessionId = result.SessionId;
+                    lastExtractedAnswer = (!result.IsBlocked && !result.AnswerText.StartsWith('(')) ? result.AnswerText : string.Empty;
+                    sessionHistory.ActiveConversationId = result.SessionId;
+
+                    sessionHistory.Clear();
+                    sessionHistory.AddTurns(result.Turns);
+
+                    StatusMessage = result.IsBlocked
+                        ? $"RC blocked by OutputGate: {result.BlockReason}"
+                        : $"RC Session {result.SessionId}: completed {result.Turns.Count - 1} turn(s)."
+                          + (result.StopReason == "repetition" ? " Stopped early on repetition in a turn." : string.Empty)
+                          + (result.StagedAnswerSentenceId.HasValue ? $" Staged sentence {result.StagedAnswerSentenceId}." : string.Empty);
+
+                    OnRcCompleted?.Invoke(result);
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                activeRun = false;
+                StatusMessage = "RC inference cancelled.";
+                throw;
+            }
+            catch (Exception ex)
+            {
+                activeRun = false;
+                StatusMessage = $"RC inference failed: {ex.Message}";
+                dialogService.ShowError(StatusMessage);
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private async Task StageLastAnswerAsync(CancellationToken cancellationToken)
+        {
+            if (!lastSessionId.HasValue || string.IsNullOrWhiteSpace(lastExtractedAnswer)) return;
+
+            IsBusy = true;
+            try
+            {
+                Guid sentId = await engineService.StageRcAnswerAsync(lastSessionId.Value, lastExtractedAnswer.Trim(), cancellationToken);
+                StatusMessage = $"Staged answer as untrusted SentenceBox {sentId} (Untrusted node count updated).";
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"StageRcAnswer failed: {ex.Message}";
+                dialogService.ShowError(StatusMessage);
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+    }
+}

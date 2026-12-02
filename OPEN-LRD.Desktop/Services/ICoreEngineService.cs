@@ -1,0 +1,233 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using OPEN_LRD.Desktop.Models;
+
+namespace OPEN_LRD.Desktop.Services
+{
+    /// <summary>
+    /// Asynchronous service abstraction interfacing with the core OPEN-LRD computational engine.
+    /// </summary>
+    public interface ICoreEngineService
+    {
+        /// <summary>Occurs whenever core initialization, graph counts, storage mode, or loaded model state changes.</summary>
+        event Action? StateChanged;
+
+        /// <summary>Gets whether the core engine has been initialized.</summary>
+        bool IsInitialized { get; }
+
+        /// <summary>Gets the current graph epoch.</summary>
+        long CurrentGraphEpoch { get; }
+
+        /// <summary>Gets the count of trusted nodes.</summary>
+        int TrustedNodeCount { get; }
+
+        /// <summary>Gets the count of untrusted nodes.</summary>
+        int UntrustedNodeCount { get; }
+
+        /// <summary>Gets the count of trusted links.</summary>
+        int TrustedLinkCount { get; }
+
+        /// <summary>Gets whether the safety output gate is loaded and active.</summary>
+        bool OutputGateLoaded { get; }
+
+        /// <summary>Gets the active storage mode description (Uninitialized, In-Memory Mutable, Disk-Paged Read-Only, Legacy v1 Read-Only).</summary>
+        string StorageMode { get; }
+
+        /// <summary>Gets whether the current storage mode allows mutations.</summary>
+        bool IsMutableStorage { get; }
+
+        /// <summary>Gets a human-readable summary of the currently loaded .a12 model and optional LoRA adapter.</summary>
+        string LoadedModelSummary { get; }
+
+        /// <summary>Gets whether a local .a12 model is currently loaded for RcDecoder inference.</summary>
+        bool IsModelLoaded { get; }
+
+        /// <summary>Gets any warnings accumulated by the persistence store.</summary>
+        IReadOnlyList<string> StoreWarnings { get; }
+
+        /// <summary>
+        /// Initializes the core engine asynchronously. When <paramref name="enableOutputGate"/> is true,
+        /// automatically verifies and loads <c>output-gate.json</c>; when false, uses un-gated fallback initialization.
+        /// </summary>
+        Task InitializeCoreAsync(
+            bool enableOutputGate = true,
+            string? expectedOutputGateSha256 = null,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Resets the core engine state asynchronously.</summary>
+        Task ResetCoreAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Retrieves available trusted SourceBoxes and their GroupBoxes for provenance attribution.</summary>
+        Task<IReadOnlyList<SourceSummaryDto>> GetProvenanceCatalogAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Streams trusted dictionaries into a partitioned binary checkpoint directory (Format v4).</summary>
+        Task StreamCheckpointsAsync(string directoryPath, CancellationToken cancellationToken = default);
+
+        /// <summary>Imports a binary checkpoint directory by replacing or merging into current core state.</summary>
+        Task ImportCheckpointAsync(
+            string directoryPath,
+            bool replaceExisting = true,
+            bool incomingLayoutWins = false,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Opens an existing partitioned binary store in paged read-only mode.</summary>
+        Task OpenDiskStoreAsync(string directoryPath, CancellationToken cancellationToken = default);
+
+        /// <summary>Materializes paged records from the attached store into mutable in-memory dictionaries.</summary>
+        Task MaterializeDiskStoreAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Flushes changes to the attached disk store.</summary>
+        Task FlushDiskStoreAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Compacts the attached disk store.</summary>
+        Task CompactDiskStoreAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Validates checksums and manifests of the attached disk store.</summary>
+        Task ValidateDiskStoreAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Upgrades a legacy format v1 disk store atomically.</summary>
+        Task UpgradeLegacyStoreAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Retrieves disk store cache and 16-partition diagnostics.</summary>
+        Task<DiskStoreDiagnosticsDto> GetDiagnosticsAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Ingests a file with chunk-by-chunk progress reporting, conversation registration, and cooperative cancellation.</summary>
+        Task<ImportProgressDto> IngestFileTextAsync(
+            string filePath,
+            ImportOptionsDto options,
+            IProgress<ImportProgressDto>? progress = null,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Directly stages text sentences into foundation boxes and registers a conversation.</summary>
+        Task<DirectIngestResultDto> IngestDirectTextAsync(
+            string text,
+            Guid? topicId = null,
+            bool isDryRun = false,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Searches trusted and optionally untrusted nodes in the graph.</summary>
+        Task<IReadOnlyList<NodeSummaryDto>> SearchNodesAsync(
+            string? query = null,
+            string? targetKind = null,
+            bool includeUntrusted = true,
+            int limit = 100,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Adds a semantic or reasoning link between two trusted nodes.</summary>
+        Task<Guid> AddSemanticLinkAsync(
+            Guid sourceNodeId,
+            Guid targetNodeId,
+            string relationType,
+            double confidence,
+            string? label = null,
+            bool asReasoningLink = true,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Finds best loopless link paths using Yen's hop-bounded search.</summary>
+        Task<PathSearchOutcomeDto> FindBestPathsAsync(
+            Guid sourceNodeId,
+            Guid targetNodeId,
+            LinkLearningParamsDto options,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Applies logit-space outcome feedback and penalty updates across best/tied paths.</summary>
+        Task<LinkFeedbackOutcomeDto> ApplyLinkFeedbackAsync(
+            Guid sourceNodeId,
+            Guid targetNodeId,
+            double observedOutcome,
+            double learningRate,
+            LinkLearningParamsDto options,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Evaluates a symbolic calculus or algebraic expression operation.</summary>
+        Task<string> EvaluateExpressionAsync(
+            string operation,
+            string expression,
+            string variable = "x",
+            double numericValue = 0.0,
+            int derivativeOrder = 1,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Returns metadata for all dispatchable functions in MathFunctionDispatcher.</summary>
+        IReadOnlyList<SkillCapabilityDto> GetSkillCapabilities();
+
+        /// <summary>Dispatches a typed skill function via FunctionBox with optional staging and trust promotion.</summary>
+        Task<SkillDispatchResultDto> DispatchSkillFunctionAsync(
+            string functionKey,
+            IReadOnlyList<SkillArgumentDto> arguments,
+            string? expectedUnit = null,
+            bool stageFunction = false,
+            bool promoteTrusted = false,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Loads a quantized .a12 model file for local RcDecoder inference.</summary>
+        Task LoadModelWeightsAsync(string a12FilePath, CancellationToken cancellationToken = default);
+
+        /// <summary>Unloads the currently loaded .a12 model and releases memory.</summary>
+        void UnloadModelWeights();
+
+        /// <summary>Attaches an fp32 LoRA adapter verified against the loaded base model SHA-256.</summary>
+        Task AttachLoraAdapterAsync(string loraFilePath, CancellationToken cancellationToken = default);
+
+        /// <summary>Detaches any attached LoRA adapter.</summary>
+        void DetachLoraAdapter();
+
+        /// <summary>Runs multi-turn Reasoning Cache (RcDecoder) inference under the OutputGate with live token &amp; turn streaming.</summary>
+        Task<QueryAnswerResultDto> RunRcInferenceAsync(
+            string problemPrompt,
+            RcRunOptionsDto options,
+            IProgress<InferenceStreamUpdateDto>? streamProgress = null,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Runs a Direct Single-Turn general prompt on the loaded .a12 model under OutputGate enforcement with live token streaming.</summary>
+        Task<QueryAnswerResultDto> RunDirectPromptAsync(
+            string prompt,
+            DirectPromptOptionsDto options,
+            IProgress<InferenceStreamUpdateDto>? streamProgress = null,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Stages a boxed answer for an existing RcSession under OutputGate enforcement.</summary>
+        Task<Guid> StageRcAnswerAsync(Guid sessionId, string boxedAnswer, CancellationToken cancellationToken = default);
+
+        /// <summary>Executes a graph/keyword query against the knowledge graph.</summary>
+        Task<QueryAnswerResultDto> AskAsync(string query, CancellationToken cancellationToken = default);
+
+        /// <summary>Builds a complete 3D visualizer snapshot with real node &amp; link presentation and provenance metadata.</summary>
+        Task<VisualizerSnapshotDto> BuildGraphSnapshotAsync(
+            int maxNodes = 5000,
+            int maxLinks = 15000,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Returns staged sentence, word, and symbol browser rows with readiness diagnostics.</summary>
+        Task<IReadOnlyList<StagedItemDto>> GetStagedItemsAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Returns the editable word tokens for a staged sentence.</summary>
+        Task<IReadOnlyList<StagedTokenDto>> GetStagedSentenceTokensAsync(Guid sentenceId, CancellationToken cancellationToken = default);
+
+        /// <summary>Returns trusted SenseBox and UsageBox catalogs.</summary>
+        Task<StagingCatalogDto> GetStagingCatalogAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Calculates occurrence metrics for a staged target without mutating core state.</summary>
+        Task<StagedSenseMetricsDto> CalculateStagedSenseMetricsAsync(Guid targetId, string targetKind, CancellationToken cancellationToken = default);
+
+        /// <summary>Calculates staged occurrence metrics and creates a new trusted SenseBox.</summary>
+        Task<TrustedSenseDto> CreateTrustedSenseFromStagedAsync(Guid targetId, string targetKind, CancellationToken cancellationToken = default);
+
+        /// <summary>Creates a new trusted UsageBox.</summary>
+        Task<TrustedUsageDto> CreateTrustedUsageAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Replaces a staged symbol's sense placeholder.</summary>
+        Task UpdateUntrustedSymbolAsync(Guid symbolId, Guid senseId, CancellationToken cancellationToken = default);
+
+        /// <summary>Replaces a staged word's classification placeholders.</summary>
+        Task UpdateUntrustedWordAsync(Guid wordId, Guid senseId, Guid usageId, string partOfSpeech, CancellationToken cancellationToken = default);
+
+        /// <summary>Replaces a staged sentence's sense placeholder.</summary>
+        Task UpdateUntrustedSentenceAsync(Guid sentenceId, Guid senseId, CancellationToken cancellationToken = default);
+
+        /// <summary>Resolves or promotes a staged sentence subgraph and adds it to a trusted group.</summary>
+        Task<StagingPromotionResultDto> PromoteStagedSentenceToGroupAsync(Guid sentenceId, Guid groupId, CancellationToken cancellationToken = default);
+    }
+}

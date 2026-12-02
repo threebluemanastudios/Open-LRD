@@ -1,0 +1,335 @@
+using System;
+using System.Collections.Generic;
+
+namespace OPEN_LRD.Desktop.Models
+{
+    /// <summary>Summary of a GroupBox within a SourceBox.</summary>
+    public sealed record GroupSummaryDto(
+        Guid GroupId,
+        string Name,
+        int SentenceCount);
+
+    /// <summary>Summary of a trusted SourceBox and its child groups.</summary>
+    public sealed record SourceSummaryDto(
+        Guid SourceId,
+        string Name,
+        IReadOnlyList<GroupSummaryDto> Groups);
+
+    /// <summary>Progress report for background file ingestion.</summary>
+    public sealed record ImportProgressDto(
+        int ProcessedChunks,
+        int TotalChunks,
+        int Ingested,
+        int Unsupported,
+        int Failed,
+        string StatusMessage,
+        double PercentComplete,
+        Guid? ConversationId = null,
+        Guid? SourceId = null);
+
+    /// <summary>Configuration options for text and data file ingestion.</summary>
+    public sealed record ImportOptionsDto(
+        long MaxFileMegabytes = 500,
+        int MaxChunks = 10000,
+        bool IsDryRun = false,
+        Guid? SourceId = null,
+        Guid? GroupId = null,
+        Guid? TopicId = null,
+        string? FileFormatOverride = null);
+
+    /// <summary>Outcome of direct text ingestion.</summary>
+    public sealed record DirectIngestResultDto(
+        int SentenceCount,
+        int IngestedCount,
+        Guid? ConversationId,
+        Guid? SourceId,
+        string Summary);
+
+    /// <summary>Per-partition record count and byte sizes.</summary>
+    public sealed record PartitionDiagnosticRowDto(
+        string PartitionName,
+        int RecordCount,
+        long DataBytes,
+        long IndexBytes);
+
+    /// <summary>Diagnostic summary for partitioned binary disk store.</summary>
+    public sealed record DiskStoreDiagnosticsDto(
+        int PartitionCount,
+        long TotalRecords,
+        long CacheHits,
+        long CacheMisses,
+        string? LastError,
+        string StorageMode = "In-Memory Mutable",
+        int FormatVersion = 4,
+        string? StorePath = null,
+        IReadOnlyList<PartitionDiagnosticRowDto>? Partitions = null);
+
+    /// <summary>Summary row for a graph node in search and explorer views.</summary>
+    public sealed record NodeSummaryDto(
+        Guid NodeId,
+        Guid TargetId,
+        string TargetKind,
+        string Label,
+        string Summary,
+        bool IsTrusted,
+        string Class,
+        double Weight,
+        double TrustRating,
+        int IncidentLinks);
+
+    /// <summary>Parameters for LinkLearning path search and feedback.</summary>
+    public sealed record LinkLearningParamsDto(
+        double CostWeight = 1.0,
+        double MaxCost = 10.0,
+        double PenaltyThreshold = 0.5,
+        double PenaltyStep = 0.25,
+        double PenaltyDecay = 0.9,
+        int MaxHops = 6,
+        long MaxRelaxations = 50000);
+
+    /// <summary>Presentation row for candidate or path match.</summary>
+    public sealed record CandidateDisplayRow(
+        Guid TargetId,
+        string Label,
+        string TargetKind,
+        double Confidence,
+        double PathScore,
+        int HopDepth,
+        string RelationType,
+        string EvidencePath,
+        double TotalCost = 0.0);
+
+    /// <summary>Outcome of a LinkLearning Yen path search.</summary>
+    public sealed record PathSearchOutcomeDto(
+        bool Found,
+        double BestScore,
+        bool Truncated,
+        IReadOnlyList<CandidateDisplayRow> Paths,
+        string Summary);
+
+    /// <summary>Outcome of applying outcome feedback to graph assertions.</summary>
+    public sealed record LinkFeedbackOutcomeDto(
+        bool Applied,
+        double PriorConfidence,
+        double PriorLoss,
+        double PredictedLossAfter,
+        int UpdatedAssertionCount,
+        string Summary);
+
+    /// <summary>Metadata for a dispatchable skill function.</summary>
+    public sealed record SkillCapabilityDto(
+        string FunctionKey,
+        string MethodName,
+        IReadOnlyList<string> ParameterTypes,
+        string ReturnType,
+        bool IsDeterministic);
+
+    /// <summary>Typed argument supplied to a skill function call.</summary>
+    public sealed record SkillArgumentDto(
+        string Name,
+        string TypeName,
+        string RawValue,
+        string? UnitTitle = null);
+
+    /// <summary>Result of dispatching a skill function or symbolic expression.</summary>
+    public sealed record SkillDispatchResultDto(
+        string FunctionKey,
+        string FormattedValue,
+        string ResultType,
+        string? UnitTitle,
+        bool IsDeterministic,
+        bool VerificationPassed,
+        Guid? StagedFunctionId,
+        bool PromotedTrusted);
+
+    /// <summary>Configuration for an RC local inference run.</summary>
+    public sealed record RcRunOptionsDto(
+        int MaxTurns = 2,
+        int ReasoningTokenLimit = 128,
+        int SummaryTokenLimit = 64,
+        double Temperature = 0.7,
+        double TopP = 0.8,
+        ulong Seed = 1,
+        bool AutoStageBoxedAnswer = false,
+        bool GroundWithCoreKnowledge = false,
+        bool IncludeUntrustedStagedText = false,
+        bool EnableKnowledgeTools = false);
+
+    /// <summary>Configuration for a Direct Single-Turn general prompt run.</summary>
+    public sealed record DirectPromptOptionsDto(
+        int MaxTokens = 256,
+        double Temperature = 0.7,
+        double TopP = 0.8,
+        ulong Seed = 1,
+        bool UseChatTemplate = true,
+        bool GroundWithCoreKnowledge = false,
+        bool IncludeUntrustedStagedText = false);
+
+    /// <summary>Live streaming progress update emitted during RC or Direct Single-Turn generation.</summary>
+    public sealed record InferenceStreamUpdateDto(
+        string StatusLine,
+        string LiveTranscript,
+        TurnDisplayRow? CompletedTurn = null);
+
+    /// <summary>Presentation row for conversation or RC turn history.</summary>
+    public sealed record TurnDisplayRow(
+        int TurnIndex,
+        string Speaker,
+        string Content,
+        DateTime TimestampUtc,
+        bool IsBlocked = false,
+        int PromptTokens = 0,
+        int CompletionTokens = 0);
+
+    /// <summary>Result from an NLP, graph, or RC reasoning query.</summary>
+    public sealed record QueryAnswerResultDto(
+        string AnswerText,
+        string DetailedText,
+        bool IsBlocked,
+        string? BlockReason,
+        IReadOnlyList<CandidateDisplayRow> Candidates,
+        IReadOnlyList<TurnDisplayRow> Turns,
+        Guid? SessionId = null,
+        Guid? StagedAnswerSentenceId = null,
+        string? StopReason = null);
+
+    /// <summary>Node presentation and metadata for the 3D visualizer and parameter search.</summary>
+    public sealed record VisualizerNodeDto(
+        Guid Id,
+        string Label,
+        string TargetKind,
+        double X,
+        double Y,
+        double Z,
+        double Size,
+        double TrustRating,
+        byte R,
+        byte G,
+        byte B,
+        Guid TargetId = default,
+        bool IsTrusted = true,
+        string Class = "None",
+        double Weight = 0.0,
+        string Summary = "",
+        int VerifiedReferences = 0,
+        int InvalidReferences = 0,
+        int IncidentLinkCount = 0,
+        string LayoutBucketKey = "");
+
+    /// <summary>Link presentation and provenance metadata for the 3D visualizer and parameter search.</summary>
+    public sealed record VisualizerLinkDto(
+        Guid SourceId,
+        Guid TargetId,
+        string RelationType,
+        double Confidence,
+        Guid AssertionId = default,
+        string SourceLabel = "",
+        string TargetLabel = "",
+        string? Label = null,
+        string Origin = "User",
+        string? Author = null,
+        DateTimeOffset? AssertedUtc = null,
+        double BaseCost = 0.0,
+        double PenaltyCost = 0.0,
+        bool IsVisualOnly = false);
+
+    /// <summary>Virtual sphere bounds for one primary-store/trust layout bucket.</summary>
+    public sealed record VisualizerLayoutBucketDto(
+        string Key,
+        string TargetKind,
+        bool? IsTrusted,
+        double CenterX,
+        double CenterY,
+        double CenterZ,
+        double Radius);
+
+    /// <summary>Virtual star-layout geometry for the optional visualizer overlay.</summary>
+    public sealed record VisualizerLayoutDto(
+        IReadOnlyList<VisualizerLayoutBucketDto> Buckets,
+        double AnchorX,
+        double AnchorY,
+        double AnchorZ);
+
+    /// <summary>Complete graph visualization snapshot.</summary>
+    public sealed record VisualizerSnapshotDto(
+        IReadOnlyList<VisualizerNodeDto> Nodes,
+        IReadOnlyList<VisualizerLinkDto> Links,
+        int TotalGraphNodes,
+        int TotalGraphLinks,
+        int UntrustedGraphNodes = 0,
+        VisualizerLayoutDto? Layout = null);
+
+    /// <summary>Read-only browser projection of one staged SentenceBox, WordBox, or SymbolBox.</summary>
+    public sealed record StagedItemDto(
+        Guid Id,
+        string Kind,
+        string ReconstructedText,
+        Guid? SenseId,
+        Guid? UsageId,
+        string? PartOfSpeech,
+        bool HasSensePlaceholder,
+        bool HasUsagePlaceholder,
+        bool HasPartOfSpeechPlaceholder,
+        bool IsPromotionReady,
+        string Diagnostics,
+        IReadOnlyList<Guid>? ChildIds = null);
+
+    /// <summary>Editable word token belonging to a staged sentence.</summary>
+    public sealed record StagedTokenDto(
+        Guid WordId,
+        int TokenIndex,
+        string ReconstructedText,
+        Guid? SenseId,
+        Guid? UsageId,
+        string? PartOfSpeech,
+        string SuggestedPartOfSpeech,
+        IReadOnlyList<Guid> SymbolIds);
+
+    /// <summary>Trusted SenseBox catalog entry and its occurrence metrics.</summary>
+    public sealed record TrustedSenseDto(
+        Guid SenseId,
+        double AverageWordPosition,
+        double AverageSentencePosition,
+        double AverageSpread,
+        bool IsPlaceholder)
+    {
+        /// <summary>Gets a readable catalog label with metrics and placeholder status.</summary>
+        public string DisplayName => IsPlaceholder
+            ? $"Default sense placeholder ({SenseId})"
+            : $"{SenseId} | Word {AverageWordPosition:F3}, Sentence {AverageSentencePosition:F3}, Spread {AverageSpread:F3}";
+    }
+
+    /// <summary>Trusted UsageBox catalog entry.</summary>
+    public sealed record TrustedUsageDto(Guid UsageId, bool IsPlaceholder)
+    {
+        /// <summary>Gets a readable catalog label with placeholder status.</summary>
+        public string DisplayName => IsPlaceholder
+            ? $"Default usage placeholder ({UsageId})"
+            : UsageId.ToString();
+    }
+
+    /// <summary>Trusted classification catalogs used by the staging editor.</summary>
+    public sealed record StagingCatalogDto(
+        IReadOnlyList<TrustedSenseDto> Senses,
+        IReadOnlyList<TrustedUsageDto> Usages);
+
+    /// <summary>Metrics calculated over staged occurrences of a sentence, word, or symbol.</summary>
+    public sealed record StagedSenseMetricsDto(
+        int MatchingSentenceCount,
+        int OccurrenceCount,
+        double AverageWordPosition,
+        double AverageSentencePosition,
+        double AverageSpread)
+    {
+        /// <summary>Gets formatted occurrence counts and normalized metrics.</summary>
+        public string Summary => $"Occurrences: {OccurrenceCount} in {MatchingSentenceCount} sentence(s) | Word: {AverageWordPosition:F4} | Sentence: {AverageSentencePosition:F4} | Spread: {AverageSpread:F4}";
+    }
+
+    /// <summary>Outcome of promoting a staged sentence and attaching it to a trusted group.</summary>
+    public sealed record StagingPromotionResultDto(
+        bool Promoted,
+        bool AddedToGroup,
+        Guid? TrustedSentenceId,
+        string Summary,
+        bool UsedAtomicCoreOperation = false);
+}

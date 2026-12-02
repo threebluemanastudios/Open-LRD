@@ -28,6 +28,7 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Layout spacing and link clearance remain deterministic", LayoutSpacingAndLinkClearanceRemainDeterministic);
             Program.Run("Layout settings payloads version and read legacy records", LayoutSettingsPayloadsVersionAndReadLegacyRecords);
             Program.Run("Untrusted reference changes recalculate derived color", UntrustedReferenceChangesRecalculateColor);
+            Program.Run("Layout snapshot exposes isolated virtual buckets and assignments", LayoutSnapshotExposesIsolatedVirtualBuckets);
         }
 
         private static void DerivedFieldsUseLinkGraphAndReferenceEvidence()
@@ -602,6 +603,28 @@ namespace OPEN_LRD.SmokeTests
             uint disputedColor = representation.GetColor();
             Program.Assert(initialColor != trustedColor && trustedColor != disputedColor,
                 "Reference-count changes should recalculate derived color.");
+        }
+
+        private static void LayoutSnapshotExposesIsolatedVirtualBuckets()
+        {
+            ResetCore();
+            LRD_Core core = LRD_Core.Instance;
+            Node node = new Node(NodeTargetKind.Word, Guid.NewGuid(), "pending");
+            Program.Assert(core.SetUntrustedNode(node), "Untrusted node should register.");
+
+            NodeLayoutSnapshot snapshot = core.GetNodeLayoutSnapshot();
+            NodeLayoutResult raw = core.GetNodeLayoutResult();
+            Program.Assert(snapshot.CoreAnchor.Distance(Vector3.Zero) < 1e-12,
+                "Snapshot core anchor should remain virtual at the origin.");
+            Program.Assert(snapshot.NodeBuckets[node.GetNodeID()] == raw.NodeBuckets[node.GetNodeID()],
+                "Snapshot should preserve node bucket assignments.");
+            Program.Assert(snapshot.Buckets.Count == raw.Buckets.Count &&
+                           snapshot.Buckets.All(bucket => raw.Buckets.Any(candidate =>
+                               candidate.Key == bucket.Key && candidate.Center.Distance(bucket.Center) < 1e-12 &&
+                               Math.Abs(candidate.Radius - bucket.Radius) < 1e-12)),
+                "Snapshot sphere centers and radii should match the calculated layout.");
+            Program.Assert(((IDictionary<Guid, string>)snapshot.NodeBuckets).IsReadOnly,
+                "Snapshot bucket assignments should be read-only.");
         }
 
         private static void BuildSmallGraph(LRD_Core core)

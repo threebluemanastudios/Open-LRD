@@ -1,8 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Version>1.0.0</Version>
     <AssemblyVersion>1.0.0.0</AssemblyVersion>
     <FileVersion>1.0.0.0</FileVersion>
@@ -12,18 +11,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <UseWPF>true</UseWPF>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="OPEN-LRD.ManualUiTests" />
     <InternalsVisibleTo Include="OPEN-LRD.SmokeTests" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- App.xaml is a Page, not the application definition, so this project supplies its own Main (App.xaml.cs). -->
-    <ApplicationDefinition Remove="App.xaml" />
-    <Page Include="App.xaml" />
+    <InternalsVisibleTo Include="OPEN-LRD.Desktop" />
+    <InternalsVisibleTo Include="OPEN-LRD.Desktop.Tests" />
   </ItemGroup>
 
   <ItemGroup>

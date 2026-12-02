@@ -37,12 +37,13 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 | Stream 2: Inference port and paged KV | [Done] | Paged attention tuning; `BatchDecoder` disk tier; disk compression |
 | Stream 2: Phase 1 A1.1 BPE | [Done] | `ByteLevelTokenizer` (C4) reads the vocabulary and merges from the A1.2 file; GPT-4o pre-tokenizer; specials. Round trips and specials checked on the real vocabulary (LogitCheck) |
 | Stream 2: Phase 1 A1.2 weight format | [Done] | `Reasoning/Inference/WeightFile.cs` (C3): versioned header, checksum trailer, strict table, tokenizer section. Tests in `WeightFileTests.cs` |
-| Stream 2: Phase 1 A1.3 to A1.5 (forward pass, sampler, `ILocalModel`) | [Done] | None |
-| Stream 2: Phase 2 RC decoder (A2.1 to A2.3) | [Done] | Prompts I_R and I_S are constants (`RcPromptTexts`, C7) |
+| Stream 2: Phase 1 A1.3 to A1.5 (forward pass, sampler, `ILocalModel`) | [Done] | Includes `IBatchedPrefillModel` (`CanPrefillBatched`, `PrefillBatched`) on `ILocalModel` / `Decoder` |
+| Stream 2: Phase 2 RC decoder (A2.1 to A2.3) | [Done] | Prompts I_R and I_S are constants (`RcPromptTexts`, C7); includes `RcProgressUpdate` live streaming and automatic `IBatchedPrefillModel` prefill when no LoRA is attached |
 | Output gate (steps 1 to 6) | [Done] | None |
 | Stream 3: PS-0 foundation | [Done] | None |
 | Stream 3: PS-2 N-body | [Done] | None |
 | Stream 3: PS-1 headless, graph bridge | [Done] | Limits listed under PS-1 |
+| Stream 4: Foundation Box / Node Graph / RC Knowledge Bridge | [Done] | Expanded `PartOfSpeech`, staged editing/metrics, `KnowledgeRetriever`, allowlisted `KnowledgeSkills`, Desktop staging/promotion, pre-turn RAG and mid-run tools, and visual-only staged containment. Desktop Pass 2 verification: 445 smoke + 55 Desktop tests |
 | Track C: model conversion and inference artifacts | [Done] | C1-C8 and C11 are recorded here. Future quantization, evaluation, training, growth, and attribution work is tracked in `CurrentPlan_2.md` |
 | Phase 5: tests | [Done] | Baseline 412 passed / scale 414; final default 436 passed / scale 438. Full-budget real-model opt-in also passed (combined suite 438 passed) |
 | Phase 6: answer promotion | [Deferred] | Design not settled |
@@ -148,6 +149,7 @@ Constraints from this area:
 - A2.2 config: T = 12, H_S = 2048, H_R = 16384. Stop on `\boxed{}`. Context budget checked; default fits 16384.
 - A2.3 answer extraction: last complete `\boxed{}` in the final reasoning turn.
 - Prompts I_R and I_S are versioned constants from paper Appendix N (Figs. 17 and 18), rendered through `PromptTemplate`; smoke tests cover placeholder placement, literal `\boxed{}`, and prior-summary carry-over.
+- `RcDecoder.Run` supports an optional `Action<RcProgressUpdate>` callback for live prefill/token/turn streaming and automatically uses `IBatchedPrefillModel.PrefillBatched` on paged `Decoder` instances when no LoRA adapter is attached.
 - The decoder does not stage or store the session; callers use `AddRcSession` and `StageRcAnswer`.
 
 ### Output gate (model output safety) [Done]
@@ -265,6 +267,17 @@ Limits:
 - Each graph run rewrites the whole store and materializes it first. Cost grows with store size; not measured.
 - The `--sim` path is tested in-process and as a Windows executable using `dotnet.exe`; a four-step local smoke run wrote its CSV result successfully. A WinExe writes to the console only when one is attached.
 - Law text is parsed with `ExpressionPairLaw.Parse` at registration (`SimGraphBridge`) and at run time (`SimRunner`). It does not call `Foundations/ExpressionParser` directly.
+
+## Stream 4: Foundation Box, Node Graph & RC Knowledge Bridge [Done]
+
+Implemented work bridging staged Foundation boxes (`SymbolBox`, `WordBox`, `SentenceBox`, `SenseBox`, `UsageBox`, `GroupBox`, `SourceBox`), the `Node` graph, and `RcDecoder` turns (paired with `OPEN-LRD.Desktop` Pass 2 in `New_UI_Plan.md`):
+
+| Item | Status | Where |
+|---|---|---|
+| KB-1: Expand `PartOfSpeech` with `Whitespace = 11`, `Image = 12`, `Audio = 13`, `Video = 14`, `Model = 15`, `Punctuation = 16` (`Function = 8` reserved for math functions; ordinals `0..10` preserved) | [Done] | `Foundations/WordBox.cs` |
+| KB-2: Allow unfrozen untrusted boxes to replace placeholder `DefaultSenseId`, `DefaultUsageId`, and `PartOfSpeech.Unknown`, plus `UpdateUntrusted*` and read-only enumeration/text-reconstruction/`CalculateStagedSenseMetrics` APIs | [Done] | `Foundations/SymbolBox.cs`, `WordBox.cs`, `SentenceBox.cs`, `LRD_Core.cs` |
+| KB-3: Deterministic pre-turn `KnowledgeRetriever` producing bounded `[TRUSTED]` and opt-in `[UNTRUSTED/STAGED]` context from boxes, conversations, and `NodeLink` paths | [Done] | `Reasoning/KnowledgeRetriever.cs` |
+| KB-4: Read-only `KnowledgeSkills` (`SearchSentences`, `GetGroupSentences`, `SearchGraphNodes`, `GetNodeLinks`, `FindBestGraphPath`) marked non-deterministic (`[FunctionCapability(false)]`) and added to `Config/tool-allowlist.json` | [Done] | `Skills/KnowledgeSkills.cs`, `Skills/MathFunctionDispatcher.cs`, `Config/tool-allowlist.json` |
 
 ## Phase 5: Tests [Done]
 

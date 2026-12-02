@@ -77,8 +77,11 @@
     <Compile Include="../OPEN-LRD/Skills/GraphAlgorithms.cs" />
     <Compile Include="../OPEN-LRD/Skills/LinearAlgebraAdvanced.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/LinkLearning.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/KnowledgeRetriever.cs" />
+    <Compile Include="../OPEN-LRD/Skills/KnowledgeSkills.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/RcStore.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Safety/OutputGate.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/RepetitionGuard.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/RcDecoder.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/BpeTokenizer.cs" />
     <Compile Include="../OPEN-LRD/PhysicsSim/Core/VecN.cs" />

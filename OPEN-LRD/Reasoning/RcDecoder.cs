@@ -97,11 +97,38 @@ namespace OPEN_LRD.Reasoning
         public int SummaryTokenLimit { get; }
         /// <summary>Token that ends a turn early, or null for none.</summary>
         public int? EndOfTurnToken { get; }
+        /// <summary>Additional token ids that end a turn early (for example &lt;|end|&gt;). Empty when unset.</summary>
+        public IReadOnlyCollection<int> ExtraStopTokens { get; init; } = Array.Empty<int>();
+        /// <summary>Text placed before each turn prompt (for example a chat role tag). Empty for none.</summary>
+        public string TurnPrefix { get; init; } = string.Empty;
+        /// <summary>Text placed after each turn prompt (for example an end-of-message tag plus assistant tag). Empty for none.</summary>
+        public string TurnSuffix { get; init; } = string.Empty;
         /// <summary>Sampling temperature.</summary>
         public double Temperature { get; }
         /// <summary>Nucleus threshold.</summary>
         public double TopP { get; }
     }
+
+    /// <summary>Incremental progress snapshot emitted during an <see cref="RcDecoder"/> run.</summary>
+    /// <param name="RoundIndex">1-based round number (1..MaxRounds).</param>
+    /// <param name="MaxRounds">Configured maximum rounds.</param>
+    /// <param name="Kind">Current turn kind (Reasoning or Summary).</param>
+    /// <param name="IsPrefill">True while prefilling the turn prompt; false while generating completion tokens.</param>
+    /// <param name="PromptTokens">Encoded prompt token count for this turn.</param>
+    /// <param name="GeneratedTokens">Completion tokens generated so far in this turn.</param>
+    /// <param name="TokenLimit">Completion token limit for this turn.</param>
+    /// <param name="PartialText">Decoded completion text accumulated so far in this turn.</param>
+    /// <param name="CompletedTurn">Populated once when a turn finishes; null during prefill and token streaming.</param>
+    public sealed record RcProgressUpdate(
+        int RoundIndex,
+        int MaxRounds,
+        RcTurnKind Kind,
+        bool IsPrefill,
+        int PromptTokens,
+        int GeneratedTokens,
+        int TokenLimit,
+        string PartialText,
+        RcTurn? CompletedTurn);
 
     /// <summary>Result of one RC run: the session of turns and the extracted answer, if any.</summary>
     public sealed class RcOutcome
@@ -160,7 +187,10 @@ namespace OPEN_LRD.Reasoning
         }
 
         /// <summary>Runs the loop for one problem with a seeded sampler, so the same seed gives the same transcript.</summary>
-        public RcOutcome Run(string problem, ulong seed)
+        /// <param name="problem">Problem text.</param>
+        /// <param name="seed">Sampler PRNG seed.</param>
+        /// <param name="onProgress">Optional callback receiving prefill, live token-stream, and completed-turn updates.</param>
+        public RcOutcome Run(string problem, ulong seed, Action<RcProgressUpdate>? onProgress = null)
         {
             ArgumentNullException.ThrowIfNull(problem);
             Sampler sampler = new Sampler(seed);
@@ -172,31 +202,40 @@ namespace OPEN_LRD.Reasoning
 
             for (int turn = 0; turn < config.MaxTurns; turn++)
             {
+                int roundNumber = turn + 1;
                 // Reasoning turn: z_R(t) ~ pi(. | I_R, x, z_S(t-1))
-                string reasoningContext = PromptTemplate.Render(prompts.ReasoningPrompt, new Dictionary<string, string>
+                string reasoningContext = PromptTemplate.RenderSkippingEmpty(prompts.ReasoningPrompt, new Dictionary<string, string>
                 {
                     ["problem"] = problem,
                     ["curr_summary"] = summary
                 });
-                Generation reasoning = Generate(reasoningContext, config.ReasoningTokenLimit, sampler, stopOnBoxed: true, $"session {sessionId}, turn {turn} (reasoning)");
+                Generation reasoning = Generate(reasoningContext, config.ReasoningTokenLimit, sampler, stopOnBoxed: true,
+                    $"session {sessionId}, turn {turn} (reasoning)", roundNumber, RcTurnKind.Reasoning, onProgress);
                 Guid reasoningId = Guid.NewGuid();
-                turns.Add(new RcTurn(reasoningId, RcTurnKind.Reasoning, reasoning.Text, reasoning.PromptTokens,
-                    reasoning.CompletionTokens, reasoning.FinishReason, previousSummaryId));
+                RcTurn rTurn = new RcTurn(reasoningId, RcTurnKind.Reasoning, reasoning.Text, reasoning.PromptTokens,
+                    reasoning.CompletionTokens, reasoning.FinishReason, previousSummaryId);
+                turns.Add(rTurn);
+                onProgress?.Invoke(new RcProgressUpdate(roundNumber, config.MaxTurns, RcTurnKind.Reasoning, false,
+                    reasoning.PromptTokens, reasoning.CompletionTokens, config.ReasoningTokenLimit, reasoning.Text, rTurn));
                 lastReasoning = reasoning.Text;
                 string toolResults = RunToolCalls(reasoning.Text);
                 if (reasoning.FinishReason == "boxed") break;
 
                 // Summary turn: z_S(t) ~ pi(. | I_S, x, z_R(t), z_S(t-1)). Tool results from this turn are included.
-                string summaryContext = PromptTemplate.Render(prompts.SummaryPrompt, new Dictionary<string, string>
+                string summaryContext = PromptTemplate.RenderSkippingEmpty(prompts.SummaryPrompt, new Dictionary<string, string>
                 {
                     ["problem"] = problem,
                     ["existing_summary"] = summary,
                     ["reasoning"] = Join(reasoning.Text, toolResults)
                 });
-                Generation summaryTurn = Generate(summaryContext, config.SummaryTokenLimit, sampler, stopOnBoxed: false, $"session {sessionId}, turn {turn} (summary)");
+                Generation summaryTurn = Generate(summaryContext, config.SummaryTokenLimit, sampler, stopOnBoxed: false,
+                    $"session {sessionId}, turn {turn} (summary)", roundNumber, RcTurnKind.Summary, onProgress);
                 Guid summaryId = Guid.NewGuid();
-                turns.Add(new RcTurn(summaryId, RcTurnKind.Summary, summaryTurn.Text, summaryTurn.PromptTokens,
-                    summaryTurn.CompletionTokens, summaryTurn.FinishReason, reasoningId));
+                RcTurn sTurn = new RcTurn(summaryId, RcTurnKind.Summary, summaryTurn.Text, summaryTurn.PromptTokens,
+                    summaryTurn.CompletionTokens, summaryTurn.FinishReason, reasoningId);
+                turns.Add(sTurn);
+                onProgress?.Invoke(new RcProgressUpdate(roundNumber, config.MaxTurns, RcTurnKind.Summary, false,
+                    summaryTurn.PromptTokens, summaryTurn.CompletionTokens, config.SummaryTokenLimit, summaryTurn.Text, sTurn));
                 summary = summaryTurn.Text;
                 previousSummaryId = summaryId;
             }
@@ -285,18 +324,35 @@ namespace OPEN_LRD.Reasoning
             public string FinishReason { get; }
         }
 
-        private Generation Generate(string context, int limit, Sampler sampler, bool stopOnBoxed, string path)
+        private Generation Generate(
+            string context,
+            int limit,
+            Sampler sampler,
+            bool stopOnBoxed,
+            string path,
+            int roundNumber,
+            RcTurnKind kind,
+            Action<RcProgressUpdate>? onProgress)
         {
-            int[] prompt = tokenizer.Encode(context);
+            int[] prompt = tokenizer.Encode(config.TurnPrefix + context + config.TurnSuffix);
             if (prompt.Length + limit > model.MaxContext)
                 throw new InvalidOperationException(
                     $"RC turn needs {prompt.Length + limit} positions, but the model holds {model.MaxContext}.");
 
-            model.Reset();
+            onProgress?.Invoke(new RcProgressUpdate(roundNumber, config.MaxTurns, kind, true, prompt.Length, 0, limit, string.Empty, null));
+
             float[] logits = Array.Empty<float>();
-            foreach (int token in prompt)
+            if (model is IBatchedPrefillModel batched && batched.CanPrefillBatched && prompt.Length > 0)
             {
-                logits = model.Forward(token, model.Length);
+                logits = batched.PrefillBatched(prompt);
+            }
+            else
+            {
+                model.Reset();
+                foreach (int token in prompt)
+                {
+                    logits = model.Forward(token, model.Length);
+                }
             }
 
             List<int> generated = new List<int>();
@@ -304,19 +360,32 @@ namespace OPEN_LRD.Reasoning
             // tokens is caught as soon as it completes. The window is at least as long as any rule can match.
             StringBuilder window = new StringBuilder();
             string finish = "length";
+            var repetition = new RepetitionGuard();
             while (generated.Count < limit)
             {
                 int next = sampler.Sample(logits, config.Temperature, config.TopP);
-                if (config.EndOfTurnToken is int eot && next == eot)
+                if ((config.EndOfTurnToken is int eot && next == eot) || config.ExtraStopTokens.Contains(next))
                 {
                     finish = "end";
                     break;
                 }
                 generated.Add(next);
-                window.Append(tokenizer.Decode(new[] { next }));
+                string piece = tokenizer.Decode(new[] { next });
+                window.Append(piece);
                 if (window.Length > gate.Window) window.Remove(0, window.Length - gate.Window);
                 gate.Check(window.ToString(), path, generated.Count - 1, next);
-                if (stopOnBoxed && tokenizer.Decode(new[] { next }).Contains('}') &&
+                if (repetition.Observe(next))
+                {
+                    finish = "repetition";
+                    break;
+                }
+
+                if (onProgress is not null && (generated.Count == 1 || generated.Count % 2 == 0 || piece.Contains('}')))
+                {
+                    onProgress(new RcProgressUpdate(roundNumber, config.MaxTurns, kind, false, prompt.Length, generated.Count, limit, tokenizer.Decode(generated), null));
+                }
+
+                if (stopOnBoxed && piece.Contains('}') &&
                     ExtractLastBoxed(tokenizer.Decode(generated)) != null)
                 {
                     finish = "boxed";

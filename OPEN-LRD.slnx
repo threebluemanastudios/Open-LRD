@@ -4,4 +4,6 @@
   </Folder>
   <Project Path="OPEN-LRD/OPEN-LRD.csproj" />
   <Project Path="OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj" />
+  <Project Path="OPEN-LRD.Desktop/OPEN-LRD.Desktop.csproj" />
+  <Project Path="OPEN-LRD.Desktop/Tests/OPEN-LRD.Desktop.Tests.csproj" />
 </Solution>

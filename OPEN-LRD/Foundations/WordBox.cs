@@ -54,7 +54,19 @@ namespace OPEN_LRD.Foundations
         /// Placeholder for a word whose part of speech has not been determined yet. Words with this value cannot be trusted.
         /// Appended last so existing persisted values keep their meaning.
         /// </summary>
-        Unknown,
+        Unknown = 10,
+        /// <summary>Represents whitespace preserved explicitly in reconstructed text.</summary>
+        Whitespace = 11,
+        /// <summary>Represents an image token.</summary>
+        Image = 12,
+        /// <summary>Represents an audio token.</summary>
+        Audio = 13,
+        /// <summary>Represents a video token.</summary>
+        Video = 14,
+        /// <summary>Represents a model token.</summary>
+        Model = 15,
+        /// <summary>Represents sentence punctuation.</summary>
+        Punctuation = 16,
     }
     internal class WordBox
     {
@@ -201,13 +213,13 @@ namespace OPEN_LRD.Foundations
             GraphSynchronization.Execute(() =>
             {
                 EnsureIdentityMutable();
-                if (SenseID == null)
+                if (SenseID == null || SenseID == LRD_Core.DefaultSenseId)
                 {
                     SenseID = senseId;
                 }
                 else
                 {
-                    throw new InvalidOperationException("SenseID is already set and cannot be changed.");
+                    throw new InvalidOperationException("Only a null or default placeholder SenseID can be replaced.");
                 }
             });
         }
@@ -218,13 +230,13 @@ namespace OPEN_LRD.Foundations
             GraphSynchronization.Execute(() =>
             {
                 EnsureIdentityMutable();
-                if (UsageID == null)
+                if (UsageID == null || UsageID == LRD_Core.DefaultUsageId)
                 {
                     UsageID = usageId;
                 }
                 else
                 {
-                    throw new InvalidOperationException("UsageID is already set and cannot be changed.");
+                    throw new InvalidOperationException("Only a null or default placeholder UsageID can be replaced.");
                 }
             });
         }
@@ -258,13 +270,13 @@ namespace OPEN_LRD.Foundations
             GraphSynchronization.Execute(() =>
             {
                 EnsureIdentityMutable();
-                if (_partOfSpeech == null)
+                if (_partOfSpeech == null || _partOfSpeech == PartOfSpeech.Unknown)
                 {
                     _partOfSpeech = pos;
                 }
                 else
                 {
-                    throw new InvalidOperationException("PartOfSpeech is already set and cannot be changed.");
+                    throw new InvalidOperationException("Only a null or Unknown placeholder PartOfSpeech can be replaced.");
                 }
             });
         }

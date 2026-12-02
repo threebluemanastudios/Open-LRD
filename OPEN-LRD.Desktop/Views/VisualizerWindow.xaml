@@ -1,0 +1,387 @@
+<Window x:Class="OPEN_LRD.Desktop.Views.VisualizerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:converters="clr-namespace:OPEN_LRD.Desktop.Converters"
+        xmlns:controls="clr-namespace:OPEN_LRD.Desktop.Views.Controls"
+        mc:Ignorable="d"
+        Title="OPEN-LRD 3D Graph Visualizer"
+        WindowState="Maximized"
+        MinHeight="680" MinWidth="1024"
+        Background="#09090B">
+
+    <Window.Resources>
+        <converters:BooleanToVisibilityConverter x:Key="BoolToVisibilityConverter" />
+        <converters:BooleanToVisibilityConverter x:Key="InverseBoolToVisibilityConverter" IsInverse="True" />
+        <converters:TrustToColorConverter x:Key="TrustToColorConverter" />
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Top Visualizer Toolbar (Open-LRDv1.0 Split Shell Style) -->
+        <Border Grid.Row="0"
+                Background="#18181B"
+                BorderBrush="#3F3F46"
+                BorderThickness="0,0,0,1"
+                Padding="14,8">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                    <TextBlock Text="3D Graph Visualizer"
+                               FontSize="15"
+                               FontWeight="Bold"
+                               Foreground="#FAFAFA"
+                               VerticalAlignment="Center"
+                               Margin="0,0,18,0" />
+                    <Button Command="{Binding RefreshSnapshotCommand}"
+                            Style="{DynamicResource PrimaryButtonStyle}"
+                            Content="Refresh Graph"
+                            Padding="12,5"
+                            Margin="0,0,8,0" />
+                    <Button Command="{Binding FrameAllCommand}"
+                            Content="Frame All (F)"
+                            Padding="12,5"
+                            Margin="0,0,8,0" />
+                    <Button Command="{Binding ResetCameraCommand}"
+                            Content="Reset View (R)"
+                            Padding="12,5"
+                            Margin="0,0,8,0" />
+                    <Button Command="{Binding ToggleLabelsCommand}"
+                            Content="Labels (L)"
+                            Padding="12,5"
+                            Margin="0,0,8,0" />
+                    <Button Command="{Binding ToggleHelpCommand}"
+                            Content="Help (?)"
+                            Padding="12,5" />
+                </StackPanel>
+
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Border Background="#27272A" CornerRadius="4" Padding="10,4" Margin="0,0,12,0" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Nodes: " Foreground="#A1A1AA" />
+                            <TextBlock Text="{Binding VisibleNodes.Count}" Foreground="#4ADE80" FontWeight="Bold" />
+                            <TextBlock Text="   Links: " Foreground="#A1A1AA" />
+                            <TextBlock Text="{Binding VisibleLinks.Count}" Foreground="#38BDF8" FontWeight="Bold" />
+                        </StackPanel>
+                    </Border>
+                    <Button Command="{Binding CloseVisualizerCommand}"
+                            Style="{DynamicResource DangerButtonStyle}"
+                            Content="Close (Esc)"
+                            Padding="14,5" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Main Split Body: Left 3D Viewport + Right Search/Inspector & View Settings Panel -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="390" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Left Column: Interactive 3D Viewport Host -->
+            <Grid Grid.Column="0" ClipToBounds="True">
+                <controls:Graph3DControl x:Name="GraphViewportHost"
+                                         NodesSource="{Binding VisibleNodes}"
+                                         LinksSource="{Binding VisibleLinks}"
+                                         LayoutSource="{Binding Layout}"
+                                         ShowLayoutOverlay="{Binding ShowLayoutOverlay}"
+                                         SnapshotVersion="{Binding SnapshotVersion}"
+                                         SelectedNode="{Binding Inspector.SelectedNode}"
+                                         SelectedLink="{Binding Inspector.SelectedLink}"
+                                         SelectNodeCommand="{Binding SelectNodeCommand}"
+                                         SelectLinkCommand="{Binding SelectLinkCommand}"
+                                         CloseCommand="{Binding CloseVisualizerCommand}"
+                                         ToggleHelpCommand="{Binding ToggleHelpCommand}"
+                                         ToggleLabelsCommand="{Binding ToggleLabelsCommand}"
+                                         MeshScale="{Binding MeshScale}"
+                                         MovementSpeed="{Binding MovementSpeed}"
+                                         RotationSpeed="{Binding RotationSpeed}"
+                                         InvertMouseX="{Binding InvertMouseX}"
+                                         InvertMouseY="{Binding InvertMouseY}"
+                                         ShowLabels="{Binding ShowLabels}"
+                                         LabelMode="{Binding LabelMode}"
+                                         FrameAllRequestId="{Binding FrameAllRequestId}"
+                                         ResetViewRequestId="{Binding ResetViewRequestId}"
+                                         CenterSelectionRequestId="{Binding CenterSelectionRequestId}" />
+
+                <!-- Busy Overlay -->
+                <Border Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibilityConverter}}"
+                        Background="#B309090B">
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock Text="Loading 3D Presentation Snapshot..." FontSize="18" FontWeight="Bold" HorizontalAlignment="Center" />
+                        <TextBlock Text="Building frozen 3D node &amp; link mesh batches." Foreground="#A1A1AA" Margin="0,6,0,0" HorizontalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Controls Help Overlay -->
+                <Border Visibility="{Binding IsHelpOpen, Converter={StaticResource BoolToVisibilityConverter}}"
+                        Background="#CC09090B">
+                    <Border Width="460"
+                            Background="#18181B"
+                            BorderBrush="#3F3F46"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="20"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,12">
+                                <TextBlock Text="3D Visualizer Controls" FontSize="16" FontWeight="Bold" Foreground="#38BDF8" VerticalAlignment="Center" />
+                                <Button Command="{Binding ToggleHelpCommand}" Content="Close" HorizontalAlignment="Right" Padding="10,4" />
+                            </DockPanel>
+                            <TextBlock Text="• W / S — Fly forward / backward" Margin="0,0,0,4" />
+                            <TextBlock Text="• A / D — Strafe left / right" Margin="0,0,0,4" />
+                            <TextBlock Text="• E / Space / Q — Ascend / descend" Margin="0,0,0,4" />
+                            <TextBlock Text="• Shift — 4x flight speed boost" Margin="0,0,0,4" />
+                            <TextBlock Text="• Right-Click + Drag — Look around (Yaw &amp; Pitch)" Margin="0,0,0,4" />
+                            <TextBlock Text="• Alt + WASD — Orbit around selected Node or Link" Margin="0,0,0,4" />
+                            <TextBlock Text="• Mouse Wheel — Zoom forward / backward" Margin="0,0,0,4" />
+                            <TextBlock Text="• Left-Click — Pick 3D Node or Link for inspection" Margin="0,0,0,4" />
+                            <TextBlock Text="• F — Frame selection or whole graph | R — Reset view | L — Labels" />
+                        </StackPanel>
+                    </Border>
+                </Border>
+            </Grid>
+
+            <!-- Right Column: Search & Inspect + View Settings Side Panel -->
+            <Border Grid.Column="1"
+                    Background="#18181B"
+                    BorderBrush="#3F3F46"
+                    BorderThickness="1,0,0,0">
+                <TabControl Background="#18181B" BorderThickness="0" Margin="6">
+
+                    <!-- Tab 1: Parameterized Node & Link Search + Unified Inspector -->
+                    <TabItem Header="Search &amp; Inspect">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="10">
+
+                                <!-- Parameterized Node & Link Lookup (No 3D Clicking Required) -->
+                                <Border Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="FIND NODE OR LINK BY PARAMETER" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,8" />
+
+                                        <TextBlock Text="Parameter Type:" FontSize="12" Foreground="#A1A1AA" Margin="0,0,0,4" />
+                                        <ComboBox ItemsSource="{Binding AvailableSearchParameters}"
+                                                  SelectedItem="{Binding SelectedSearchParameter}"
+                                                  Margin="0,0,0,8" />
+
+                                        <TextBlock Text="Search Value:" FontSize="12" Foreground="#A1A1AA" Margin="0,0,0,4" />
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox Grid.Column="0"
+                                                     Text="{Binding ParameterSearchQuery, UpdateSourceTrigger=PropertyChanged}" />
+                                            <Button Grid.Column="1"
+                                                    Command="{Binding ExecuteParameterSearchCommand}"
+                                                    Style="{DynamicResource PrimaryButtonStyle}"
+                                                    Content="Search"
+                                                    Margin="8,0,0,0"
+                                                    Padding="14,6" />
+                                        </Grid>
+
+                                        <!-- Explicit Found / Not-Found Feedback Banner -->
+                                        <Border Visibility="{Binding HasSearchFeedback, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                Background="#121214"
+                                                BorderBrush="#52525B"
+                                                BorderThickness="1"
+                                                CornerRadius="4"
+                                                Padding="8,6"
+                                                Margin="0,0,0,8">
+                                            <StackPanel>
+                                                <TextBlock Visibility="{Binding HasSearchMiss, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                           Text="{Binding SearchFeedbackMessage}"
+                                                           Foreground="#F87171"
+                                                           FontWeight="SemiBold"
+                                                           TextWrapping="Wrap" />
+                                                <TextBlock Visibility="{Binding HasSearchMiss, Converter={StaticResource InverseBoolToVisibilityConverter}}"
+                                                           Text="{Binding SearchFeedbackMessage}"
+                                                           Foreground="#4ADE80"
+                                                           FontWeight="SemiBold"
+                                                           TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- Matched Items Picker -->
+                                        <DataGrid ItemsSource="{Binding ParameterSearchResults}"
+                                                  SelectedItem="{Binding SelectedSearchMatch}"
+                                                  AutoGenerateColumns="False"
+                                                  IsReadOnly="True"
+                                                  MaxHeight="145"
+                                                  Background="#121214"
+                                                  Foreground="#FAFAFA"
+                                                  BorderBrush="#3F3F46"
+                                                  HeadersVisibility="Column"
+                                                  GridLinesVisibility="Horizontal"
+                                                  HorizontalGridLinesBrush="#3F3F46">
+                                            <DataGrid.Columns>
+                                                <DataGridTextColumn Header="Matched Node / Link" Binding="{Binding DisplayTitle}" Width="170" />
+                                                <DataGridTextColumn Header="Details" Binding="{Binding DisplaySubtitle}" Width="*" />
+                                            </DataGrid.Columns>
+                                        </DataGrid>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Scene Filter -->
+                                <Border Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="SCENE VISIBILITY FILTER" FontSize="11" FontWeight="Bold" Foreground="#A1A1AA" Margin="0,0,0,8" />
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="65" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Label:" VerticalAlignment="Center" />
+                                            <TextBox Grid.Column="1" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" />
+                                        </Grid>
+                                        <DockPanel>
+                                            <TextBlock Text="Kind:" VerticalAlignment="Center" Width="65" />
+                                            <Button DockPanel.Dock="Right" Command="{Binding ResetFiltersCommand}" Content="Reset" Margin="8,0,0,0" Padding="10,5" />
+                                            <ComboBox ItemsSource="{Binding AvailableTargetKinds}" SelectedItem="{Binding TargetKindFilter}" />
+                                        </DockPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Unified Node & Link Inspector Card -->
+                                <Border Background="#27272A"
+                                        BorderBrush="#3F3F46"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="12">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,10">
+                                            <TextBlock Text="{Binding Inspector.InspectionKindTitle}"
+                                                       FontSize="12"
+                                                       FontWeight="Bold"
+                                                       Foreground="#38BDF8"
+                                                       VerticalAlignment="Center" />
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                <Button Command="{Binding CenterSelectionCommand}" Content="Center View" Padding="8,3" FontSize="11" Margin="0,0,6,0" />
+                                                <Button Command="{Binding ClearSelectionCommand}" Content="Clear" Padding="8,3" FontSize="11" />
+                                            </StackPanel>
+                                        </DockPanel>
+
+                                        <!-- Node Details View -->
+                                        <StackPanel DataContext="{Binding Inspector}"
+                                                    Visibility="{Binding HasNodeSelection, Converter={StaticResource BoolToVisibilityConverter}}">
+                                            <TextBlock Text="{Binding Label}" FontSize="14" FontWeight="Bold" Foreground="#FFFFFF" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                            <TextBlock Text="{Binding NodeId, StringFormat=Node ID: {0}}" FontFamily="Consolas" FontSize="11" Foreground="#93C5FD" TextWrapping="Wrap" Margin="0,0,0,3" />
+                                            <TextBlock Text="{Binding TargetId, StringFormat=Target ID: {0}}" FontFamily="Consolas" FontSize="11" Foreground="#A1A1AA" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                            <TextBlock Text="{Binding TargetKind, StringFormat=Target Kind: {0}}" Margin="0,0,0,3" />
+                                            <TextBlock Text="{Binding TrustState, StringFormat=State: {0}}" Margin="0,0,0,3" />
+                                            <TextBlock Text="{Binding Class, StringFormat=Class: {0}}" Margin="0,0,0,3" />
+                                            <TextBlock Text="{Binding PositionText, StringFormat=3D Position: {0}}" FontFamily="Consolas" Foreground="#38BDF8" Margin="0,0,0,3" />
+                                            <TextBlock Text="{Binding Size, StringFormat=Stored Size: {0:F2}}" Margin="0,0,0,3" />
+                                            <TextBlock Text="{Binding TrustRating, StringFormat=Trust Rating: {0:P1}}" Foreground="{Binding TrustRating, Converter={StaticResource TrustToColorConverter}}" FontWeight="Bold" Margin="0,0,0,3" />
+                                            <TextBlock Text="{Binding ReferencesText}" FontSize="11" Foreground="#A1A1AA" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                        </StackPanel>
+
+                                        <!-- Link Details View -->
+                                        <StackPanel DataContext="{Binding Inspector}"
+                                                    Visibility="{Binding HasLinkSelection, Converter={StaticResource BoolToVisibilityConverter}}">
+                                            <TextBlock Text="{Binding Label}" FontSize="14" FontWeight="Bold" Foreground="#FACC15" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                            <TextBlock Text="{Binding AssertionId, StringFormat=Assertion ID: {0}}" FontFamily="Consolas" FontSize="11" Foreground="#93C5FD" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                            <TextBlock Text="{Binding LinkRelationType, StringFormat=Relation: {0}}" FontWeight="SemiBold" Margin="0,0,0,3" />
+                                            <TextBlock Text="{Binding LinkConfidence, StringFormat=Confidence Weight: {0:P2}}" Foreground="#4ADE80" FontWeight="Bold" Margin="0,0,0,3" />
+                                            <TextBlock Text="{Binding LinkLabel, StringFormat=Label: {0}}" Margin="0,0,0,3" />
+                                            <TextBlock Text="{Binding LinkProvenanceText}" FontSize="12" Foreground="#E4E4E7" TextWrapping="Wrap" Margin="0,0,0,3" />
+                                            <TextBlock Text="{Binding LinkCostText}" FontFamily="Consolas" FontSize="11" Foreground="#38BDF8" Margin="0,0,0,4" />
+                                            <TextBlock Text="{Binding LinkEndpointsText}" FontFamily="Consolas" FontSize="11" Foreground="#A1A1AA" TextWrapping="Wrap" />
+                                        </StackPanel>
+
+                                        <TextBlock DataContext="{Binding Inspector}"
+                                                   Visibility="{Binding HasSelection, Converter={StaticResource InverseBoolToVisibilityConverter}}"
+                                                   Text="Click a 3D node/link or use Parameter Search above to inspect."
+                                                   Foreground="#71717A"
+                                                   FontStyle="Italic"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+
+                    <!-- Tab 2: View Settings (Strictly 3 Sliders: Movement Speed, Rotation Speed, Mesh Scale) -->
+                    <TabItem Header="View Settings">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="12">
+                                <Border Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,14">
+                                    <StackPanel>
+                                        <TextBlock Text="GRAPH METRICS" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,8" />
+                                        <TextBlock Text="{Binding VisibleNodes.Count, StringFormat=Visible Nodes: {0:N0}}" Margin="0,0,0,3" />
+                                        <TextBlock Text="{Binding TotalGraphNodes, StringFormat=Total Trusted Nodes: {0:N0}}" Foreground="#A1A1AA" Margin="0,0,0,3" />
+                                        <TextBlock Text="{Binding UntrustedGraphNodes, StringFormat=Total Untrusted Nodes: {0:N0}}" Foreground="#A1A1AA" Margin="0,0,0,3" />
+                                        <TextBlock Text="{Binding VisibleLinks.Count, StringFormat=Visible Links: {0:N0}}" Margin="0,0,0,3" />
+                                        <TextBlock Text="{Binding TotalGraphLinks, StringFormat=Total Trusted Links: {0:N0}}" Foreground="#A1A1AA" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,14">
+                                    <StackPanel>
+                                        <TextBlock Text="NAVIGATION &amp; MESH SCALING" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,10" />
+
+                                        <!-- Slider 1: Movement Speed -->
+                                        <DockPanel Margin="0,0,0,4">
+                                            <TextBlock Text="Movement Speed:" />
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding MovementSpeed, StringFormat={}{0:F2}x}" Foreground="#38BDF8" FontWeight="Bold" HorizontalAlignment="Right" />
+                                        </DockPanel>
+                                        <Slider Value="{Binding MovementSpeed}" Minimum="0.1" Maximum="5.0" TickFrequency="0.1" IsSnapToTickEnabled="True" Margin="0,0,0,14" />
+
+                                        <!-- Slider 2: Rotation Speed -->
+                                        <DockPanel Margin="0,0,0,4">
+                                            <TextBlock Text="Rotation Speed:" />
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding RotationSpeed, StringFormat={}{0:F2}x}" Foreground="#38BDF8" FontWeight="Bold" HorizontalAlignment="Right" />
+                                        </DockPanel>
+                                        <Slider Value="{Binding RotationSpeed}" Minimum="0.1" Maximum="5.0" TickFrequency="0.1" IsSnapToTickEnabled="True" Margin="0,0,0,14" />
+
+                                        <!-- Slider 3: Mesh Scale -->
+                                        <DockPanel Margin="0,0,0,4">
+                                            <TextBlock Text="Mesh Scale:" />
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding MeshScale, StringFormat={}{0:F2}x}" Foreground="#4ADE80" FontWeight="Bold" HorizontalAlignment="Right" />
+                                        </DockPanel>
+                                        <Slider Value="{Binding MeshScale}" Minimum="0.1" Maximum="5.0" TickFrequency="0.1" IsSnapToTickEnabled="True" Margin="0,0,0,14" />
+
+                                        <TextBlock Text="2D Label Overlay Mode:" Margin="0,0,0,4" />
+                                        <ComboBox ItemsSource="{Binding AvailableLabelModes}" SelectedItem="{Binding LabelMode}" Margin="0,0,0,10" />
+                                        <CheckBox IsChecked="{Binding ShowLabels}" Content="Show 2D Node Labels (L)" Margin="0,0,0,8" />
+                                        <CheckBox IsChecked="{Binding ShowLayoutOverlay}" Content="Show Layout Spokes &amp; Virtual Spheres" Margin="0,0,0,8" />
+                                        <CheckBox IsChecked="{Binding ShowStagedContainmentLinks}" Content="Show Staged Containment Links" Margin="0,0,0,8" />
+                                        <CheckBox IsChecked="{Binding InvertMouseX}" Content="Invert Horizontal Axis (Yaw)" Margin="0,0,0,8" />
+                                        <CheckBox IsChecked="{Binding InvertMouseY}" Content="Invert Vertical Axis (Pitch)" Margin="0,0,0,14" />
+
+                                        <Button Command="{Binding ResetViewSettingsCommand}" Content="Reset View Settings" HorizontalAlignment="Left" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+                </TabControl>
+            </Border>
+        </Grid>
+
+        <!-- Bottom Status Bar -->
+        <Border Grid.Row="2"
+                Background="#18181B"
+                BorderBrush="#3F3F46"
+                BorderThickness="0,1,0,0"
+                Padding="14,6">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Right"
+                           Text="WASD fly · Right-Drag look · Alt+WASD orbit · F frame · R reset · L labels · Esc close"
+                           Foreground="#71717A"
+                           FontSize="11" />
+                <TextBlock Text="{Binding StatusMessage}"
+                           Foreground="#A1A1AA"
+                           FontSize="12"
+                           TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

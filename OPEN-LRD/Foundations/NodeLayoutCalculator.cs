@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Text;
 
@@ -28,6 +29,33 @@ namespace OPEN_LRD.Foundations
 
         internal IReadOnlyDictionary<Guid, Vector3> Positions { get; }
         internal IReadOnlyList<NodeLayoutBucket> Buckets { get; }
+        internal IReadOnlyDictionary<Guid, string> NodeBuckets { get; }
+        internal Vector3 CoreAnchor { get; }
+    }
+
+    /// <summary>Read-only layout bucket data safe for presentation services to consume.</summary>
+    internal readonly record struct NodeLayoutBucketSnapshot(
+        string Key,
+        NodeTargetKind TargetKind,
+        bool? IsTrusted,
+        Vector3 Center,
+        double Radius);
+
+    /// <summary>Isolated copy of the virtual layout geometry; it contains no synthetic graph nodes.</summary>
+    internal sealed class NodeLayoutSnapshot
+    {
+        internal NodeLayoutSnapshot(NodeLayoutResult result)
+        {
+            ArgumentNullException.ThrowIfNull(result);
+            Buckets = result.Buckets
+                .Select(bucket => new NodeLayoutBucketSnapshot(
+                    bucket.Key, bucket.TargetKind, bucket.IsTrusted, bucket.Center, bucket.Radius))
+                .ToArray();
+            NodeBuckets = new ReadOnlyDictionary<Guid, string>(new Dictionary<Guid, string>(result.NodeBuckets));
+            CoreAnchor = result.CoreAnchor;
+        }
+
+        internal IReadOnlyList<NodeLayoutBucketSnapshot> Buckets { get; }
         internal IReadOnlyDictionary<Guid, string> NodeBuckets { get; }
         internal Vector3 CoreAnchor { get; }
     }
