@@ -22,7 +22,8 @@ namespace OPEN_LRD.SmokeTests
             Run("Sim skills: config must load before use", TestSimNotLoaded);
             Run("Sim skills: config file names are plain and fixed-directory only", TestSimConfigNames);
             Run("Sim skills: run and summary inside the fixed output root", TestSimRunAndSummary);
-            Run("Sim skills: graph configs resolve custom laws", TestSimSkillsGraphLaw);
+            Run("Sim skills: graph configs are refused through the tool path", TestSimSkillsGraphLaw);
+            Run("Sim skills: custom law labels are refused with a clear error", TestSimCustomLawRejected);
             Run("Sim skills: result paths cannot escape the output root", TestSimPathContainment);
             Run("Sim skills: sim-skills.json validation fails closed", TestSimConfigValidation);
         }
@@ -162,19 +163,76 @@ namespace OPEN_LRD.SmokeTests
                 SimGraphBridge.RegisterLaw(core, "skill-law", lawText);
                 core.StreamTrustedDictionariesToDisk(Path.Combine(b, "out", "graph"));
                 core.ResetCore();
-
-                string relative = SimSkills.RunSimulation(configName);
-                Assert(relative == "results/skillrun.csv", $"Graph run returns its relative path, got {relative}.");
-                Assert(File.Exists(Path.Combine(b, "out", relative)), "Graph run wrote the result file.");
-
                 core.InitializeCore();
-                core.StreamTrustedDictionariesFromDisk(Path.Combine(b, "out", "graph"));
-                Assert(SimGraphBridge.FindLawText(core, "skill-law") == lawText, "The graph law survived the run.");
+                Guid sentinel = Guid.NewGuid();
+                Assert(core.AddTrustedSense(new SenseBox(sentinel)), "The host sentinel sense should be trusted.");
+
+                // R-17: a model tool call must never reset or write the host graph, so graph configs are refused.
+                AssertThrows<OPEN_LRD.PhysicsSim.Headless.SimConfigException>(
+                    () => SimSkills.RunSimulation(configName),
+                    "A graphDir config must be refused through the tool path.");
+                Assert(core.GetTrustedSenseBox(sentinel) != null,
+                    "The host core must be unchanged after a refused graph tool call.");
+                Assert(!File.Exists(Path.Combine(b, "out", "results", "skillrun.csv")),
+                    "A refused graph tool call must not write a result file.");
+                Assert(SimGraphBridge.FindLawText(core, "skill-law") == null,
+                    "The host core must not load the graph store.");
             }
             finally
             {
                 SimSkills.Reset();
                 core.ResetCore();
+                if (File.Exists(configPath)) File.Delete(configPath);
+                Directory.Delete(b, true);
+            }
+        }
+
+        private static void TestSimCustomLawRejected()
+        {
+            string b = TempRoot();
+            string configDirectory = Path.Combine(AppContext.BaseDirectory, "sim-configs");
+            Directory.CreateDirectory(configDirectory);
+            string configName = "customlaw-" + Guid.NewGuid().ToString("N") + ".json";
+            string configPath = Path.Combine(configDirectory, configName);
+            const string template = """
+                {
+                  "module": "nbody",
+                  "dimensions": 2,
+                  "dt": 0.01,
+                  "steps": 5,
+                  "seed": 7,
+                  "outputDir": "results",
+                  "runName": "customrun",
+                  "format": "csv",
+                  "diagnosticsEvery": 5,
+                  "laws": { "pairForce": "LAW" },
+                  "particles": [
+                    { "mass": 1.0, "position": [1.0, 0.0], "velocity": [0.0, 0.5] },
+                    { "mass": 1.0, "position": [-1.0, 0.0], "velocity": [0.0, -0.5] }
+                  ]
+                }
+                """;
+            try
+            {
+                WriteSimSkillsConfig(b, "out");
+                SimSkills.Load(b);
+
+                File.WriteAllText(configPath, template.Replace("LAW", "custom-law", StringComparison.Ordinal));
+                Program.AssertThrows<OPEN_LRD.PhysicsSim.Headless.SimConfigException>(
+                    () => SimSkills.RunSimulation(configName),
+                    "A custom law label must be refused through the skill path with a clear error.");
+                Program.Assert(!File.Exists(Path.Combine(b, "out", "results", "customrun.csv")),
+                    "A refused custom-law skill run must not write a result file.");
+
+                // Built-in laws still run through the same skill path.
+                File.WriteAllText(configPath, template.Replace("LAW", "Newtonian gravity", StringComparison.Ordinal));
+                string relative = SimSkills.RunSimulation(configName);
+                Program.Assert(File.Exists(Path.Combine(b, "out", relative)),
+                    "A built-in law should still run through the skill path.");
+            }
+            finally
+            {
+                SimSkills.Reset();
                 if (File.Exists(configPath)) File.Delete(configPath);
                 Directory.Delete(b, true);
             }

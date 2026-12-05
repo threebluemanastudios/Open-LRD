@@ -1,12 +1,12 @@
 # OPEN-LRD: Current Plan 2
 
-Scope: the future work remaining after the real-model pass; completed slices are recorded in `CurrentPlan.md`. Items: D22 group-32 switch (step 0, done), C9 quality gate and category capability report, C12 link and penalty learning (separate from LoRA), C10 LoRA training, licensing and attribution, full GCIDE lexicon import (no vocabulary exclusion), `.a12` vocabulary & BPE merge graph import + GCIDE lexical cross-linking (code done; CLI/chaining remain), zero-copy AVX2 weight/similarity projection (done), and 4-mode Cluster/Hub Sphere 3D Visualizer expansion (substantially done). `CurrentPlan.md` remains the record of completed work and active core bridge items (note: `IBatchedPrefillModel` batched prompt prefill in `RcDecoder` and live `RcProgressUpdate` streaming are already completed in `CurrentPlan.md`; the Foundation Box / Node Graph / RC Knowledge Bridge is complete in Stream 4 of `CurrentPlan.md` and Pass 2 of `New_UI_Plan.md`). Background decisions are in `.plans/ReasoningLayer2.md`.
+Scope: the future work remaining after the real-model pass; completed slices are recorded in `CurrentPlan.md`. Items: D22 group-32 switch (step 0, done), C9 quality gate and category capability report, C12 link and penalty learning (separate from LoRA), C10 LoRA training, licensing and attribution, full GCIDE lexicon import (no vocabulary exclusion), `.a12` vocabulary & BPE merge graph import + GCIDE lexical cross-linking (code done; CLI/chaining remain), zero-copy AVX2 weight/similarity projection (done), and 4-mode Cluster/Hub Sphere 3D Visualizer expansion (substantially done); the Step 9 trust path: AI dictionary tools plus two-model consensus promotion (draft detail in `AdditionalTools.md`, concepts from `.plans/ConsensusPlan.txt`). `CurrentPlan.md` remains the record of completed work and active core bridge items (note: `IBatchedPrefillModel` batched prompt prefill in `RcDecoder` and live `RcProgressUpdate` streaming are already completed in `CurrentPlan.md`; the Foundation Box / Node Graph / RC Knowledge Bridge is complete in Stream 4 of `CurrentPlan.md` and Pass 2 of `New_UI_Plan.md`). Background decisions are in `.plans/ReasoningLayer2.md`.
 
 Pass 2 bridge verification: Debug and Release solution builds completed with 0 warnings/errors; 445 smoke tests and 55 Desktop tests passed at that time. Optional real-model benchmarks remained excluded. After the current importer/parser/prompt/reference/C9-tool/CLI-trigger changes, the default smoke suite is **497 passed, 0 failed** and `--scale-gate` is **499 passed, 0 failed**; real-model tests remain gated by `REAL_MODEL`. Do not hard-code 412, 445, 454, 456, 460, 464, 467, or 469.
 
 ## Decision checklist (sign-off gate)
 
-Status: **accepted (2026-12-03).** Every row is marked accepted or resolved; this checklist is the sign-off record. Rows can still be overridden by ID (for example `override B3`). Section A and section C rows are closed before the step in *Blocks*; section B rows are closed when that step starts. Standing decisions that change are recorded in *Decisions in force*.
+Status: **accepted (2026-12-03) for sections A-F; section G (Step 9 trust path) is proposed.** Every A-F row is marked accepted or resolved; section G rows are pending. This checklist is the sign-off record. Rows can still be overridden by ID (for example `override B3`). Section A and section C rows are closed before the step in *Blocks*; section B rows are closed when that step starts; section G rows close before Step 9 code starts. Standing decisions that change are recorded in *Decisions in force*.
 
 ### A. Open questions carried from the earlier audit
 
@@ -93,6 +93,27 @@ Group 32 (M1 passed), store format 4 with the appended usage-definitions field, 
 | F8 | Step 8 at scale | **Accepted:** Persist the B21 cluster partition at import time so the Visualizer reads it instead of recomputing per session; compute live top-$K$ once per focus change (cached in the inspector), not per frame; zoom-in replaces meshes rather than accumulating them. | Step 8 |
 | F9 | 6.2 gate fallback | **Accepted:** If the combined GCIDE + `.a12` projection exceeds 12 GB, import into the disk-paged store (`OpenDiskStore` / `MaterializeDiskStore`) rather than redesigning. Decide before the gate runs so a failure does not stall. | Step 6.2 |
 
+### G. Trust path decisions (Step 9, proposed)
+
+**Proposed 2026-12-05; not yet accepted.** Full rationale is in Step 9.11 and
+`AdditionalTools.md`. Rows T1-T12 must be accepted or overridden before Step 9 code
+starts. T1-T8 cover the dictionary tools; T9-T12 cover the consensus trust gate.
+
+| ID | Area | Recommended answer | Blocks |
+|---|---|---|---|
+| T1 | Dictionary tool shape | Many small typed tools, not one broad tool. | 9.1-9.3 |
+| T2 | Add vs trust | Add/stage is untrusted; trust is a separate explicit action. | 9.3-9.4 |
+| T3 | ID-list encoding | Delimited string in v1; extend dispatch types later. | 9.1 |
+| T4 | AI-created senses/usages | Not in v1; use existing trusted IDs. | 9.3 |
+| T5 | Approval source | Two-model consensus and/or Desktop operator confirmation; headless deny. | 9.4 |
+| T6 | Bulk `TrustText` | Defer; trust staged sentence subgraphs one at a time. | 9.4 |
+| T7 | Allowlist schema | v2 `effect` field in `tool-allowlist.json`. | 9.1 |
+| T8 | Delete staged entries | Yes, staged only; trusted deletion out of scope. | 9.3 |
+| T9 | Consensus threshold/diversity | `>= 0.80`, two distinct model families. | 9.4 |
+| T10 | Lock/network ordering | Snapshot, await outside, commit under `GraphSynchronization`. | 9.3-9.4 |
+| T11 | Credential storage | Environment/DPAPI only; gitignored config; redact everywhere. | 9.5 |
+| T12 | Failure policy | Missing key/timeout/parse/disagreement -> `UNCERTAIN`/untrusted. | 9.3-9.4 |
+
 ## Completed work and remaining status
 
 Completed slices from this plan (F1 housekeeping, Step 7.1, the Step 7.2/7.3 code, checklist C2, Desktop import actions, Visualizer modes 1-3, cluster/A12 partitions, attribution samples, cross-cluster reveal, GCIDE POS parser/pipeline/corpus reader, outcome-feedback persistence, B27 greedy decoding, the B3/B28 prompt registry and shared tool instruction, the Step 3.0b `StageTrustedText` helper, the shared `Normalize` scorer, the Step 1 `IncrementalReference`, the C9 `QualityGate` harness, and the Step 7 CLI/import-chaining triggers) are recorded in `CurrentPlan.md` Passes 3-49, with benchmark details in `Benchmark.md`. The default smoke suite currently prints **510 passed, 0 failed**; `--scale-gate` prints **512 passed, 0 failed**.
@@ -107,6 +128,7 @@ Remaining future work:
 - **Step 6:** complete (Passes 39). The corrected 10k gate passes at a 9.61 GiB projection with `DOTNET_GCConserveMemory=9`; the full corpus imported into `.Storage` (peak 9.38 GiB) and passed paged reopen/relationship verification. Remaining work is outside Step 6: full-corpus entity-fallback cleanup and later Visualizer partitions.
 - **Step 7:** implemented. 7.1, the 7.2 importer, the 7.3 cross-linker/UI/CLI triggers, C2, the CLI vocabulary trigger, A12-import auto-chaining, and GCIDE-import auto-chaining are done. The full Step 6.5 import enabled the pipeline `autoCrossLink` hook.
 - **Step 8:** all four modes, A12/GCIDE cluster partitions/focus, macro overlays, the three sliders, and full-store node/link/cluster counts are implemented. Remaining: full-token layer attribution beyond the 64-seed budget, live similarity beyond eight seeds, broader tensor-to-cluster attribution, high-value landmarks outside the loaded snapshot, and real-model/full-store performance.
+- **Step 9 (trust path):** draft only; no code yet. `AdditionalTools.md` defines the dictionary tool surface (read, stage/edit, trust tiers) and `.plans/ConsensusPlan.txt` contributes the two-model consensus gate. Remaining: ratify the Step 9 decisions, then implement the tool plumbing, `ExternalModelClient`, `ConsensusEvaluator`, `TrustPromotionService`, audit record, Desktop approvals, and tests. Trusted dictionary writes stay disabled until this step lands.
 
 ## Decisions in force
 
@@ -133,6 +155,11 @@ Remaining future work:
 | GCIDE $\leftrightarrow$ `.a12` cross-linking (new 2026-12-03) | Import both corpora without conflict (`A12ModelSense` + `PartOfSpeech.Model` vs `GCIDESense` + mapped lexical `PartOfSpeech`) and run a deterministic cross-linking pass: exact/leading-space/case matches wire `Synonym` links (`1.0` exact, `0.95` variant); multi-subword GCIDE words wire `PartOf` (`"tokenizes_to:<pos>"`) from constituent `.a12` tokens via `ByteLevelTokenizer.Encode`. Confirmed. |
 | `.a12` weights & token similarity (new 2026-12-03) | Keep all 3.84B scalar weights strictly in flat `QMat` int8 + group-32 scale buffers (zero scalar edge duplication in `LRD_Core`). Compute exact top-$K$ token embedding cosine similarities on demand using cached row norms (`float[200064]`) and parallel AVX2 dot products (`Kernels.DotRowAvx2`), plus on-demand summaries for the 290 model tensors (9 per layer + 2; the older draft said 194) and attached `.lora` adapters. Confirmed. |
 | Visualizer view modes & cluster spheres (new 2026-12-03) | Keep the existing rendering mode (`Mode 0: Standard Knowledge Graph`) and add three selectable `.a12` modes (`Mode 1: Projected Semantic & Layer Links`, `Mode 2: Tensor & Layer Architecture + Vocab`, `Mode 3: Token-to-Token Links & Weights Only`). Scale to ~330k–460k nodes via Overview Cluster/Hub Spheres: selecting a sphere in 3D or via a `Cluster / Hub Focus` dropdown zooms the camera into the sphere to reveal its contents, paired with a `Return to Overview` control. Additional sliders (`Min Weight / Similarity Threshold`, `Top-K Semantic Neighbors`, `Cluster Node Budget`) are permitted in View Settings alongside the existing 3 sliders. Confirmed. |
+| Trust path tool tiers (new 2026-12-05) | Three tiers: **Read** (default), **Stage/Edit** (opt-in, untrusted only), **Trust** (opt-in plus out-of-band approval). Add is not trust; trust is a separate audited action. |
+| Trust path promotion (new 2026-12-05) | Every untrusted-to-trusted promotion runs: deterministic dependency pre-check, output gate for text, two-model consensus outside the graph lock, then a write-lock commit that re-checks the staged identity. Missing key, timeout, parse failure, or disagreement retains the candidate as untrusted/quarantined. |
+| Trust path consensus (new 2026-12-05) | Two distinct model families (for example Gemini plus an OpenAI/Anthropic/open-weights model via OpenRouter). Strict JSON verdicts; `AgreementScore` weights 0.60 verdict alignment, 0.25 confidence harmony, 0.15 claim/contradiction; promote only on two `APPROVE` results at `>= 0.80` with no direct conflict. Thresholds live in one constant. |
+| Trust path network rules (new 2026-12-05) | `HttpClient`/`System.Text.Json` only. Snapshot before the call, await outside `GraphSynchronization` (the lock is synchronous, non-reentrant, and forbidden across `await`), commit inside `GraphSynchronization.Execute`, and never hold a lock across network I/O. |
+| Trust path credentials (new 2026-12-05) | API keys come from environment variables or DPAPI-protected local config; never source, logs, prompts, manifests, or graph data. Endpoint/model/limit configuration is a gitignored hash-pinned file. |
 | Adapter distribution (decision C) | Adapters stay in the gitignored model folder and are used for local training/evaluation only. They are never committed or distributed, so no legal opinion is required; revisit only if distribution is reconsidered. |
 
 ## Resolved decisions
@@ -546,6 +573,241 @@ Alongside the existing `Movement Speed`, `Rotation Speed`, and `Mesh Scale` slid
     - ViewModel and smoke tests cover all 4 View Modes, Mode 1 layer hubs, selected-token and bounded 64-token cluster attribution, bounded cluster Top-K, Mode 2 A12 vocabulary-cluster hubs/links and selected-tensor inspection details, primary/persisted `Cluster / Hub Focus`, bounded one-hop cross-cluster reveal (including Mode 3 BPE-only traversal), `Return to Overview`, tensor projections, `MinWeightThreshold`, bounded `ClusterNodeBudget`, deterministic cluster keys, node-presentation save/reopen/legacy compatibility, and bounded macro aggregation/landmarks, and full-store cluster-count summaries for truncated snapshots. Real-model performance and full-store layout coverage remain pending.
    - STA `Graph3DControl` & `VisualizerWindow` lifecycle tests verify primary and persisted sub-cluster sphere rendering/raycast-to-focus dispatch, macro badge and landmark drawing, aggregate beam geometry, intermediate camera motion, final target pose, and immediate reset. ViewModel tests cover the bounded inspected cross-cluster neighbor reveal. Debug and Release builds are the compile gates.
 
+## Step 9: The Trust Path — AI dictionary tools and two-model consensus promotion
+
+Status: proposed. Detailed tool surface, file list, and acceptance criteria are in
+`AdditionalTools.md` (repo root). Consensus concepts are adapted from
+`.plans/ConsensusPlan.txt`, but the code examples there use an older namespace
+(`OpenLRD`), an invented `NodeTrustLevel`/`node.Metadata` model, and a
+`ReaderWriterLockSlim`-style `GraphSynchronization` instance. The actual core is
+`OPEN_LRD`, `GraphSynchronization` is a **static synchronous** `Monitor`, trust lives in
+the foundation dictionaries, and `Node` has no metadata bag. Adapt, do not copy.
+
+Purpose:
+
+- Give the local AI controlled access to the internal dictionary functions for
+  retrieving, adding/staging, editing, and trusting symbols, words, and sentences (plus
+  the senses, usages, groups, and sources those operations require).
+- Route every untrusted-to-trusted promotion through one deterministic trust path:
+  dependency pre-check, output gate, two-model consensus, write-lock commit, and audit.
+- Keep remote models as **evidence sources, never graph writers**. No remote response
+  may call `LRD_Core`, acquire the graph lock, or promote itself.
+
+### 9.1 Principles
+
+1. **Staged by default.** Add/edit create or modify untrusted boxes only. Trust is a
+   separate, explicit, audited action.
+2. **Model output is untrusted.** Tool arguments, staged text, remote verdicts, and
+   rationale are data. Parse strictly; never execute or reflect on them.
+3. **No network under the lock.** Snapshot first, await the HTTP/consensus work outside
+   `GraphSynchronization`, then re-check and commit inside `GraphSynchronization.Execute`.
+   `GraphSynchronization` is synchronous and must not be held across `await`.
+4. **Trusted identities are append-only.** `FreezeIdentity()` is permanent. Tools may
+   not edit or delete trusted symbols, words, sentences, groups, or sources.
+5. **Structural links are derived.** `HasSense`, `HasUsage`, `Contains*`,
+   `LeadingWord`, and `TrailingWord` come from membership. Tools never author them
+   through semantic-link APIs.
+6. **Fail closed.** Missing key, disabled provider, timeout, non-2xx after retries,
+   invalid JSON, low score, direct conflict, cancellation, or unknown model means
+   `UNCERTAIN` and the candidate stays untrusted. There is no "best effort" promotion.
+7. **One commit path.** Local operator approval and two-model consensus both feed the
+   same `TrustPromotionService`; neither writes graph state directly.
+8. **No new packages.** `System.Net.Http.HttpClient`, `System.Text.Json`, and DPAPI only.
+
+### 9.2 Dictionary tool tiers
+
+`OPEN-LRD/Skills/DictionarySkills.cs` becomes a registered dispatch class
+(`DispatchSkillTypes`). All functions are public static, explicit, non-optional,
+`string`-returning, and marked `[FunctionCapability(isDeterministic: false)]`.
+
+| Tier | Keys (summary) | Default |
+|---|---|---|
+| **R: Read** | `GetSymbol`, `GetWord`, `GetSentence`, `GetSense`, `GetUsage`, `GetGroup`, `ListSymbolsBySense`, `ListWordsBySense`, `ListSentencesBySense`, `ListWordsByUsage`, `ListSentenceWords`, `ReconstructText` | On with knowledge tools |
+| **S: Stage/Add** | `StageSymbol`, `StageWord`, `StageSentence`, `StageText`, `AddSentenceToGroup`, `AddGroupToSource` | Off (Desktop option) |
+| **E: Edit/Remove** | `EditSymbolSense`, `EditWordIdentity`, `EditWordSymbols`, `EditWordUsage`, `EditWordPartOfSpeech`, `EditSentenceSense`, `EditSentenceWords`, `RemoveStaged` | Off (Desktop option) |
+| **T: Trust** | `TrustSymbol`, `TrustWord`, `TrustSentence`, `TrustSentenceSubgraph` | Off; requires approval sink |
+
+Existing `KnowledgeSkills` read tools stay unchanged and remain the fuzzy-search path.
+`StageSense`/`CreateUsage`/`TrustText` are deferred (see 9.11) because they commit
+trusted containers before consensus can evaluate them.
+
+Runtime plumbing required:
+
+- Extend `ToolRunner.TryConvert` for `Guid` (string, reject empty), `char` (one code
+  unit), enums (case-insensitive name), and string lists. `List<Guid>`/`Guid[]` are not
+  dispatchable today; pass IDs as a delimited string in v1.
+- Extend the allowlist with an `effect` field (`read`, `stage`, `trust`) in schema v2,
+  or add a hash-pinned `dictionary-tool-policy.json`. Keep version 1 readable.
+- Update the three pinned hashes together: `CoreEngineService`,
+  `tools/QualityGate/Runner.cs`, `tools/QualityGate/Program.cs`.
+- Extend `PromptTemplates.ToolInstruction` only for enabled tiers. Never advertise
+  trust tools when the policy is off.
+
+Quotas: trust 10/run and 1/turn; stage 50/run; edit/remove 50/run; text 4,096
+characters/call; lists 16 items/call; reject more than 64 IDs.
+
+### 9.3 The trust path
+
+Every candidate, whether staged by the local AI or by a file import, follows the same
+five stages.
+
+**Stage 1 — Snapshot (read lock, no I/O).**
+Inside `GraphSynchronization.Execute`, verify the candidate exists, is still untrusted,
+has a complete identity, and is not already trusted. Reconstruct its text, resolve its
+dependencies, and build a bounded `supportingContext` from trusted neighbours, sense,
+usage, source, and group membership. Return an immutable DTO; do not leak live boxes.
+
+**Stage 2 — Deterministic pre-check (no lock).**
+Reject before any network call when: identity is incomplete; a required sense, usage,
+symbol, word, group, or source is missing or untrusted; the text fails the output gate;
+the candidate is already trusted; a quota is exhausted; or the claim hash is on the
+denylist. Return a named reason, not a bare `false`.
+
+**Stage 3 — Consensus evaluation (no lock).**
+Call `ConsensusEvaluator` with the claim, canonical text, and `supportingContext`. Query
+two distinct model families in parallel with `Task.WhenAll`, a per-call timeout, and
+bounded retries (429/5xx, jitter, at most 2 retries). Each provider must return strict
+JSON. No graph objects cross the boundary; only strings and the immutable DTO.
+
+**Stage 4 — Commit (write lock, no I/O).**
+Inside `GraphSynchronization.Execute`, re-read the candidate and re-check that it is
+still staged and unchanged (compare a definition hash captured in Stage 1). If approved,
+call the existing core trust API: `ConvertUntrustedSymbolToTrusted`,
+`ConvertUntrustedWordToTrusted`, `ConvertUntrustedSentenceToTrusted`, or
+`ConvertUntrustedSentenceSubgraphToTrusted`. If not approved, leave it staged; a direct
+conflict may set a `Quarantined` audit status, but there is no new graph trust level.
+Recalculate presentation once through the existing batch/suspend helpers.
+
+**Stage 5 — Audit and provenance.**
+Write a `TrustPromotionRecord`: candidate kind and ID, claim hash, context hash, tool or
+import origin, model provider/model IDs, both verdicts, both confidences, both
+normalized claims, contradiction counts, `AgreementScore`, final status, timestamps,
+and the trusted IDs added. Persist it in the existing audit/outbox/log pattern; do not
+invent `node.Metadata`. For external evidence, create or reuse a trusted `SourceBox`
+named for the provider and model, and attach provenance through the existing link APIs
+only when a real fact link is committed.
+
+### 9.4 Consensus contract
+
+Strict JSON per model:
+
+```json
+{ "verdict": "APPROVE | REJECT | UNCERTAIN", "confidence": 0.0,
+  "normalized_claim": "...", "rationale": "...", "contradictions": [] }
+```
+
+Deterministic scoring, computed in C# with no model involvement:
+
+- **Verdict alignment (0.60):** same approve or same reject = 1.0; one uncertain plus
+  one approve/reject = 0.35; approve vs reject = 0.0; both uncertain = 0.5.
+- **Confidence harmony (0.25):** `1 - |confidenceA - confidenceB|`.
+- **Claim/contradiction (0.15):** normalized-claim token Jaccard, minus 0.10 per
+  contradiction, clamped to a 0.30 maximum penalty.
+- `AgreementScore = clamp(0.60*alignment + 0.25*harmony + 0.15*similarity - penalty, 0, 1)`.
+
+Promotion: `both APPROVE && AgreementScore >= 0.80 && no direct conflict`. Otherwise
+`RETAIN_UNTRUSTED`; direct conflict records `CONFLICT_QUARANTINE`. Uses two genuinely
+distinct model families; two checkpoints from one family are not consensus.
+
+### 9.5 External model client and credentials
+
+Add `OPEN-LRD/Skills/ExternalModelClient.cs` (or `Reasoning/External/`) with:
+
+- A single reused `HttpClient`, 30-45 s timeout, `HttpCompletionOption.ResponseHeadersRead`,
+  a maximum response byte count, and a maximum output-token cap.
+- OpenAI-compatible `POST /v1/chat/completions` payloads with
+  `response_format: { "type": "json_object" }` and `temperature` near 0.1.
+- Gemini (`.../v1beta/openai/chat/completions`), OpenAI, and OpenRouter endpoint
+  profiles; optional LiteLLM local gateway. Provider/model/endpoint/limits live in a
+  gitignored `trust-path.json` (hash-pinned like other configs); **keys never do**.
+- Keys from `OPENLRD_REMOTE_API_KEY`/per-provider environment variables or
+  DPAPI-protected local config. Redact keys and authorization headers from every log,
+  exception, audit record, and tool result.
+- Cancellation propagation; transient 429/5xx retry with jitter; 4xx and parse failures
+  are terminal `UNCERTAIN`, not retries.
+
+### 9.6 Adaptation notes for `ConsensusPlan.txt`
+
+| ConsensusPlan assumes | Actual integration |
+|---|---|
+| `OpenLRD` namespace | `OPEN_LRD` |
+| Instance `GraphSynchronization` with read/write locks | Static synchronous `GraphSynchronization.Execute`; snapshot/commit synchronously, await outside |
+| `NodeTrustLevel` and `node.Metadata` | Trusted/untrusted foundation dictionaries; `TrustPromotionRecord` audit; `NodeLinkProvenance` for links |
+| `EnsureProvenanceEdgesInternal` | `AddTrustedLink` / reasoning provenance APIs, only after a real fact is promoted |
+| Arbitrary `GraphNode.ClaimOrLabel` | Reconstructed sentence/word text plus sense/usage/source context |
+| Duplicate in-flight evaluation | `ConcurrentDictionary<string, Task<TrustPromotionOutcome>>` keyed by definition hash |
+| WPF updates inside the coordinator | Return the outcome; marshal UI updates through the Desktop dispatcher |
+
+### 9.7 Expected files
+
+Added: `OPEN-LRD/Skills/DictionarySkills.cs`, `ExternalModelClient.cs`,
+`ConsensusEvaluator.cs`, `DictionaryToolPolicy.cs`, `TrustPromotionService.cs`,
+`TrustPromotionRecord.cs`; `OPEN-LRD.SmokeTests/DictionaryToolTests.cs` and
+`TrustPathTests.cs`; `AdditionalTools.md` (already created).
+
+Modified: `MathFunctionDispatcher.cs` (dispatch list), `ToolRunner.cs` (argument
+conversion + effect enforcement), `ToolAllowlist.cs` (v2 effect, if adopted),
+`Config/tool-allowlist.json` (+ optional `dictionary-tool-policy.json`/`trust-path.json`),
+`PromptTemplates.cs`, `CoreEngineService.cs`, Desktop models/view-models, QualityGate
+hash constants, smoke `.csproj`/`Program.cs`, `ReadMe.md`, this plan.
+
+### 9.8 Phases
+
+1. **9.0 Decisions:** ratify 9.11. No code before sign-off.
+2. **9.1 Plumbing:** argument conversion, `DictionarySkills` discovery, effect
+   metadata, fail-closed policy, allowlist/prompt/hash updates.
+3. **9.2 Read tools:** Tier R plus tests; safe to ship first.
+4. **9.3 Stage/edit:** Tier S/E, output gate on `StageText`, batch atomicity, audit,
+   Desktop stage toggle.
+5. **9.4 Trust and consensus:** `ExternalModelClient`, `ConsensusEvaluator`,
+   `TrustPromotionService`, approval sink, quotas, provenance, Desktop trust toggle and
+   confirmation; headless runs deny trust.
+6. **9.5 Verification and docs:** full builds, smoke/Desktop/QualityGate runs, manual RC
+   tool run, and documentation updates.
+
+### 9.9 Tests
+
+Registry discovery and rejected signatures; `Guid`/`char`/enum/list conversion; read,
+stage, edit, remove, and trust happy paths; missing-dependency diagnostics; trusted-edit
+refusal; idempotent staging and trust; identity freeze; atomicity on injected failure;
+quotas and result caps; allowlist v1/v2 and effect enforcement; output gate on text;
+consensus scoring (all verdict pairs, confidence harmony, contradiction penalty,
+thresholds, conflict quarantine, malformed JSON, timeout, 429 retry, cancellation);
+credential redaction; snapshot → await → double-check commit with a concurrent trust
+race; deny-without-approval; Desktop toggle defaults; scripted `RcDecoder` read/stage
+calls and a denied trust call.
+
+### 9.10 Acceptance criteria
+
+- The AI can retrieve and stage/edit symbols, words, and sentences, and can request
+  trust, but cannot promote without the configured approval/consensus path.
+- No trust occurs on missing dependencies, output-gate failure, network failure,
+  malformed verdict, score below 0.80, or direct conflict.
+- No graph lock is held across an `await`; concurrent promotion attempts cannot race;
+  a stale snapshot cannot overwrite a newer staged edit.
+- Trusted identities remain frozen and append-only; structural links stay derived.
+- Every promotion has an audit record with both verdicts and the score; keys never
+  appear in logs, prompts, manifests, graph data, or tool results.
+- Read tools default on; stage/edit and trust default off. Existing 15 tools and all
+  current smoke/Desktop/QualityGate behavior pass unchanged.
+
+### 9.11 Decision rationale (IDs T1-T12; sign-off is checklist section G)
+
+| ID | Decision | Recommended |
+|---|---|---|
+| T1 | One broad dictionary tool or many typed tools | Many typed tools, as in 9.2 |
+| T2 | Does add trust automatically | No; staged, then explicit trust |
+| T3 | ID-list encoding in v1 | Delimited string; extend dispatch types later |
+| T4 | AI creates senses/usages | No in v1; use existing trusted IDs |
+| T5 | Approval source | Two-model consensus and/or Desktop operator confirmation; headless deny |
+| T6 | `TrustText` bulk promotion | Defer; trust staged sentence subgraphs one at a time |
+| T7 | Allowlist schema | v2 `effect` in `tool-allowlist.json` |
+| T8 | Delete staged entries | Yes, Tier E; trusted deletion out of scope |
+| T9 | Consensus threshold and model diversity | 0.80, two distinct families |
+| T10 | Network/lock ordering | Snapshot, await outside, commit under `GraphSynchronization` |
+| T11 | Credential storage | Environment/DPAPI only; gitignored config; redact everywhere |
+| T12 | Network/parse failure policy | Fail closed to `UNCERTAIN`/untrusted |
+
 ## Order of work
 
 1. Step 0 (group-32): **done** (gates Steps 1 to 4).
@@ -558,6 +820,7 @@ Alongside the existing `Movement Speed`, `Rotation Speed`, and `Mesh Scale` slid
 8. Step 5 (attribution): **5.1–5.3 and 5.6 done**; 5.4 is resolved because adapters are local-only and never distributed.
 9. Step 6 (full GCIDE import, no exclusion) and Step 7.2–7.3 (`.a12` vocabulary & BPE merge import + GCIDE $\leftrightarrow$ `.a12` cross-linking): full main-store imports only when no C12/RC store run is active; presentation recalculates once at completion (F5).
 10. Step 8 at scale (4-mode 3D Visualizer, Cluster/Hub Sphere zoom-in + dropdown, and new sliders): builds on Step 7.1–7.3 and the persisted cluster partitions (F8).
+11. Step 9 (trust path): after Step 9.0 sign-off. Ship 9.2 read tools first; 9.3 stage/edit stays behind a disabled-by-default Desktop toggle; 9.4 trust/consensus lands only after the audit, approval, credential, and fail-closed tests pass. Step 9 does not block Steps 1-8 and must not run remote calls during a C9/RC benchmark.
 
 ## Milestones
 
@@ -577,12 +840,17 @@ Alongside the existing `Movement Speed`, `Rotation Speed`, and `Mesh Scale` slid
 | M10 | Full GCIDE import (no exclusion) verified and checkpointed | Step 6.6 recorded |
 | M11 | `.a12` header/vocab reader, `ModelWeightInspector` AVX2 similarity, vocab/BPE import, and GCIDE cross-linker pass tests | **Done 2026-12-03**: Step 7.4 tests recorded (default smoke 476) |
 | M12 | 4-mode Visualizer with Cluster/Hub Sphere zoom-in, dropdown, and weight/top-K/budget sliders passes Desktop & STA tests | **Done 2026-12-04**: Step 8.4 tests recorded (Desktop 73); full-store/real-model scale work remains |
+| M13 | Trust path: dictionary read/stage/edit tools work; trust requires the fail-closed consensus/approval path; audit, credential-redaction, lock-ordering, and concurrency tests pass | Step 9.9/9.10 recorded; trust tools remain disabled unless the Desktop option and approval sink are both present |
 
 ## Risks
 
 - **Group-32 fp32 margin is adequate but sensitive to machine noise.** The first pass missed at 2.73 min. After the batch-1 matvec fast path and discarded warm-up runs, fp32 medians are 3.01-3.27. Twelve row blocks passed three of three sessions; 16 blocks showed one single-run dip to 2.86. Keep the warm-up and the 12-block gate config; do not lower the threshold.
 - **C9 power and splitting.** C9-A's 200 items give roughly a ±6 to ±7 point Wilson half-width, so the 2-point gate is descriptive; use McNemar for significance. C9-B category cells are much thinner (about a dozen items), so report them descriptively and never gate on them.
 - **Tool and sim determinism in C9-B.** Tool results, sim output paths, and file timings vary between runs. Pin the allowlist and sim-config hashes, sandbox and clean the sim output root, normalize paths in transcripts, and compare the final boxed value (or the reported compliance for chat) rather than the trace.
+- **Trust-path self-promotion.** A local model must not be able to approve its own candidate. Mitigate with a separate approval sink, consensus from two distinct model families, deterministic dependency pre-checks, the output gate, per-run trust quotas, and headless deny-by-default. A missing or failed provider is `UNCERTAIN`, never approval.
+- **Trust-path deadlock and races.** `GraphSynchronization` is a synchronous global `Monitor` and must never be held across `await` or network I/O. Snapshot first, evaluate outside, then re-check the definition hash under the lock before commit. Coalesce duplicate in-flight evaluations by claim/definition hash so two workers cannot promote the same candidate twice.
+- **Trust-path credential leakage.** Remote keys, authorization headers, and full provider payloads must never reach prompts, tool results, audit records, manifests, graph data, or logs. Use environment/DPAPI storage, redact centrally, and keep the endpoint/model config gitignored and hash-pinned.
+- **Trust-path audit growth and privacy.** `TrustPromotionRecord` stores verdicts, context hashes, and model IDs, not full definitions or raw prompts. Bound the ring buffer and rotate the append-only log so a long-running RC session cannot grow it without limit.
 - **Physics template vs available data.** The sim is n-body-only and the generated physics items are one-step formulas, so a "use the physics sim" template is meaningless until sim-bound items with `{sim_config}` exist. Keeping it deferred avoids a false capability signal.
 - **Reference speed / C9 wall clock.** The Step 1.4 measurement is 2.205 tok/s for the single-threaded reference and 5.041 tok/s for the 16-thread runtime fp32 path on the real file. At 200 items x up to 512 tokens x 2 models this remains the longest pole; reduce the item count only under time pressure (B2). With `ReferencePrefix` replay and F4 (early stop on a closed `\boxed{}`), the per-item reference cost is only the suffix plus generation, so the item count may instead be raised for tighter intervals.
 - **C12 topology.** The decided direct problem-to-answer pair has one path per session, so path-change counts will be zero. Reframe the milestone or add category hubs (checklist A2).

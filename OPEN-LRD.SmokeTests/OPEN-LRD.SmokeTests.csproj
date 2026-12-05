@@ -32,10 +32,12 @@
     <Compile Include="../OPEN-LRD/Foundations/Fractions.cs" />
     <Compile Include="../OPEN-LRD/Foundations/Expressions.cs" />
     <Compile Include="../OPEN-LRD/Foundations/ExpressionParser.cs" />
+    <Compile Include="../OPEN-LRD/Foundations/ExpressionCallLimitException.cs" />
     <Compile Include="../OPEN-LRD/Foundations/Vectors.cs" />
     <Compile Include="../OPEN-LRD/Foundations/FunctionBox.cs" />
     <Compile Include="../OPEN-LRD/Tools/Tool_1.cs" />
     <Compile Include="../OPEN-LRD/Persistence/PartitionedBinaryStore.cs" />
+    <Compile Include="../OPEN-LRD/Persistence/CheckpointExportException.cs" />
     <Compile Include="../OPEN-LRD/Persistence/FoundationBinarySerializer.cs" />
     <Compile Include="../OPEN-LRD/Skills/SymbolicCalculus.cs" />
     <Compile Include="../OPEN-LRD/Skills/Algebra.cs" />

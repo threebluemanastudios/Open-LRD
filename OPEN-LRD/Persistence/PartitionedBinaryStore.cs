@@ -101,12 +101,18 @@ namespace OPEN_LRD.Persistence
         }
 
         internal static PartitionedBinaryStore Create(string directoryPath,
-            IReadOnlyDictionary<DiskPartition, IEnumerable<DiskRecord>> partitions)
+            IReadOnlyDictionary<DiskPartition, IEnumerable<DiskRecord>> partitions, bool replaceExisting = true)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
             ArgumentNullException.ThrowIfNull(partitions);
             string fullPath = Path.GetFullPath(directoryPath);
             string parent = Path.GetDirectoryName(fullPath) ?? throw new ArgumentException("A parent directory is required.", nameof(directoryPath));
+            if (!replaceExisting && Directory.Exists(fullPath) && Directory.EnumerateFileSystemEntries(fullPath).Any())
+            {
+                throw new CheckpointExportException(
+                    $"The checkpoint export target '{fullPath}' already exists and is not empty. " +
+                    "Choose an empty or new directory; the existing directory was left untouched.");
+            }
             Directory.CreateDirectory(parent);
             string staging = fullPath + ".staging-" + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(staging);

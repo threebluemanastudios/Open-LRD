@@ -194,6 +194,15 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
                 return;
             }
 
+            bool confirmed = dialogService.ShowConfirmation(
+                $"Export the current checkpoint to '{CheckpointDirectory}'?\n\n" +
+                "The target must be new or empty. A non-empty folder is rejected and left untouched.",
+                "Confirm Checkpoint Export");
+            if (!confirmed)
+            {
+                return;
+            }
+
             IsBusy = true;
             StartOperation("Exporting v4 checkpoint...");
             try

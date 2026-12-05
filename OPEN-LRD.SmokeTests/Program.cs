@@ -17,6 +17,8 @@ namespace OPEN_LRD.SmokeTests
                 Console.WriteLine("registered: " + caps.Count);
                 Console.WriteLine("rejected: " + rejected.Count);
                 foreach (string line in rejected) Console.WriteLine("  " + line);
+                Console.WriteLine("scalar expression functions:");
+                foreach (string key in OPEN_LRD.Skills.MathFunctionDispatcher.GetScalarExpressionFunctionKeys()) Console.WriteLine("  " + key);
                 return;
             }
 
@@ -73,12 +75,14 @@ namespace OPEN_LRD.SmokeTests
             CoreNodeGraphTests.RunAll(runScaleGate);
             NodeDerivationTests.RunAll();
             CoreDiskStreamingTests.RunAll();
+            CheckpointExportTests.RunAll();
             FoundationHardeningTests.RunAll();
             Pass2Step8Tests.RunAll();
             SmokeHarnessTests.RunAll();
             ToolFileParsingTests.RunAll();
             AlgebraTests.RunAll();
             AdvancedExpressionTests.RunAll();
+            ExpressionAllowlistTests.RunAll();
             ExpressionExtensionTests.RunAll();
             MathHelperReuseTests.RunAll();
             MathFunctionDispatcherTests.RunAll();
@@ -105,6 +109,7 @@ namespace OPEN_LRD.SmokeTests
             LinkLearningTests.RunAll();
             PhysicsSimTests.RunAll();
             PhysicsSimHeadlessTests.RunAll();
+            SimIsolationTests.RunAll();
             SkillsIntegrationTests.RunAll();
             ToolUseTests.RunAll();
             InferenceShapeTests.RunAll();

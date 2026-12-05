@@ -1,11 +1,15 @@
 # OPEN-LRD
 
 OPEN-LRD is a .NET 10 relational knowledge graph and
-computational engine built with C# and WPF. It stores
-lexical, structural, and functional knowledge; links
-trusted data with provenance; persists graph state in
-partitioned binary checkpoints; and includes mathematics,
-physics, statistics, and graph algorithms.
+computational engine built with C#. It stores lexical,
+structural, and functional knowledge; links trusted data
+with provenance; persists graph state in partitioned binary
+checkpoints; and includes mathematics, physics, statistics,
+graph algorithms, a local transformer inference runtime, and
+a strict-MVVM WPF desktop application.
+
+The engine is a UI-free `net10.0` class library. The WPF
+front end is a separate `net10.0-windows` project.
 
 ## Contents
 
@@ -15,23 +19,31 @@ physics, statistics, and graph algorithms.
 4. [Foundations](#4-foundations)
 5. [Node graph](#5-node-graph)
 6. [Persistence](#6-persistence)
-7. [Tools and UI](#7-tools-and-ui)
+7. [Desktop application](#7-desktop-application)
 8. [Skills library](#8-skills-library)
    - [Local inference runtime](#8a-local-inference-runtime)
-9. [Core API](#9-core-api)
-10. [Smoke tests](#10-smoke-tests)
+   - [Reasoning cache and tools](#8b-reasoning-cache-and-tools)
+9. [Physics simulation](#9-physics-simulation)
+10. [Core API](#10-core-api)
+11. [Smoke tests and benchmarks](#11-smoke-tests-and-benchmarks)
+12. [Auxiliary tools](#12-auxiliary-tools)
 
 ---
 
 ## 1. Build
 
 - Runtime: .NET 10.
-- WPF application target: `net10.0-windows`.
-- Smoke test target: `net10.0`.
+- Engine library target: `net10.0`.
+- Desktop application target: `net10.0-windows`.
+- Cross-platform smoke test target: `net10.0`.
+- Desktop test target: `net10.0-windows`.
 - External packages: none.
 - Nullable analysis and warnings-as-errors are enabled.
+- XML documentation is generated; public members need
+  `<summary>` comments. Only `OPEN-LRD.Desktop.Tests`
+  suppresses CS1591.
 
-Build the solution:
+Build the solution (`OPEN-LRD.slnx`, not `.sln`):
 
 ```bash
 dotnet build OPEN-LRD.slnx
@@ -51,36 +63,67 @@ dotnet run --project \
   OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 ```
 
+Run the Desktop tests on Windows:
+
+```bash
+dotnet run --project \
+  OPEN-LRD.Desktop/Tests/OPEN-LRD.Desktop.Tests.csproj
+```
+
 ---
 
 ## 2. Architecture
 
-The solution contains two projects:
+The solution contains four projects:
 
-- `OPEN-LRD` is the WPF application and engine.
-- `OPEN-LRD.SmokeTests` is a dependency-free
-  console verification suite.
+- `OPEN-LRD` is the UI-free engine class library.
+- `OPEN-LRD.Desktop` is the WPF MVVM desktop application.
+- `OPEN-LRD.SmokeTests` is a dependency-free console
+  verification suite that compiles selected core sources
+  directly.
+- `OPEN-LRD.Desktop/Tests` is a Windows-only STA console
+  runner for MVVM, service, integration, and UI lifecycle
+  tests.
 
-The application project contains:
+The engine project contains:
 
 - `LRD_Core.cs`: trusted and untrusted registries,
-  graph indexes, lifecycle, and persistence APIs.
+  graph indexes, lifecycle, link learning, and persistence
+  APIs.
 - `Foundations/`: lexical boxes, functions, nodes,
-  conversations, expressions, and value types.
+  conversations, expressions, vectors, and value types.
 - `Persistence/`: binary serializers and partitioned
   checkpoint storage.
-- `Skills/`: computational, mathematical, and
-  physical function libraries.
+- `Skills/`: computational, mathematical, physical, and
+  knowledge-query function libraries.
 - `Tools/`: lossless character-grid file parsing and
   writing.
-- `Reasoning/`: link learning (`LinkLearning.cs`) and the
-  local inference runtime (`Inference/`, see section 8a).
+- `Reasoning/`: link learning (`LinkLearning.cs`), the
+  local inference runtime (`Inference/`), the reasoning
+  cache decoder (`RcDecoder.cs`), prompt templates,
+  knowledge retrieval, tool calling, and the output gate.
+- `PhysicsSim/`: vector math, integrators, solvers, FFT,
+  N-body, headless simulation, result files, and graph
+  bridging.
 - `IngestionPipeline/`, `ExGenPipeline/`, and
   `Reasoning/Reasoning_1.cs`: empty placeholder classes.
-  No ingestion or generation logic exists yet.
+
+`OPEN-LRD.Desktop` separates MVVM primitives, services,
+view models, views, and a 3D graph control. It references
+the engine only as a library. WPF startup, dialogs,
+dispatcher access, navigation, and the `--sim` headless
+entry point live in the Desktop project.
 
 `GraphSynchronization` protects core state and mutable
 foundation objects with a shared synchronization lock.
+Multi-object mutations use `BeginReasoningWriteBatch()` or
+`SuspendPresentationRecalculation()` so presentation is
+recomputed once and failed writes leave no partial state.
+
+Projects outside the solution (`Generator/`, `RCBench/`,
+and `tools/`) build and run from their own `.csproj`.
+`RCBench`, `tools/LogitCheck`, and `tools/ModelConverter`
+compile production inference sources directly.
 
 ---
 
@@ -100,11 +143,17 @@ Registry and query operations require initialization.
   - `Unknown`: `TextBox`, `FileLoad`.
 - Each source owns distinct group identities, even when
   group names repeat.
+- `InitializeCore(expectedOutputGateSha256)` also loads
+  `output-gate.json` next to the executable, verifies its
+  SHA-256 in constant time, and builds an immutable output
+  gate. A missing, mismatched, or invalid file fails init
+  and leaves the core unchanged. The parameterless overload
+  initializes without a gate; RC runs refuse without one.
 - Opening or streaming a validated checkpoint also
   initializes the core.
 - Loading a checkpoint does not inject missing defaults.
 - `ResetCore()` clears registries, graph indexes,
-  presentations, caches, and disk handles.
+  presentations, caches, disk handles, and the output gate.
 
 ### Trusted and untrusted data
 
@@ -118,6 +167,8 @@ Registry and query operations require initialization.
   lexical items to an existing trusted identity.
 - Trusted foundation identities and memberships are
   append-only. Reset clears trusted state.
+- Unfrozen untrusted boxes may replace placeholder sense,
+  usage, and part-of-speech values before promotion.
 
 ### Storage modes
 
@@ -146,11 +197,16 @@ Trusted boxes freeze identity fields.
   the assigned NUL character.
 - **`WordBox`:** ordered symbol IDs, sense and usage IDs,
   and part of speech. Identity includes all these fields.
+  `PartOfSpeech` covers grammatical classes plus
+  whitespace, image, audio, video, model, and punctuation
+  values.
 - **`SentenceBox`:** ordered word IDs and a sense ID.
   Dictionary-based construction sorts positions.
 - **`SenseBox`:** sentence membership, leading and
   trailing words, and finite position metrics.
-- **`UsageBox`:** ordered, deduplicated sentence IDs.
+- **`UsageBox`:** ordered, deduplicated sentence IDs plus
+  a definitions list. Each definition is a bounded UTF-8
+  string.
 - **`GroupBox`:** normalized optional name and ordered
   sentence membership.
 - **`SourceBox`:** normalized optional name and ordered
@@ -177,6 +233,8 @@ expected result type and unit, and the last result.
   successful result; stale results cannot be promoted.
 - Reusing a staged function ID for a different box is
   rejected.
+- `MathFunctionDispatcher` audits verification state and
+  exposes function capabilities for discovery.
 
 ### Conversation containers
 
@@ -188,6 +246,8 @@ expected result type and unit, and the last result.
 - Sequential ID allocation is checked for overflow.
 - Symbol sequences reject `Guid.Empty` and are copied
   defensively.
+- `ConversationCodec` stages text into untrusted lexical
+  subgraphs and registers the paired conversations.
 
 ### Mathematical and symbolic primitives
 
@@ -287,7 +347,8 @@ references, and graph evidence.
 Presentation positions use deterministic 3D layouts with
 separate trusted and untrusted regions. Layout biases can
 be configured. Presentation IDs, positions, and layout
-settings are persisted with checkpoints.
+settings are persisted with checkpoints. Derivation
+snapshots are built once per search or visualizer request.
 
 ### Link learning and path search
 
@@ -303,6 +364,10 @@ applies it to the graph:
   assertion IDs), capped at 16 with a `Truncated` flag.
   `MaxHops` is clamped to N - 1, since a loopless path
   cannot be longer. Exceeding `MaxRelaxations` throws.
+- An optional label-ranking table bonuses selected edge
+  labels (for example a `step` label at bonus `ln 2`).
+  It is off by default and capped so an edge cost is never
+  negative.
 - `ApplyOutcomeFeedback(source, target, outcome, rate,
   options)` updates every tied path. Each assertion moves
   once, in logit space, and gets one penalty step (below
@@ -377,15 +442,18 @@ Read and write limits include:
 - 5 million records per partition;
 - 64 MiB maximum record payload;
 - 1 MiB maximum strict UTF-8 string;
-- 1 million maximum collection items.
+- 1 million maximum collection items;
 - 4,096 maximum cached records per partition in paged mode.
 
 Function scalar records support `BigInteger`, `Fraction`,
 Foundation `Vector2`/`Vector3`, `Complex`, `double[]`, and
 `int[]` in addition to the original scalar types. Extended
-values use bounded, tagged encodings. `GetDiskStoreDiagnostics()`
-reports partition counts/sizes, cache hit/miss totals, and
-the most recent validation error for an attached store.
+values use bounded, tagged encodings. Usage records include
+an appended, versioned definitions field; records without
+the field load with an empty list and the store format stays
+at 4. `GetDiskStoreDiagnostics()` reports partition
+counts/sizes, cache hit/miss totals, and the most recent
+validation error for an attached store.
 
 Writes stage checkpoint files in a sibling directory,
 validate the output, and then replace the destination.
@@ -406,37 +474,90 @@ validate the output, and then replace the destination.
   before installing state. Shared conversation and session
   IDs must have identical content, or the merge is
   rejected. Link costs follow the layout merge preference
-  (`BaseWins` or `IncomingWins`).
+  (`BaseWins` or `IncomingWins`). Usage definitions must
+  agree or the merge is rejected.
 - A `LinkCosts` record for an unknown assertion is skipped
   on load and on merge. Each skip calls `Debug.WriteLine`
   and adds a message to `LRD_Core.StoreWarnings`, which is
   cleared on each load or merge.
 - Format version 1 loads read-only and can be upgraded
-  atomically to version 2.
+  atomically to the current format.
 
 ---
 
-## 7. Tools and UI
+## 7. Desktop application
 
-### Character-grid file tool
+`OPEN-LRD.Desktop` is a strict-MVVM WPF application. View
+models contain no WPF references; views use `RelayCommand`,
+`AsyncRelayCommand`, and an `EventToCommand` behavior.
+Services cover core access, dialogs, dispatching, and
+navigation.
 
-`Tool_1` reads files into a rectangular character grid
-and writes them back through `FileGridDocument`.
+### Launcher
 
-- Supported encodings: UTF-8, UTF-16 LE/BE, UTF-32
-  LE/BE, and Latin-1.
-- BOMs, strict UTF validation, binary fallback, and
-  explicit encoding overrides are supported.
-- Text rows preserve line-ending characters and logical
-  row lengths. Binary fallback preserves byte values.
-- Writers validate before replacing the destination and
-  use a temporary sibling file for safe replacement.
+`MainWindow` provides the top-level launcher. **Launch Core**
+initializes `LRD_Core` and updates telemetry: graph epoch,
+trusted/untrusted node counts, trusted link count, storage
+mode, output-gate status, and loaded-model status. An
+`Enable Output Gate` toggle defaults to on and verifies the
+shipped `output-gate.json` SHA-256 before initializing.
 
-### WPF launcher
+### Tools, staging, and promotion
 
-`MainWindow` provides the top-level launcher. The
-**Launch Core** action initializes `LRD_Core` and updates
-the running status.
+- Source and group attribution from real `SourceBox` and
+  `GroupBox` identities.
+- Chunked file ingestion through `Tool_1` and
+  `ConversationCodec`, with auto-detected or overridden
+  encodings, bounded file/chunk counts, progress reporting,
+  and cancellation. Staged lexical data is untrusted by
+  default.
+- Direct text ingestion into untrusted sentence subgraphs
+  with a dry-run preview.
+- Staging review for untrusted sentences, words, and
+  symbols; token classification across `PartOfSpeech`;
+  `SenseBox` metric calculation; and atomic prevalidated
+  promotion into trusted groups.
+- Checkpoint operations: export, replace/merge import,
+  paged open, materialize, flush, compact, validate,
+  upgrade, and partition diagnostics.
+
+### Reasoning workbench
+
+The NLP workbench hosts four tabs:
+
+1. **Graph explorer:** search trusted and untrusted nodes,
+   inspect summaries, assert typed links, run
+   `FindBestLinkPath`, and apply outcome feedback.
+2. **Skills runner:** evaluate and transform expressions
+   through `ExpressionParser` and `SymbolicSkills`, browse
+   registered `MathFunctionDispatcher` capabilities, and
+   dispatch or stage `FunctionBox` definitions.
+3. **Reasoning cache:** load an `.a12` model and optional
+   `.lora` adapter, render the I_R/I_S prompts, stream
+   prefill and tokens, run sessions, and stage boxed
+   answers. Optional pre-turn `KnowledgeRetriever`
+   grounding and mid-run allowlisted tool calls are
+   available.
+4. **Direct prompt:** single-turn general prompts with
+   optional ChatML framing, streaming, and the same gate
+   and grounding options, without the RC template.
+
+### 3D visualizer
+
+`VisualizerWindow` renders core-provided node positions,
+colors, and sizes plus links in a batched `Viewport3D`.
+`Graph3DControl` provides a fly/orbit camera, raycast
+picking, selection and hover highlights, and decluttered 2D
+labels. The side panel unifies node and link inspection and
+parameter search. View settings expose exactly three
+sliders (movement speed, rotation speed, mesh scale), plus
+label and overlay toggles. Layout biases remain core-only.
+
+### Headless simulation
+
+The Desktop project owns the `--sim <run.json>` entry point.
+It runs a configured headless simulation without a window
+and writes a result file.
 
 ---
 
@@ -458,6 +579,8 @@ and direct calls to registered functions.
 - `ResolveFunctionKey(...)` returns the stable registry
   key for an alias or inferred signature.
 - Unit mismatches identify cases requiring conversion.
+- `GetFunctionCapabilities()` and discovery diagnostics
+  expose which methods are dispatchable.
 
 ### Core mathematics
 
@@ -559,16 +682,35 @@ and direct calls to registered functions.
 - **`ExtremeScalars`:** extended-exponent scalar
   arithmetic and scalar-field simulation.
 
+### Symbolic, simulation, and knowledge skills
+
+- **`SymbolicSkills`:** string-in/string-out simplify,
+  expand, factor, substitute, differentiate, integrate,
+  evaluate-at, and polynomial-coefficient operations.
+- **`SimSkills`:** `RunSimulation` reads only a plain config
+  file name from `sim-configs` next to the executable and
+  writes only under the configured output root.
+  `ReadResultSummary` returns bounded column statistics
+  and head/tail rows.
+- **`KnowledgeSkills`:** read-only `SearchSentences`,
+  `GetGroupSentences`, `SearchGraphNodes`, `GetNodeLinks`,
+  and `FindBestGraphPath` queries over core data. These
+  are marked non-deterministic for dispatch.
+
 ---
 
 ## 8a. Local inference runtime
 
 `OPEN_LRD.Reasoning.Inference` is a pure C# decoder for a
 small transformer shape (RMSNorm, RoPE, GQA, SwiGLU).
-Weights are int8 with fp32 scales per group of 128 columns (`QMat`,
-D22 in `.plans/ReasoningLayer2.md`).
-No external packages and no `unsafe` code are used.
+Weights are int8 with fp32 scales per group of 32 columns
+(`QMat.GroupSize`, decision D22). No external packages and
+no `unsafe` code are used.
 
+- `ModelConfig` validates shapes; `Phi4Mini` is hidden
+  3072, 32 layers, 24 query / 8 KV heads, head dim 128,
+  partial RoPE of 96 dimensions, FFN 8192, vocab 200064,
+  context 16384.
 - `Kernels`: scalar, AVX2, and row-parallel matvec/matmat.
   Output is bit-identical across batch sizes.
 - `KvCache` and `Attention`: contiguous or paged KV storage
@@ -581,17 +723,87 @@ No external packages and no `unsafe` code are used.
 - `Decoder` (single sequence, with `PrefillBatched`) and
   `BatchDecoder` (several paged sequences in one pool).
 - `Sampler`: seeded xoshiro256**, temperature 0.7, top-p 0.8.
-- `ILocalModel`: interface used by tests and callers.
+- `ILocalModel` / `IBatchedPrefillModel`: the interfaces
+  used by tests and callers.
+- `LoraAdapter`: fp32 rank-r adapters bound to the base
+  file's SHA-256, applied in the decoder; prefill refuses
+  while an adapter is attached.
+- `BpeTokenizer`: byte-level BPE with a caller-supplied
+  merge table. `ByteLevelTokenizer` reads the model's
+  vocabulary and merges from the versioned weight file and
+  implements the GPT-4o pre-tokenizer and special tokens.
+- `WeightFile` (`tools/ModelConverter` output, format A1.2):
+  versioned header, exact tensor table, tokenizer section,
+  and a checksum trailer verified before parsing.
 
-`BpeTokenizer` implements byte-level BPE with a
-caller-supplied merge table. The Phi-4-mini-reasoning
-vocabulary and the versioned weight-file loader are not
-yet present. The runtime cannot yet run a real model end
-to end. Benchmarks live in `RCBench/`, which
-compiles the production sources. Its `*.cs.old` files are
-superseded copies kept for reference.
+`tools/ModelInspector` inspects GGUF and safetensors
+headers, tensor tables, vocabularies, and source hashes.
+`tools/ModelConverter` produces the int8 A1.2 file.
+`tools/LogitCheck` compares the runtime against an
+independent fp32 reference. `tools/TokenizerConformance`
+checks the tokenizer against external golden vectors.
+
+Recorded on the Phi-4-mini-reasoning file (group 32):
+quantized relative logit RMS about 5.1% with top-1 13 of
+13; dequantized worst max logit difference 0.0003. At 16k
+positions, int8 KV decodes at about 4.4 tok/s median and
+fp32 KV clears the 2.90 tok/s minimum in three of three
+sessions with 12 row blocks. `RCBench/` holds the
+benchmarks and compiles production sources. Its `*.cs.old`
+files are superseded copies kept for reference.
+
+Opt-in real-model tests run with
+`REAL_MODEL=1 REAL_MODEL_A12=<path>`.
 
 ---
+
+## 8b. Reasoning cache and tools
+
+### Reasoning cache decoder
+
+`RcDecoder` runs the paper's two-turn loop: a reasoning
+turn followed by a summary turn, stopping on `\boxed{}` or
+the configured budget.
+
+- `RcConfig` holds turn count, summary and reasoning token
+  budgets, and the context check.
+- `RcPrompts` and `RcPromptTexts` hold versioned I_R and
+  I_S prompt constants rendered through `PromptTemplate`.
+- `RcDecoder.Run` accepts an optional progress callback for
+  live prefill, token, and turn updates, and uses batched
+  prefill when no adapter is attached.
+- The decoder does not store sessions itself. Callers use
+  `AddRcSession`, then `StageRcAnswer(sessionId,
+  boxedContent)` to promote the final boxed answer.
+- `RcSession` and `RcTurn` records are persisted in
+  partition 15.
+- `RepetitionGuard` stops degenerate loops after a minimum
+  amount of output.
+
+### Knowledge retrieval
+
+`KnowledgeRetriever` builds bounded, provenance-labeled
+pre-turn context from trusted and optionally untrusted
+sentences, source/group membership, conversations, and
+node-link paths. Labels distinguish `[TRUSTED]` content
+from `[UNTRUSTED/STAGED]` content.
+
+### Tool calling
+
+- `ToolCallProtocol` parses `<tool_call>` JSON blocks and
+  formats `<tool_result>` responses. Blocks must close,
+  cannot nest, and are length-capped.
+- `ToolRunner` enforces the allowlist, per-run call limits,
+  registered argument names and types, refusal results,
+  and result-size caps.
+- `ToolAllowlist` reads `tool-allowlist.json` and verifies
+  its SHA-256. Every entry must name a registered function;
+  write-capable functions are marked explicitly.
+- The shipped allowlist covers symbolic, simulation, and
+  knowledge skills.
+- `RcDecoder` can run allowlisted calls after each
+  reasoning turn and feed results into the next summary
+  context. Without a runner the decoder is unchanged.
 
 ### Output gate
 
@@ -602,24 +814,57 @@ the RC run with `OutputBlockedException`. Rules come from
 
 - `InitializeCore(expectedOutputGateSha256)` reads the
   file once, verifies its SHA-256 in constant time, and
-  builds an immutable gate. A missing, mismatched, or
-  invalid file fails init and leaves the core unchanged.
-  The parameterless `InitializeCore()` initializes without
-  a gate; RC runs refuse on such a core.
-- `ResetCore()` clears the gate. RC runs need a fresh
-  init.
+  builds an immutable gate.
 - There is no reload API. Rules are fixed for the process.
 - Every RC turn is checked as it is decoded. A match ends
   the run with `OutputBlockedException` (rule, path,
   token index and ID, trigger text), and the block is
   logged to `OutputGate.Blocks`. Rules whose match could
   exceed the window are rejected at load.
+- `ResetCore()` clears the gate; RC runs need a fresh
+  init.
 - Pattern rules are defense in depth. They do not stop a
   manipulated model from producing text no rule lists.
   Never execute model output without a parser and an
   allowlist.
 
-## 9. Core API
+---
+
+## 9. Physics simulation
+
+`OPEN_LRD.PhysicsSim` is a pure C# simulation package.
+
+- `VecN` supports arbitrary dimensions with an optimized
+  3D fast path.
+- `Integrators` provides velocity Verlet and RK4, plus a
+  fixed-step loop. Determinism comes from the caller.
+- `ConjugateGradient` and `Fft` provide a sparse linear
+  solver and radix-2/Bluestein transforms.
+- `NBodySystem` supports Newtonian gravity and Coulomb
+  pair laws, softening, optional cutoffs, and energy and
+  momentum diagnostics.
+- `ExpressionPairLaw` reads a two-line force/potential
+  law, enabling graph-registered expression laws.
+- `SimResultFile` writes and reads CSV or binary result
+  tables with atomic replacement.
+- `SimConfig` parses and validates JSON run configuration
+  under `SimLimits`. Laws are referenced by label only.
+- `SimRunner` runs a headless simulation and returns
+  summary and result information.
+- `SimGraphBridge` registers law nodes, run source nodes,
+  parameter links, and result references in the knowledge
+  graph through batched writes.
+- `Open-LRD.Desktop --sim <run.json>` runs a headless
+  simulation with no window.
+
+Registered laws are internal to tests; expression laws
+reach a run through an existing store. Each graph run
+materializes and rewrites the store, so cost grows with
+store size.
+
+---
+
+## 10. Core API
 
 ```csharp
 LRD_Core core = LRD_Core.Instance;
@@ -647,7 +892,26 @@ Use `GetTrustedNodeByTarget(...)` to resolve canonical
 nodes and `FindTrustedNodes(...)` for filtered queries.
 Use `OpenDiskStore(...)` and
 `MaterializeDiskStore()` to switch between paged and
-mutable storage.
+mutable storage. Use `BeginReasoningWriteBatch()` for
+atomic multi-object writes.
+
+Sessions and answers:
+
+```csharp
+core.AddRcSession(session);
+Guid answerId = core.StageRcAnswer(session.SessionId, boxedText);
+```
+
+Link learning:
+
+```csharp
+LinkPathSearchResult paths = core.FindBestLinkPath(
+    sourceNodeId, targetNodeId, options);
+
+LinkFeedbackResult feedback = core.ApplyOutcomeFeedback(
+    sourceNodeId, targetNodeId, observedOutcome: 1.0,
+    learningRate: 0.1, options);
+```
 
 ### Core invariants
 
@@ -663,34 +927,49 @@ mutable storage.
    consistency, including symmetric assertions.
 6. Checkpoint imports validate staged state before
    replacing or merging current state.
+7. Multi-object writes commit atomically or leave no
+   partial state.
 
 ---
 
-## 10. Smoke tests
+## 11. Smoke tests and benchmarks
 
 `OPEN-LRD.SmokeTests` is a console runner with no external
-test framework. It covers:
+test framework. It compiles selected core sources through
+explicit `Compile Include` entries. It covers:
 
 - core identity, lifecycle, concurrency, and graph
   invariants;
 - node layout, provenance, and presentation behavior;
 - checkpoint paging, integrity, merge, and migration;
-- foundation validation, conversations, functions, and
-  expression parsing;
+- foundation validation, conversations, functions, usage
+  definitions, and expression parsing;
 - lossless file parsing and writing;
 - mathematics, numerical methods, statistics,
   optimization, and graph algorithms;
 - units, measurement, physics, and extreme scalars;
-- link learning, physics simulation (VecN, integrators,
-  FFT, N-body), and the inference runtime (kernels,
-  attention, KV paging, prefix caching, batched decoding).
+- link learning, label ranking, physics simulation,
+  knowledge retrieval, tool use, output gating, and the
+  inference runtime (kernels, attention, KV paging, prefix
+  caching, batched decoding, tokenizer, adapter).
 
-The suite currently reports 468 passed, 0 failed. With
-`--scale-gate` it runs two more heavy checks (470 total):
+The default suite reports **454 passed, 0 failed**. With
+`--scale-gate` it runs two more heavy checks (456 total):
 the seeded 10k-node/100k-link calibration and a worst-case
 search benchmark with tie-heavy and parallel-edge graphs.
+Re-measure and use the printed count rather than
+hard-coding a number.
 
-Store load benchmark (opt-in, Release recommended):
+Optional real-model tests are skipped unless `REAL_MODEL=1`
+and `REAL_MODEL_A12=<path>` are set.
+
+`OPEN-LRD.Desktop.Tests` is a Windows-only STA runner for
+MVVM primitives, view models, mock and real core services,
+and window/3D lifecycle. It currently reports **55 passed,
+0 failed**.
+
+Benchmarks use a Release build. Discard the first pass as
+warm-up and record only a later pass. Store load:
 
 ```bash
 dotnet run -c Release --project \
@@ -698,20 +977,38 @@ dotnet run -c Release --project \
   --store-bench 1000000 5
 ```
 
-Results are recorded in `.plans/Benchmark.md`.
+Other smoke benchmarks: `--merge-bench`, `--recalc-bench`,
+`--link-path-bench`, and `--dispatch-diag`. Results are
+recorded in `Benchmark.md`.
 
-Run the suite with:
+---
 
-```bash
-dotnet run --project \
-  OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
-```
+## 12. Auxiliary tools
+
+These projects are not in the solution and build from their
+own `.csproj`:
+
+- `tools/ModelInspector`: read-only GGUF and safetensors
+  header, tensor table, vocabulary, and source-hash
+  inspection.
+- `tools/ModelConverter`: converts the BF16 GGUF source to
+  the int8 A1.2 weight format, split fused tensors, and
+  record the source hash. Rebuild it after inference
+  changes.
+- `tools/LogitCheck`: compares runtime logits against an
+  independent fp32 reference, quantized or dequantized.
+- `tools/TokenizerConformance`: checks the tokenizer
+  against external golden vectors.
+- `Generator/`: generates the fixed RC corpus and imports
+  published sources. Generated output is ignored.
+- `RCBench/`: inference and attention benchmarks that
+  compile production inference sources directly. Rebuild
+  after inference changes; keep `C6_WARMUP` at 1 or more.
 
 ## License and attribution
 
 OPEN-LRD is licensed under the GNU General Public License v3 (`LICENSE.txt`).
 Third-party training and evaluation data remain under their own licenses (MIT and
 CC BY-SA 4.0); see `THIRD-PARTY-NOTICES.md` for sources, versions, and usage.
-Adapters trained on CC BY-SA data are kept local (gitignored) and are not distributed;
-share-alike obligations would apply only if distribution is reconsidered.
+Adapters trained on CC BY-SA data carry share-alike obligations when distributed.
 GCIDE-derived dictionary content imported into the store remains GPL v3 or later.

@@ -71,10 +71,12 @@ namespace OPEN_LRD.Skills
 
         /// <summary>
         /// Runs a simulation from a configuration file and returns the result file path, relative to the fixed output root.
-        /// Configurations with a graphDir resolve custom pair laws from that graph and record the run there.
+        /// Configurations with a <c>graphDir</c> are refused through the tool path: a model-driven call must never
+        /// mutate or reset the host application's graph. Use the headless <c>--sim</c> entry or the CLI for graph runs.
         /// </summary>
         /// <param name="configName">File name of a JSON run configuration in <c>sim-configs</c> next to the executable.</param>
         /// <returns>Path of the written result file, relative to the output root.</returns>
+        /// <exception cref="SimConfigException">The configuration has a <c>graphDir</c>, which the tool path refuses.</exception>
         public static string RunSimulation(string configName)
         {
             (string root, _) = Current();
@@ -85,9 +87,19 @@ namespace OPEN_LRD.Skills
             string configPath = Path.Combine(ConfigDirectory(), configName);
             if (!File.Exists(configPath)) throw new FileNotFoundException("Config file not found.", configName);
             SimConfig config = SimRunner.LoadConfig(configPath);
-            SimRunResult result = config.GraphDir is null
-                ? SimRunner.RunConfig(config, root, lawLookup: null)
-                : SimGraphBridge.RunWithGraph(config, root);
+            if (config.GraphDir is not null)
+            {
+                throw new SimConfigException(
+                    "Graph-backed simulations are not permitted through the tool path because they would modify the " +
+                    "host application's graph. Run the configuration with the headless --sim entry instead.");
+            }
+            if (!IsBuiltInLawLabel(config.PairForceLabel))
+            {
+                throw new SimConfigException(
+                    $"SimSkills supports only the built-in pair laws 'Newtonian gravity' and 'Coulomb'. " +
+                    $"The custom label '{config.PairForceLabel}' requires a graph store; run it with the headless --sim entry.");
+            }
+            SimRunResult result = SimRunner.RunConfig(config, root, lawLookup: null);
             return Path.GetRelativePath(root, result.FilePath).Replace('\\', '/');
         }
 
@@ -130,6 +142,11 @@ namespace OPEN_LRD.Skills
             }
             return sb.ToString();
         }
+
+        // R-10: the skill path resolves only built-in laws; custom graph laws are headless/CLI-only.
+        private static bool IsBuiltInLawLabel(string label) =>
+            string.Equals(label, "Newtonian gravity", StringComparison.Ordinal) ||
+            string.Equals(label, "Coulomb", StringComparison.Ordinal);
 
         private static readonly System.Text.RegularExpressions.Regex SimRunNameRule =
             new System.Text.RegularExpressions.Regex("^[A-Za-z0-9_-]{1,64}\\.json$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);

@@ -442,6 +442,14 @@ namespace OPEN_LRD
 
         public static LRD_Core Instance => _instance;
 
+        /// <summary>
+        /// Creates a private core that is not the process-wide singleton. Headless and CLI simulations use this so
+        /// graph-backed work can never reset, replace, or observe the host application's graph, sessions, or gate.
+        /// The caller owns the instance and should release its stores with <see cref="ClearAllDictionaries"/>.
+        /// </summary>
+        /// <returns>A new, uninitialized core.</returns>
+        internal static LRD_Core CreateIsolated() => new LRD_Core();
+
         /// <summary>Output gate config file name, read from the application base directory at init.</summary>
         public const string OutputGateConfigFileName = "output-gate.json";
 
@@ -4303,7 +4311,13 @@ namespace OPEN_LRD
         }
 
         /// <summary>Writes all trusted foundation partitions, nodes, presentations, layout settings, and links to a versioned binary disk checkpoint.</summary>
-        public void StreamTrustedDictionariesToDisk(string directoryPath)
+        /// <param name="directoryPath">Destination directory.</param>
+        /// <param name="replaceExisting">
+        /// When true (the default for the core's own store rewrites) an existing directory is atomically replaced.
+        /// When false, used for user-facing exports, an existing non-empty directory is rejected with
+        /// <see cref="CheckpointExportException"/> and left byte-identical.
+        /// </param>
+        public void StreamTrustedDictionariesToDisk(string directoryPath, bool replaceExisting = true)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
             GraphSynchronization.Execute(() =>
@@ -4315,7 +4329,7 @@ namespace OPEN_LRD
                 }
                 if (_diskPagedReadOnly) MaterializeDiskStore();
                 Dictionary<DiskPartition, IEnumerable<DiskRecord>> partitions = BuildDiskRecords();
-                using PartitionedBinaryStore store = PartitionedBinaryStore.Create(directoryPath, partitions);
+                using PartitionedBinaryStore store = PartitionedBinaryStore.Create(directoryPath, partitions, replaceExisting);
                 store.Validate();
             });
         }

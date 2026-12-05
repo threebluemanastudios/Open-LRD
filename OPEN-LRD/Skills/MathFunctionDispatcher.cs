@@ -79,10 +79,17 @@ namespace OPEN_LRD.Skills
 
         private static readonly List<string> DiscoveryRejections = new List<string>();
         private static readonly IReadOnlyList<FunctionDescriptor> Functions = BuildFunctionRegistry();
-        private static readonly IReadOnlyList<FunctionDescriptor> ScalarFunctions = BuildScalarFunctionRegistry();
+        // Lazy so the expression allowlist fields below are fully initialized before the scalar registry is built.
+        private static readonly Lazy<IReadOnlyList<FunctionDescriptor>> ScalarFunctionsSource =
+            new Lazy<IReadOnlyList<FunctionDescriptor>>(BuildScalarFunctionRegistry, LazyThreadSafetyMode.ExecutionAndPublication);
+        private static IReadOnlyList<FunctionDescriptor> ScalarFunctions => ScalarFunctionsSource.Value;
 
         /// <summary>Returns stable diagnostics for allowlisted methods excluded from function dispatch.</summary>
         public static IReadOnlyList<string> GetDiscoveryDiagnostics() => DiscoveryRejections.AsReadOnly();
+
+        /// <summary>Returns the registry keys of functions that expressions may call.</summary>
+        public static IReadOnlyList<string> GetScalarExpressionFunctionKeys() =>
+            ScalarFunctions.Select(function => function.Key).OrderBy(key => key, StringComparer.Ordinal).ToList().AsReadOnly();
 
         /// <summary>Returns deterministic capability metadata for all registered dispatchable functions.</summary>
         public static IReadOnlyList<FunctionCapabilityMetadata> GetFunctionCapabilities() =>
@@ -736,6 +743,8 @@ namespace OPEN_LRD.Skills
                 return false;
             }
 
+            EnforceExpressionCallLimits(best, arguments);
+
             object? value;
             try
             {
@@ -763,6 +772,39 @@ namespace OPEN_LRD.Skills
             catch (OverflowException)
             {
                 return false;
+            }
+        }
+
+        /// <summary>Bound-iteration functions whose integer arguments drive a loop and must stay within the expression cap.</summary>
+        private static readonly HashSet<string> ExpressionIterationBoundMethodNames = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "CalculatePowerInt", "Mod", "ModPow", "ModInverse", "Binomial", "Derangement",
+            "DigitSum", "DivisorCount", "DivisorSum", "EulerPhi", "Liouville", "Moebius"
+        };
+
+        /// <summary>Rejects integer arguments that would drive an unbounded loop in an expression call.</summary>
+        /// <param name="function">The selected function.</param>
+        /// <param name="arguments">The numeric arguments supplied by the expression.</param>
+        /// <exception cref="ExpressionCallLimitException">An integer argument exceeds the expression cap.</exception>
+        private static void EnforceExpressionCallLimits(FunctionDescriptor function, IReadOnlyList<double> arguments)
+        {
+            if (!ExpressionIterationBoundMethodNames.Contains(function.Name))
+            {
+                return;
+            }
+            foreach (double argument in arguments)
+            {
+                if (!double.IsFinite(argument))
+                {
+                    throw new ExpressionCallLimitException(
+                        $"Expression call to '{function.Key}' was rejected because an argument is not finite.");
+                }
+                if (argument == Math.Truncate(argument) && Math.Abs(argument) > MaximumExpressionIntegerArgument)
+                {
+                    throw new ExpressionCallLimitException(
+                        $"Expression call to '{function.Key}' was rejected because an integer argument exceeds the " +
+                        $"{MaximumExpressionIntegerArgument:R} limit.");
+                }
             }
         }
 
@@ -884,6 +926,277 @@ namespace OPEN_LRD.Skills
             return true;
         }
 
+        /// <summary>
+        /// Types whose methods may be called from an expression. Domain skills outside this set stay dispatchable as
+        /// constructible FunctionBoxes but cannot be reached by name from an expression.
+        /// </summary>
+        private static readonly HashSet<string> ExpressionCallableTypeNames = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Math_1", "Math_2", "Math_3", "Algebra", "DiscreteMath",
+            "ProbabilityAndStatistics", "InformationTheoryAndMLMath", "NumericalMethods"
+        };
+
+        /// <summary>
+        /// Explicit allowlist of method names that expressions may call. Discovery by reflection no longer exposes new
+        /// methods automatically: a method must be added here before an expression can reach it.
+        /// </summary>
+        private static readonly HashSet<string> ExpressionCallableMethodNames = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "AbsDouble",
+            "AbsFloat",
+            "AbsInt",
+            "AcosDouble",
+            "AcosFloat",
+            "AcoshDouble",
+            "AcoshFloat",
+            "AddDouble",
+            "AddFloat",
+            "AddInt",
+            "AitkenDeltaSquared",
+            "AsinDouble",
+            "AsinFloat",
+            "AsinhDouble",
+            "AsinhFloat",
+            "Atan2Double",
+            "Atan2Float",
+            "AtanDouble",
+            "AtanFloat",
+            "AtanhDouble",
+            "AtanhFloat",
+            "BayesTheorem",
+            "BetaCdf",
+            "BetaPdf",
+            "BinaryCrossEntropy",
+            "Binomial",
+            "BinomialCdf",
+            "BinomialPmf",
+            "CalculateAngleBetweenLines",
+            "CalculateAngleBetweenLinesDegrees",
+            "CalculateAngleDifference",
+            "CalculateAngleDifferenceDegrees",
+            "CalculateAnnulusArea",
+            "CalculateCircleArcLength",
+            "CalculateCircleArcLengthDegrees",
+            "CalculateCircleArea",
+            "CalculateCircleChord",
+            "CalculateCircleChordDegrees",
+            "CalculateCircleCircumference",
+            "CalculateCircleSectorArea",
+            "CalculateCircleSectorAreaDegrees",
+            "CalculateCircleSegmentArea",
+            "CalculateCircleSegmentAreaDegrees",
+            "CalculateConeLateralSurfaceArea",
+            "CalculateConeSlantHeight",
+            "CalculateConeTotalSurfaceArea",
+            "CalculateConeVolume",
+            "CalculateCubeSpaceDiagonal",
+            "CalculateCubeSurfaceArea",
+            "CalculateCubeVolume",
+            "CalculateCuboidSpaceDiagonal",
+            "CalculateCuboidSurfaceArea",
+            "CalculateCuboidVolume",
+            "CalculateCyclicQuadrilateralArea",
+            "CalculateCylinderLateralSurfaceArea",
+            "CalculateCylinderTotalSurfaceArea",
+            "CalculateCylinderVolume",
+            "CalculateDiscriminant",
+            "CalculateDistance2D",
+            "CalculateDistance3D",
+            "CalculateDistancePointToPlane",
+            "CalculateEllipseArea",
+            "CalculateEllipsePerimeter",
+            "CalculateGCD",
+            "CalculateHemisphereSurfaceArea",
+            "CalculateHemisphereVolume",
+            "CalculateHypotenuse",
+            "CalculateLCD",
+            "CalculateLCM",
+            "CalculateLeg",
+            "CalculateLineIntercept",
+            "CalculateParallelogramArea",
+            "CalculateParallelogramPerimeter",
+            "CalculatePercentage",
+            "CalculatePercentageChange",
+            "CalculatePercentageDecrease",
+            "CalculatePercentageIncrease",
+            "CalculatePointLineDistance",
+            "CalculatePowerInt",
+            "CalculateQuadraticAxisOfSymmetry",
+            "CalculateRectangleArea",
+            "CalculateRectangleDiagonal",
+            "CalculateRectanglePerimeter",
+            "CalculateRegularPolygonApothem",
+            "CalculateRegularPolygonArea",
+            "CalculateRegularPolygonPerimeter",
+            "CalculateRhombusArea",
+            "CalculateRhombusPerimeter",
+            "CalculateSlope",
+            "CalculateSphereSurfaceArea",
+            "CalculateSphereVolume",
+            "CalculateSquareArea",
+            "CalculateSquareDiagonal",
+            "CalculateSquarePerimeter",
+            "CalculateSquarePyramidSurfaceArea",
+            "CalculateSquarePyramidVolume",
+            "CalculateTorusSurfaceArea",
+            "CalculateTorusVolume",
+            "CalculateTrapezoidArea",
+            "CalculateTriangleAngleLawOfCosines",
+            "CalculateTriangleAngleLawOfCosinesDegrees",
+            "CalculateTriangleAngleLawOfSines",
+            "CalculateTriangleAngleLawOfSinesDegrees",
+            "CalculateTriangleArea",
+            "CalculateTriangleAreaEquilateral",
+            "CalculateTriangleAreaHeron",
+            "CalculateTriangleAreaSas",
+            "CalculateTriangleAreaSasDegrees",
+            "CalculateTriangleCircumradius",
+            "CalculateTriangleHeightEquilateral",
+            "CalculateTriangleInradius",
+            "CalculateTrianglePerimeter",
+            "CalculateTriangleSideLawOfCosines",
+            "CalculateTriangleSideLawOfCosinesDegrees",
+            "CalculateTriangleSideLawOfSines",
+            "CalculateTriangleSideLawOfSinesDegrees",
+            "CalculateTriangleThirdAngle",
+            "CalculateTriangleThirdAngleDegrees",
+            "CbrtDouble",
+            "CbrtFloat",
+            "CbrtInt",
+            "CeilingDouble",
+            "CeilingFloat",
+            "CeilingInt",
+            "ChiSquareCdf",
+            "ChiSquarePdf",
+            "ClampDouble",
+            "ClampFloat",
+            "ClampInt",
+            "CosDouble",
+            "CosFloat",
+            "CoshDouble",
+            "CoshFloat",
+            "CotDouble",
+            "CotFloat",
+            "CscDouble",
+            "CscFloat",
+            "DegreesToRadians",
+            "Derangement",
+            "DigitSum",
+            "DivideDouble",
+            "DivideFloat",
+            "DivideInt",
+            "DivisorCount",
+            "DivisorSum",
+            "Erf",
+            "Erfc",
+            "EulerPhi",
+            "ExpDouble",
+            "ExpFloat",
+            "ExponentialCdf",
+            "ExponentialPdf",
+            "ExponentialQuantile",
+            "FCdf",
+            "FloorDouble",
+            "FloorFloat",
+            "FloorInt",
+            "FPdf",
+            "GammaCdf",
+            "GammaPdf",
+            "Gelu",
+            "GeometricSeriesSum",
+            "HingeLoss",
+            "IncompleteBeta",
+            "LeakyRelu",
+            "Liouville",
+            "Log10Double",
+            "Log10Float",
+            "LogBaseDouble",
+            "LogBaseFloat",
+            "LogDouble",
+            "LogFloat",
+            "LogGamma",
+            "MaxDouble",
+            "MaxFloat",
+            "MaxInt",
+            "MinDouble",
+            "MinFloat",
+            "MinInt",
+            "Mod",
+            "ModInverse",
+            "ModPow",
+            "ModulusDouble",
+            "ModulusFloat",
+            "ModulusInt",
+            "Moebius",
+            "MultiplyDouble",
+            "MultiplyFloat",
+            "MultiplyInt",
+            "NegateDouble",
+            "NegateFloat",
+            "NegateInt",
+            "NormalCdf",
+            "NormalizeDegrees",
+            "NormalizeRadians",
+            "NormalPdf",
+            "NormalQuantile",
+            "NthRoot",
+            "PoissonCdf",
+            "PoissonPmf",
+            "PowDouble",
+            "PowFloat",
+            "RadiansToDegrees",
+            "RationalPower",
+            "RegularizedGammaP",
+            "RegularizedGammaQ",
+            "RegularizedIncompleteBeta",
+            "Relu",
+            "ReverseInt",
+            "RoundDouble",
+            "RoundFloat",
+            "RoundInt",
+            "SecDouble",
+            "SecFloat",
+            "Sigmoid",
+            "SignDouble",
+            "SignFloat",
+            "SignInt",
+            "SinDouble",
+            "SinFloat",
+            "SinhDouble",
+            "SinhFloat",
+            "Softplus",
+            "SolveExponentialEquation",
+            "SolveLogarithmicEquation",
+            "SqrtDouble",
+            "SqrtFloat",
+            "SqrtInt",
+            "SquareDouble",
+            "SquareFloat",
+            "SquareInt",
+            "StudentTCdf",
+            "StudentTPdf",
+            "SubtractDouble",
+            "SubtractFloat",
+            "SubtractInt",
+            "SumOfDigits",
+            "TanDouble",
+            "TanFloat",
+            "Tanh",
+            "TanhDouble",
+            "TanhFloat",
+            "TruncateDouble",
+            "TruncateFloat",
+            "TruncateInt",
+            "UniformCdf",
+            "UniformPdf",
+        };
+
+        /// <summary>Largest integer argument, in absolute value, an expression call may pass to an allowlisted function.</summary>
+        internal const double MaximumExpressionIntegerArgument = 100_000d;
+
+        /// <summary>Largest exponent an expression may pass to <c>CalculatePowerInt</c>.</summary>
+        internal const int MaximumExpressionExponent = 100_000;
+
         /// <summary>Builds the registry of public static numeric methods across the dispatch skill types that are eligible for scalar expression calls.</summary>
         /// <returns>A read-only list of scalar function descriptors.</returns>
         private static IReadOnlyList<FunctionDescriptor> BuildScalarFunctionRegistry()
@@ -891,6 +1204,10 @@ namespace OPEN_LRD.Skills
             List<FunctionDescriptor> functions = new List<FunctionDescriptor>();
             foreach (Type scalarType in DispatchSkillTypes.OrderBy(type => type.FullName, StringComparer.Ordinal))
             {
+                if (!ExpressionCallableTypeNames.Contains(scalarType.Name))
+                {
+                    continue;
+                }
                 MethodInfo[] methods = scalarType.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly)
                     .OrderBy(method => method.Name, StringComparer.Ordinal)
                     .ThenBy(method => string.Join("|", method.GetParameters().Select(parameter => parameter.ParameterType.FullName)), StringComparer.Ordinal)
@@ -909,6 +1226,10 @@ namespace OPEN_LRD.Skills
                         || parameters.Any(parameter => parameter.IsOut
                             || parameter.ParameterType.IsByRef
                             || !IsScalarNumericType(parameter.ParameterType)))
+                    {
+                        continue;
+                    }
+                    if (!ExpressionCallableMethodNames.Contains(method.Name))
                     {
                         continue;
                     }

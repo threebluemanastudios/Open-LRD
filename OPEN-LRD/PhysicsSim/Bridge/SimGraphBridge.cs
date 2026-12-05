@@ -86,7 +86,8 @@ namespace OPEN_LRD.PhysicsSim.Bridge
 
         /// <summary>
         /// Runs a configuration that has a graph directory. Loads the graph, runs the simulation (laws resolve from the graph),
-        /// records the run, and saves the graph. The core is reset afterwards.
+        /// records the run, and saves the graph. The run uses a private, isolated core and never touches the process-wide
+        /// singleton, so it cannot reset the host application's graph, sessions, or gate.
         /// </summary>
         /// <param name="config">Validated configuration with a graph directory.</param>
         /// <param name="outputRoot">Output root.</param>
@@ -97,8 +98,8 @@ namespace OPEN_LRD.PhysicsSim.Bridge
             if (config.GraphDir is null) throw new ArgumentException("Configuration has no graphDir.", nameof(config));
             string graphDirectory = SimRunner.ResolveOutputDirectory(outputRoot, config.GraphDir);
 
-            LRD_Core core = LRD_Core.Instance;
-            core.ResetCore();
+            // A dedicated instance owns all mutation. The shared LRD_Core.Instance is never reset or written here.
+            LRD_Core core = LRD_Core.CreateIsolated();
             try
             {
                 core.InitializeCore();
@@ -116,7 +117,8 @@ namespace OPEN_LRD.PhysicsSim.Bridge
             }
             finally
             {
-                core.ResetCore();
+                // Release this instance's disk readers; it is discarded and the singleton is untouched.
+                core.ClearAllDictionaries();
             }
         }
 

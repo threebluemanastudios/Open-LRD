@@ -292,7 +292,7 @@ namespace OPEN_LRD.Desktop.Services
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Core.StreamTrustedDictionariesToDisk(directoryPath);
+                Core.StreamTrustedDictionariesToDisk(directoryPath, replaceExisting: false);
             }, cancellationToken);
         }
 
