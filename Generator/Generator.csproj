@@ -11,4 +11,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <RootNamespace>RcCorpus</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../OPEN-LRD/Reasoning/Normalize.cs" />
+  </ItemGroup>
 </Project>

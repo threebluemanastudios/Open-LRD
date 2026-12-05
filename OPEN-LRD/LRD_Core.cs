@@ -367,6 +367,10 @@ namespace OPEN_LRD
         public static readonly Guid DefaultSenseId = Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000301");
         /// <summary>Well-known trusted usage used for words created by text conversion. Registered by <see cref="InitializeCore()"/>.</summary>
         public static readonly Guid DefaultUsageId = Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000302");
+        /// <summary>Shared trusted sense for promoted free text (checklist B8). Registered lazily by <see cref="StageTrustedText(string)"/>.</summary>
+        public static readonly Guid RcTextSenseId = Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000303");
+        /// <summary>Shared trusted usage for promoted free text (checklist B8). Registered lazily by <see cref="StageTrustedText(string)"/>.</summary>
+        public static readonly Guid RcTextUsageId = Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000304");
         private static readonly Guid DefaultDictionarySourceId = Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000001");
         private static readonly Guid DefaultUserSourceId = Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000002");
         private static readonly Guid DefaultImportSourceId = Guid.Parse("f4c4b814-5eed-4d1c-8ac3-000000000003");
@@ -1275,6 +1279,55 @@ namespace OPEN_LRD
                 if (color.HasValue) representation.SetColor(color.Value);
                 if (textLabel != null) representation.SetTextLabel(textLabel);
                 return true;
+            });
+        }
+
+        /// <summary>Assigns deterministic persisted cluster metadata to a node presentation.</summary>
+        /// <param name="nodeId">Registered node whose presentation will receive the cluster key.</param>
+        /// <param name="clusterKey">Stable sub-cluster key, or null to clear it.</param>
+        /// <returns>True when the node has a presentation.</returns>
+        internal bool SetNodeClusterKey(Guid nodeId, string? clusterKey)
+        {
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureMutableStorageMode();
+                if (!NodePresentationKeyByNodeId.TryGetValue(nodeId, out UInt128 presentationId) ||
+                    !NodePresentation.TryGetValue(presentationId, out NodeRepresentation? representation))
+                {
+                    return false;
+                }
+                representation.SetClusterKey(clusterKey);
+                return true;
+            });
+        }
+
+        /// <summary>
+        /// Counts persisted node presentations by cluster key across the full attached store, without materializing nodes.
+        /// In-memory cores count the current presentations; disk-paged cores stream the node-presentation partition.
+        /// </summary>
+        /// <returns>Sorted cluster keys and their persisted presentation counts.</returns>
+        public IReadOnlyDictionary<string, int> GetPersistedClusterCounts()
+        {
+            return GraphSynchronization.Execute<IReadOnlyDictionary<string, int>>(() =>
+            {
+                EnsureCoreInitialized();
+                var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+                if (_diskStore is not null)
+                {
+                    foreach (DiskRecord record in _diskStore.ReadAll(DiskPartition.NodePresentations))
+                    {
+                        (_, NodeRepresentation representation) = FoundationBinarySerializer.DeserializeNodeRepresentation(record.Payload);
+                        string? clusterKey = representation.GetClusterKey();
+                        if (clusterKey is not null) counts[clusterKey] = counts.GetValueOrDefault(clusterKey) + 1;
+                    }
+                    return counts;
+                }
+                foreach (NodeRepresentation representation in NodePresentation.Values)
+                {
+                    string? clusterKey = representation.GetClusterKey();
+                    if (clusterKey is not null) counts[clusterKey] = counts.GetValueOrDefault(clusterKey) + 1;
+                }
+                return counts;
             });
         }
 
@@ -4339,7 +4392,8 @@ namespace OPEN_LRD
                                             originalRepresentation.GetSize(),
                                             originalRepresentation.GetTextLabel(),
                                             originalRepresentation.GetPosition(),
-                                            originalRepresentation.IsTextLabelCustomized);
+                                            originalRepresentation.IsTextLabelCustomized,
+                                            originalRepresentation.GetClusterKey());
                                         mergeStage.AddNodeRepresentation(presentationId, clonedRepresentation);
                                     }
                                 }
@@ -4861,6 +4915,24 @@ namespace OPEN_LRD
         /// <summary>Gets the stored base cost and penalty for an assertion, or null if none is stored (treated as zero by path search).</summary>
         public LinkCost? GetLinkCost(Guid assertionId) =>
             GraphSynchronization.Execute(() => LinkCosts.TryGetValue(assertionId, out LinkCost cost) ? (LinkCost?)cost : null);
+
+        /// <summary>
+        /// Promotes free text to trusted symbols, words, and one sentence using shared <see cref="RcTextSenseId"/>,
+        /// <see cref="RcTextUsageId"/>, and <see cref="PartOfSpeech.Text"/> (checklist B8). Existing trusted identities
+        /// are reused, so staging the same text twice is idempotent. New boxes commit atomically. Returns the trusted
+        /// sentence ID; callers can wire a labeled edge between two staged sentences with <see cref="AddReasoningLink"/>.
+        /// </summary>
+        /// <param name="text">Text to promote.</param>
+        /// <returns>The trusted sentence ID.</returns>
+        public Guid StageTrustedText(string text)
+        {
+            ArgumentNullException.ThrowIfNull(text);
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureMutableStorageMode();
+                return ConversationCodec.StageTrustedText(text, RcTextSenseId, RcTextUsageId);
+            });
+        }
 
         /// <summary>
         /// Stages a Reasoning Cache final answer (the content of the last \boxed{}) as untrusted symbols, words, and one
@@ -5447,11 +5519,12 @@ namespace OPEN_LRD
                 if (options.MaxHops > hopBound)
                 {
                     options = new LinkLearningOptions(options.CostWeight, options.MaxCost, options.PenaltyThreshold,
-                        options.PenaltyStep, options.PenaltyDecay, hopBound, options.MaxRelaxations);
+                        options.PenaltyStep, options.PenaltyDecay, hopBound, options.MaxRelaxations, options.LabelRanking,
+                        options.ExcludedLabelPrefixes);
                 }
                 SearchBudget budget = new SearchBudget(options.MaxRelaxations);
                 List<LinkPathCandidate> candidates = YenLoopless(sourceNodeId, targetNodeId, options, TieCap + 1, budget);
-                return LinkPathSelection.Select(candidates, options.CostWeight, TieCap);
+                return LinkPathSelection.Select(candidates, options.CostWeight, TieCap, options.ExcludedLabelPrefixes);
             });
         }
 
@@ -5562,26 +5635,41 @@ namespace OPEN_LRD
             return Math.Min(raw, options.MaxCost);
         }
 
-        /// <summary>Edge in a search result: source, target, assertion, stored weight, and effective cost.</summary>
+        /// <summary>Edge in a search result: source, target, assertion, stored weight, effective cost, label, and search cost.</summary>
         private sealed class SearchEdge
         {
-            public SearchEdge(Guid from, Guid to, Guid assertionId, double weight, double cost)
+            public SearchEdge(Guid from, Guid to, Guid assertionId, double weight, double cost, string? label, double searchCost)
             {
                 From = from;
                 To = to;
                 AssertionId = assertionId;
                 Weight = weight;
                 Cost = cost;
+                Label = label;
+                SearchCost = searchCost;
             }
 
             public Guid From { get; }
             public Guid To { get; }
             public Guid AssertionId { get; }
             public double Weight { get; }
+            /// <summary>Effective per-assertion cost (base + penalty, capped), excluding the log weight and label bonus.</summary>
             public double Cost { get; }
+            /// <summary>Link label, or null.</summary>
+            public string? Label { get; }
+            /// <summary>Exact Dijkstra edge cost, including -log weight, lambda * cost, label bonus, and the zero clamp.</summary>
+            public double SearchCost { get; }
 
             public bool SameAs(SearchEdge other) =>
                 From == other.From && To == other.To && AssertionId == other.AssertionId;
+        }
+
+        /// <summary>Bonus for an edge label from the options table, or zero when ranking is off or the key has no entry.</summary>
+        private static double LabelBonus(string? label, LinkLearningOptions options)
+        {
+            if (!options.LabelRankingEnabled) return 0.0;
+            string? key = LinkLearningMath.LabelKey(label);
+            return key != null && options.LabelRanking.TryGetValue(key, out double bonus) ? bonus : 0.0;
         }
 
         /// <summary>Counts edge relaxations across one search. Exceeding the limit throws; it never returns a partial answer.</summary>
@@ -5638,6 +5726,7 @@ namespace OPEN_LRD
                 foreach (NodeLink link in outgoing)
                 {
                     if (IsStructuralRelation(link.RelationType) || !(link.Weight > 0.0)) continue;
+                    if (options.ExcludesLabel(link.Label)) continue;
                     budget.Spend();
                     Guid to = link.TargetNodeId;
                     Guid assertionId = link.Provenance.AssertionId;
@@ -5645,12 +5734,14 @@ namespace OPEN_LRD
 
                     double effective = EffectiveLinkCost(assertionId, options);
                     double edgeCost = -Math.Log(link.Weight) + options.CostWeight * effective;
+                    double bonus = LabelBonus(link.Label, options);
+                    if (bonus > 0.0) edgeCost = Math.Max(0.0, edgeCost - bonus);
                     (Guid Node, int Hops) next = (to, state.Hops + 1);
                     double candidate = cost + edgeCost;
                     if (!distance.TryGetValue(next, out double known) || candidate < known)
                     {
                         distance[next] = candidate;
-                        previous[next] = (state, new SearchEdge(state.Node, to, assertionId, link.Weight, effective));
+                        previous[next] = (state, new SearchEdge(state.Node, to, assertionId, link.Weight, effective, link.Label, edgeCost));
                         queue.Enqueue(next, candidate);
                     }
                 }
@@ -5734,26 +5825,38 @@ namespace OPEN_LRD
                 double bestScore = double.NegativeInfinity;
                 for (int index = 0; index < candidates.Count; index++)
                 {
-                    double score = -candidates[index].Sum(edge => -Math.Log(edge.Weight) + options.CostWeight * edge.Cost);
+                    double score = options.LabelRankingEnabled
+                        ? -candidates[index].Sum(edge => edge.SearchCost)
+                        : -candidates[index].Sum(edge => -Math.Log(edge.Weight) + options.CostWeight * edge.Cost);
                     if (score > bestScore) { bestScore = score; bestIndex = index; }
                 }
-                LinkPathCandidate firstCandidate = ToCandidate(found[0]);
-                double firstScore = LinkPathSelection.Score(firstCandidate, options.CostWeight);
+                LinkPathCandidate firstCandidate = ToCandidate(found[0], options);
+                double firstScore = LinkPathSelection.Score(firstCandidate, options.CostWeight, options.ExcludedLabelPrefixes);
                 if (bestScore < firstScore - LinkPathSelection.TieTolerance) break;
 
                 found.Add(candidates[bestIndex]);
                 candidates.RemoveAt(bestIndex);
             }
 
-            foreach (List<SearchEdge> path in found) results.Add(ToCandidate(path));
+            foreach (List<SearchEdge> path in found) results.Add(ToCandidate(path, options));
             return results;
         }
 
-        private static LinkPathCandidate ToCandidate(List<SearchEdge> path) =>
-            new LinkPathCandidate(
-                path.Select(edge => edge.AssertionId).ToList(),
-                path.Select(edge => edge.Weight).ToList(),
-                path.Select(edge => edge.Cost).ToList());
+        private static LinkPathCandidate ToCandidate(List<SearchEdge> path, LinkLearningOptions options)
+        {
+            List<Guid> assertionIds = path.Select(edge => edge.AssertionId).ToList();
+            List<double> weights = path.Select(edge => edge.Weight).ToList();
+            List<double> costs = path.Select(edge => edge.Cost).ToList();
+            List<string?> labels = path.Select(edge => edge.Label).ToList();
+            if (!options.LabelRankingEnabled)
+                return new LinkPathCandidate(assertionIds, weights, costs, searchCosts: null, labels: labels);
+            return new LinkPathCandidate(
+                assertionIds,
+                weights,
+                costs,
+                path.Select(edge => edge.SearchCost).ToList(),
+                labels);
+        }
 
         private static string PathKey(List<SearchEdge> path) =>
             string.Join("|", path.Select(edge => $"{edge.From:N}>{edge.AssertionId:N}>{edge.To:N}"));
@@ -6018,6 +6121,19 @@ namespace OPEN_LRD
                 if (TrustedUsageDictionary.TryGetValue(incoming.GetUsageID(), out UsageBox? existing))
                 {
                     foreach (Guid sentenceId in incoming.GetSentences() ?? new List<Guid>()) existing.AddSentenceFromCore(sentenceId);
+                    List<string> incomingDefinitions = incoming.GetDefinitions();
+                    if (incomingDefinitions.Count > 0)
+                    {
+                        List<string> existingDefinitions = existing.GetDefinitions();
+                        if (existingDefinitions.Count == 0)
+                        {
+                            foreach (string definition in incomingDefinitions) existing.AddDefinitionFromCore(definition);
+                        }
+                        else if (!existingDefinitions.SequenceEqual(incomingDefinitions, StringComparer.Ordinal))
+                        {
+                            throw new InvalidDataException("Merge contains a conflicting UsageBox definition list.");
+                        }
+                    }
                 }
                 else
                 {
@@ -6315,7 +6431,8 @@ namespace OPEN_LRD
                     incomingRepresentation.GetSize(),
                     incomingRepresentation.GetTextLabel(),
                     incomingRepresentation.GetPosition(),
-                    incomingRepresentation.IsTextLabelCustomized);
+                    incomingRepresentation.IsTextLabelCustomized,
+                    incomingRepresentation.GetClusterKey());
                 AddNodeRepresentation(presentationId, mappedRepresentation);
             }
         }

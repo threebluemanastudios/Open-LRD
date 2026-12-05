@@ -18,6 +18,7 @@ namespace LogitCheck
     {
         private static int Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--step1") return IncrementalCheck.Run(args);
             if (args.Length < 2)
             {
                 Console.Error.WriteLine("Usage: LogitCheck <model.gguf> <model.a12> [prompt text]");

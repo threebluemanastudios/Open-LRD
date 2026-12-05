@@ -11,6 +11,10 @@
         MinHeight="680" MinWidth="1024"
         Background="#09090B">
 
+    <Window.InputBindings>
+        <KeyBinding Key="Back" Command="{Binding ReturnToOverviewCommand}" />
+    </Window.InputBindings>
+
     <Window.Resources>
         <converters:BooleanToVisibilityConverter x:Key="BoolToVisibilityConverter" />
         <converters:BooleanToVisibilityConverter x:Key="InverseBoolToVisibilityConverter" IsInverse="True" />
@@ -38,6 +42,12 @@
                                Foreground="#FAFAFA"
                                VerticalAlignment="Center"
                                Margin="0,0,18,0" />
+                    <TextBlock Text="View Mode:" VerticalAlignment="Center" Foreground="#A1A1AA" Margin="0,0,6,0" />
+                    <ComboBox ItemsSource="{Binding AvailableViewModes}"
+                              SelectedItem="{Binding ViewMode}"
+                              Width="275"
+                              Margin="0,0,10,0"
+                              VerticalAlignment="Center" />
                     <Button Command="{Binding RefreshSnapshotCommand}"
                             Style="{DynamicResource PrimaryButtonStyle}"
                             Content="Refresh Graph"
@@ -90,12 +100,17 @@
                                          NodesSource="{Binding VisibleNodes}"
                                          LinksSource="{Binding VisibleLinks}"
                                          LayoutSource="{Binding Layout}"
+                                         SubClusterSpheresSource="{Binding VisibleSubClusterSpheres}"
+                                         MacroHubBadgesSource="{Binding MacroHubBadges}"
+                                         MacroInterClusterLinksSource="{Binding MacroInterClusterLinks}"
+                                         MacroLandmarksSource="{Binding MacroLandmarks}"
                                          ShowLayoutOverlay="{Binding ShowLayoutOverlay}"
                                          SnapshotVersion="{Binding SnapshotVersion}"
                                          SelectedNode="{Binding Inspector.SelectedNode}"
                                          SelectedLink="{Binding Inspector.SelectedLink}"
                                          SelectNodeCommand="{Binding SelectNodeCommand}"
                                          SelectLinkCommand="{Binding SelectLinkCommand}"
+                                         FocusClusterCommand="{Binding FocusClusterCommand}"
                                          CloseCommand="{Binding CloseVisualizerCommand}"
                                          ToggleHelpCommand="{Binding ToggleHelpCommand}"
                                          ToggleLabelsCommand="{Binding ToggleLabelsCommand}"
@@ -113,9 +128,27 @@
                 <!-- Busy Overlay -->
                 <Border Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibilityConverter}}"
                         Background="#B309090B">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="440">
                         <TextBlock Text="Loading 3D Presentation Snapshot..." FontSize="18" FontWeight="Bold" HorizontalAlignment="Center" />
                         <TextBlock Text="Building frozen 3D node &amp; link mesh batches." Foreground="#A1A1AA" Margin="0,6,0,0" HorizontalAlignment="Center" />
+                        <ProgressBar Height="12"
+                                     Margin="0,18,0,0"
+                                     Minimum="0" Maximum="100"
+                                     IsIndeterminate="True"
+                                     Foreground="#38BDF8"
+                                     Background="#27272A" />
+                        <TextBlock Text="{Binding StatusMessage}"
+                                   Foreground="#A1A1AA"
+                                   FontSize="12"
+                                   Margin="0,10,0,0"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap" />
+                        <TextBlock Text="Large stores can take a while; the graph will appear when the snapshot and mesh batches are ready."
+                                   Foreground="#71717A"
+                                   FontSize="11"
+                                   Margin="0,8,0,0"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap" />
                     </StackPanel>
                 </Border>
 
@@ -308,7 +341,7 @@
                         </ScrollViewer>
                     </TabItem>
 
-                    <!-- Tab 2: View Settings (Strictly 3 Sliders: Movement Speed, Rotation Speed, Mesh Scale) -->
+                    <!-- Tab 2: View Settings and scale/weight controls -->
                     <TabItem Header="View Settings">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel Margin="12">
@@ -320,6 +353,106 @@
                                         <TextBlock Text="{Binding UntrustedGraphNodes, StringFormat=Total Untrusted Nodes: {0:N0}}" Foreground="#A1A1AA" Margin="0,0,0,3" />
                                         <TextBlock Text="{Binding VisibleLinks.Count, StringFormat=Visible Links: {0:N0}}" Margin="0,0,0,3" />
                                         <TextBlock Text="{Binding TotalGraphLinks, StringFormat=Total Trusted Links: {0:N0}}" Foreground="#A1A1AA" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Visibility="{Binding IsClusterNavigationAvailable, Converter={StaticResource BoolToVisibilityConverter}}"
+                                        Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,14">
+                                    <StackPanel>
+                                        <TextBlock Text="CLUSTER / HUB FOCUS" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,8" />
+                                        <ComboBox ItemsSource="{Binding AvailableClusterFocus}"
+                                                  SelectedItem="{Binding SelectedClusterFocus}"
+                                                  DisplayMemberPath="DisplayName"
+                                                  Margin="0,0,0,8" />
+                                        <TextBlock Text="{Binding ClusterFocusStatus}"
+                                                   Foreground="#A1A1AA"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,8" />
+                                        <Button Command="{Binding RevealNextCrossClusterHopCommand}"
+                                                Content="Reveal Next Neighbor Hop (32 total max)"
+                                                HorizontalAlignment="Left"
+                                                Margin="0,0,0,6" />
+                                        <TextBlock Text="{Binding CrossClusterRevealStatus}"
+                                                   Foreground="#A1A1AA"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,8" />
+                                        <DockPanel Margin="0,0,0,4">
+                                            <TextBlock Text="Cluster Node Budget:" />
+                                            <TextBlock DockPanel.Dock="Right"
+                                                       Text="{Binding ClusterNodeBudget, StringFormat={}{0:N0}}"
+                                                       Foreground="#38BDF8"
+                                                       FontWeight="Bold" />
+                                        </DockPanel>
+                                        <Slider Value="{Binding ClusterNodeBudget}"
+                                                Minimum="500"
+                                                Maximum="15000"
+                                                TickFrequency="500"
+                                                IsSnapToTickEnabled="True"
+                                                IsEnabled="{Binding IsClusterFocused}"
+                                                Margin="0,0,0,8" />
+                                        <Button Command="{Binding ReturnToOverviewCommand}"
+                                                Content="Zoom Out to Overview (Backspace)"
+                                                IsEnabled="{Binding IsClusterFocused}"
+                                                HorizontalAlignment="Left" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Visibility="{Binding IsSemanticViewMode, Converter={StaticResource BoolToVisibilityConverter}}"
+                                        Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,14">
+                                    <StackPanel>
+                                        <TextBlock Text="PROJECT MODEL LAYER HUBS" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,8" />
+                                        <Button Command="{Binding ProjectLayerHubsCommand}"
+                                                Content="Load Virtual Layer Hubs"
+                                                Style="{DynamicResource PrimaryButtonStyle}"
+                                                HorizontalAlignment="Left"
+                                                Padding="10,5"
+                                                Margin="0,0,0,8" />
+                                        <TextBlock Text="{Binding LayerProjectionStatus}"
+                                                   Foreground="#A1A1AA"
+                                                   TextWrapping="Wrap" />
+                                        <Border Visibility="{Binding IsPersistedModelTokenSelected, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                Background="#121214" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="4" Padding="8" Margin="0,10,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="TOKEN-TO-LAYER PROJECTION" FontSize="10" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                                <Button Command="{Binding ProjectTokenLayerAttributionCommand}"
+                                                        Content="Project Selected Token to Layers"
+                                                        Padding="10,5"
+                                                        HorizontalAlignment="Left"
+                                                        Margin="0,0,0,6" />
+                                                <TextBlock Text="{Binding TokenLayerAttributionStatus}"
+                                                           Foreground="#A1A1AA"
+                                                           TextWrapping="Wrap" />
+                                                </StackPanel>
+                                        </Border>
+                                        <Border Background="#121214" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="4" Padding="8" Margin="0,8,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="BOUNDED CLUSTER-TO-LAYER SAMPLE" FontSize="10" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                                <Button Command="{Binding ProjectClusterLayerAttributionCommand}"
+                                                        Content="Project Current Cluster (max 8 tokens)"
+                                                        Padding="10,5"
+                                                        HorizontalAlignment="Left"
+                                                        Margin="0,0,0,6" />
+                                                <TextBlock Text="{Binding ClusterLayerAttributionStatus}"
+                                                           Foreground="#A1A1AA"
+                                                           TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Visibility="{Binding IsTensorViewMode, Converter={StaticResource BoolToVisibilityConverter}}"
+                                        Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,14">
+                                    <StackPanel>
+                                        <TextBlock Text="MODEL TENSOR ARCHITECTURE" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,8" />
+                                        <WrapPanel Margin="0,0,0,8">
+                                            <Button Command="{Binding LoadTensorProjectionCommand}"
+                                                    Content="Load Tensor Summary"
+                                                    Style="{DynamicResource PrimaryButtonStyle}"
+                                                    Padding="10,5" />
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding TensorProjectionStatus}"
+                                                   Foreground="#A1A1AA"
+                                                   TextWrapping="Wrap" />
                                     </StackPanel>
                                 </Border>
 
@@ -347,6 +480,47 @@
                                             <TextBlock DockPanel.Dock="Right" Text="{Binding MeshScale, StringFormat={}{0:F2}x}" Foreground="#4ADE80" FontWeight="Bold" HorizontalAlignment="Right" />
                                         </DockPanel>
                                         <Slider Value="{Binding MeshScale}" Minimum="0.1" Maximum="5.0" TickFrequency="0.1" IsSnapToTickEnabled="True" Margin="0,0,0,14" />
+
+                                        <DockPanel Margin="0,0,0,4">
+                                            <TextBlock Text="Min Weight / Similarity Threshold:" />
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding MinWeightThreshold, StringFormat={}{0:F2}}" Foreground="#38BDF8" FontWeight="Bold" />
+                                        </DockPanel>
+                                        <Slider Value="{Binding MinWeightThreshold}"
+                                                Minimum="0.0"
+                                                Maximum="1.0"
+                                                TickFrequency="0.05"
+                                                IsSnapToTickEnabled="True"
+                                                Margin="0,0,0,14"
+                                                ToolTip="Hide weak non-structural and non-staged links from the current view; graph data is unchanged." />
+
+                                        <Border Visibility="{Binding IsSimilarityProjectionView, Converter={StaticResource BoolToVisibilityConverter}}"
+                                                Background="#121214" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="4" Padding="8" Margin="0,0,0,12">
+                                            <StackPanel>
+                                                <TextBlock Text="TOP-K MODEL TOKEN NEIGHBORS" FontSize="10" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                                <DockPanel Margin="0,0,0,4">
+                                                    <TextBlock Text="Top-K Semantic Neighbors:" />
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding TopKNeighbors}" Foreground="#38BDF8" FontWeight="Bold" />
+                                                </DockPanel>
+                                                <Slider Value="{Binding TopKNeighbors}" Minimum="1" Maximum="32" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,8" />
+                                                <WrapPanel Margin="0,0,0,6">
+                                                    <Button Command="{Binding ProjectTokenSimilaritiesCommand}"
+                                                    Content="Project Top-K Neighbors"
+                                                    Style="{DynamicResource PrimaryButtonStyle}"
+                                                    Padding="10,5"
+                                                    Margin="0,0,6,0" />
+                                                    <Button Command="{Binding ProjectClusterSimilaritiesCommand}"
+                                                            Content="Project Current Cluster (max 8 seeds)"
+                                                            Padding="10,5" />
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding SimilarityProjectionStatus}"
+                                                           Foreground="#A1A1AA"
+                                                           TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding ClusterSimilarityProjectionStatus}"
+                                                           Foreground="#A1A1AA"
+                                                           TextWrapping="Wrap"
+                                                           Margin="0,5,0,0" />
+                                            </StackPanel>
+                                        </Border>
 
                                         <TextBlock Text="2D Label Overlay Mode:" Margin="0,0,0,4" />
                                         <ComboBox ItemsSource="{Binding AvailableLabelModes}" SelectedItem="{Binding LabelMode}" Margin="0,0,0,10" />

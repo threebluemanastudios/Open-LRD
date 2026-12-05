@@ -14,6 +14,8 @@ namespace OPEN_LRD.Persistence
     {
         private const int MaximumStringByteLength = 1_048_576;
         private const int MaximumCollectionCount = 1_000_000;
+        private const uint NodeRepresentationClusterExtensionMagic = 0x31434C53;
+        private const byte NodeRepresentationClusterExtensionVersion = 1;
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
         private static readonly Type[] SupportedTypes =
         {
@@ -119,16 +121,56 @@ namespace OPEN_LRD.Persistence
             return box;
         });
 
+        private const uint UsageDefinitionFormatVersion = 1;
+
         internal static byte[] SerializeUsage(UsageBox box) => Write(writer =>
         {
             writer.Write(box.GetUsageID().ToByteArray());
             WriteGuidList(writer, box.GetSentences());
+            // Appended trailing field. Old readers ignore unknown trailing bytes; the store format stays 4.
+            IReadOnlyList<string> definitions = box.GetDefinitions();
+            writer.Write(UsageDefinitionFormatVersion);
+            writer.Write((uint)definitions.Count);
+            foreach (string definition in definitions)
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(definition);
+                writer.Write((uint)bytes.Length);
+                writer.Write(bytes);
+            }
         });
 
         internal static UsageBox DeserializeUsage(byte[] payload) => Read(payload, reader =>
         {
             Guid id = ReadGuid(reader);
-            return new UsageBox(id, ReadGuidList(reader) ?? new List<Guid>(), allowRegisteredTrustedId: true);
+            UsageBox box = new UsageBox(id, ReadGuidList(reader) ?? new List<Guid>(), allowRegisteredTrustedId: true);
+            // No trailing bytes means an old record, which loads with an empty definition list.
+            if (reader.BaseStream.Position >= reader.BaseStream.Length) return box;
+
+            uint version = reader.ReadUInt32();
+            if (version != UsageDefinitionFormatVersion)
+                throw new InvalidDataException("Stored usage definition version is unsupported.");
+            uint count = reader.ReadUInt32();
+            if (count > (uint)MaximumCollectionCount)
+                throw new InvalidDataException("Stored usage definition count is invalid.");
+            long remaining = reader.BaseStream.Length - reader.BaseStream.Position;
+            if ((long)count > remaining / 4)
+                throw new InvalidDataException("Stored usage definition count exceeds the payload.");
+            long totalBytes = 0;
+            for (uint index = 0; index < count; index++)
+            {
+                uint length = reader.ReadUInt32();
+                if (length > UsageBox.MaximumDefinitionBytes)
+                    throw new InvalidDataException("Stored usage definition exceeds its byte cap.");
+                totalBytes += length;
+                if (totalBytes > MaximumStringByteLength)
+                    throw new InvalidDataException("Stored usage definitions exceed the size limit.");
+                if (length > reader.BaseStream.Length - reader.BaseStream.Position)
+                    throw new InvalidDataException("Stored usage definition length exceeds the payload.");
+                byte[] bytes = reader.ReadBytes((int)length);
+                if (bytes.Length != (int)length) throw new EndOfStreamException();
+                box.AddDefinitionFromCore(Encoding.UTF8.GetString(bytes));
+            }
+            return box;
         });
 
         internal static byte[] SerializeGroup(GroupBox box) => Write(writer =>
@@ -282,6 +324,9 @@ namespace OPEN_LRD.Persistence
             writer.Write(position.Y);
             writer.Write(position.Z);
             writer.Write(false);
+            writer.Write(NodeRepresentationClusterExtensionMagic);
+            writer.Write(NodeRepresentationClusterExtensionVersion);
+            WriteNullableString(writer, representation.GetClusterKey());
         });
 
         internal static (UInt128 PresentationId, NodeRepresentation Representation) DeserializeNodeRepresentation(byte[] payload) =>
@@ -296,8 +341,18 @@ namespace OPEN_LRD.Persistence
                 string? textLabel = ReadNullableString(reader);
                 Vector3 position = new Vector3(reader.ReadDouble(), reader.ReadDouble(), reader.ReadDouble());
                 _ = reader.ReadBoolean();
+                string? clusterKey = null;
+                if (reader.BaseStream.Length - reader.BaseStream.Position >= sizeof(uint) + sizeof(byte) &&
+                    reader.ReadUInt32() == NodeRepresentationClusterExtensionMagic)
+                {
+                    byte version = reader.ReadByte();
+                    if (version == NodeRepresentationClusterExtensionVersion)
+                    {
+                        clusterKey = ReadNullableString(reader);
+                    }
+                }
                 NodeRepresentation representation = new NodeRepresentation(
-                    nodeId, color, size, textLabel, position, false);
+                    nodeId, color, size, textLabel, position, false, clusterKey);
                 return (presentationId, representation);
             });
 

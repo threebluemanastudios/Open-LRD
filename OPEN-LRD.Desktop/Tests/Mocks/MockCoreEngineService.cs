@@ -4,6 +4,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
 using OPEN_LRD.Desktop.Services;
+using OPEN_LRD.Gcide_Importer;
+using OPEN_LRD.Model_Importer;
+using OPEN_LRD.Reasoning.Inference;
 
 namespace OPEN_LRD.Desktop.Tests.Mocks
 {
@@ -37,9 +40,14 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
         public Func<string, ImportOptionsDto, IProgress<ImportProgressDto>?, CancellationToken, Task<ImportProgressDto>>? OnIngestFileText { get; set; }
         public Func<string, Guid?, bool, CancellationToken, Task<DirectIngestResultDto>>? OnIngestDirectText { get; set; }
         public Func<string, CancellationToken, Task<QueryAnswerResultDto>>? OnAsk { get; set; }
+        public Func<IProgress<A12VocabImportProgress>?, CancellationToken, Task<A12VocabImportResult>>? OnImportLoadedModelVocabulary { get; set; }
+        public Func<IProgress<GcideA12CrossLinkProgress>?, CancellationToken, Task<GcideA12CrossLinkResult>>? OnCrossLinkGcideVocabulary { get; set; }
         public Func<string, RcRunOptionsDto, IProgress<InferenceStreamUpdateDto>?, CancellationToken, Task<QueryAnswerResultDto>>? OnRunRc { get; set; }
         public Func<string, DirectPromptOptionsDto, IProgress<InferenceStreamUpdateDto>?, CancellationToken, Task<QueryAnswerResultDto>>? OnRunDirectPrompt { get; set; }
         public Func<int, int, CancellationToken, Task<VisualizerSnapshotDto>>? OnBuildGraphSnapshot { get; set; }
+        public Func<CancellationToken, Task<IReadOnlyList<TensorStatistics>>>? OnGetLoadedModelTensorStatistics { get; set; }
+        public Func<int, int, double, CancellationToken, Task<IReadOnlyList<VisualizerTokenSimilarityDto>>>? OnGetLoadedModelTokenSimilarities { get; set; }
+        public Func<int, CancellationToken, Task<IReadOnlyList<ProjectionNorm>>>? OnGetLoadedModelTokenProjectionNorms { get; set; }
 
         public List<VisualizerNodeDto> MockSnapshotNodes { get; } = new()
         {
@@ -60,6 +68,8 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
                 Guid.Parse("bbbbbbbb-2222-2222-2222-222222222222"),
                 false, "ContainsWord", 0.7, "Sentence: Node2", 0, 0, 1, "Sentence:untrusted")
         };
+
+        public Dictionary<string, int> MockPersistedClusterCounts { get; } = new(StringComparer.Ordinal);
 
         public List<VisualizerLinkDto> MockSnapshotLinks { get; } = new()
         {
@@ -170,6 +180,12 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
         public Task<DiskStoreDiagnosticsDto> GetDiagnosticsAsync(CancellationToken cancellationToken = default)
         {
             return Task.FromResult(new DiskStoreDiagnosticsDto(16, 500, 120, 10, null, StorageMode, 4, "C:\\store"));
+        }
+
+        public Task<IReadOnlyDictionary<string, int>> GetPersistedClusterCountsAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<IReadOnlyDictionary<string, int>>(
+                new Dictionary<string, int>(MockPersistedClusterCounts, StringComparer.Ordinal));
         }
 
         public Task<ImportProgressDto> IngestFileTextAsync(
@@ -314,6 +330,35 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
             return Task.CompletedTask;
         }
 
+        public Task<A12VocabImportResult> ImportLoadedModelVocabularyAsync(
+            IProgress<A12VocabImportProgress>? progress = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (OnImportLoadedModelVocabulary is not null)
+            {
+                return OnImportLoadedModelVocabulary(progress, cancellationToken);
+            }
+
+            return Task.FromResult(new A12VocabImportResult(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                tokenCount: 0, tokensAdded: 0, tokensReused: 0, mergeCount: 0,
+                linksAdded: 0, linksSkipped: 0, tokenWordIds: new Dictionary<int, Guid>()));
+        }
+
+        public Task<GcideA12CrossLinkResult> CrossLinkGcideVocabularyAsync(
+            IProgress<GcideA12CrossLinkProgress>? progress = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (OnCrossLinkGcideVocabulary is not null)
+            {
+                return OnCrossLinkGcideVocabulary(progress, cancellationToken);
+            }
+            return Task.FromResult(new GcideA12CrossLinkResult(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                Guid.NewGuid(), 0, 0, 0, 0, 0, 0, 0));
+        }
+
         public void UnloadModelWeights()
         {
             IsModelLoaded = false;
@@ -443,6 +488,40 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
                 MockSnapshotLinks.Count(link => !link.IsVisualOnly),
                 1,
                 MockSnapshotLayout));
+        }
+
+        public Task<IReadOnlyList<TensorStatistics>> GetLoadedModelTensorStatisticsAsync(
+            CancellationToken cancellationToken = default)
+        {
+            if (OnGetLoadedModelTensorStatistics is not null)
+            {
+                return OnGetLoadedModelTensorStatistics(cancellationToken);
+            }
+            return Task.FromResult<IReadOnlyList<TensorStatistics>>(Array.Empty<TensorStatistics>());
+        }
+
+        public Task<IReadOnlyList<VisualizerTokenSimilarityDto>> GetLoadedModelTokenSimilaritiesAsync(
+            int tokenId,
+            int topK,
+            double minimumCosine,
+            CancellationToken cancellationToken = default)
+        {
+            if (OnGetLoadedModelTokenSimilarities is not null)
+            {
+                return OnGetLoadedModelTokenSimilarities(tokenId, topK, minimumCosine, cancellationToken);
+            }
+            return Task.FromResult<IReadOnlyList<VisualizerTokenSimilarityDto>>(Array.Empty<VisualizerTokenSimilarityDto>());
+        }
+
+        public Task<IReadOnlyList<ProjectionNorm>> GetLoadedModelTokenProjectionNormsAsync(
+            int tokenId,
+            CancellationToken cancellationToken = default)
+        {
+            if (OnGetLoadedModelTokenProjectionNorms is not null)
+            {
+                return OnGetLoadedModelTokenProjectionNorms(tokenId, cancellationToken);
+            }
+            return Task.FromResult<IReadOnlyList<ProjectionNorm>>(Array.Empty<ProjectionNorm>());
         }
 
         // Staging review test doubles. These members intentionally model only the Step 9 service surface.

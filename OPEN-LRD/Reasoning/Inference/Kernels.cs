@@ -286,6 +286,17 @@ namespace OPEN_LRD.Reasoning.Inference
             if (r0 >= r1) return;
             QMat m = current!;
             int cols = m.Cols;
+            if (batch == 1)
+            {
+                // Single-input decode: one dot per row. The four-input kernel would compute the same product
+                // four times because every input slot points at the same vector.
+                ReadOnlySpan<float> x0 = inBuf.AsSpan(0, cols);
+                for (int r = r0; r < r1; r++)
+                {
+                    outBuf[r] = Kernels.DotRowAvx2(m.Row(r), m.RowScales(r), x0);
+                }
+                return;
+            }
             for (int r = r0; r < r1; r++)
             {
                 ReadOnlySpan<sbyte> row = m.Row(r);

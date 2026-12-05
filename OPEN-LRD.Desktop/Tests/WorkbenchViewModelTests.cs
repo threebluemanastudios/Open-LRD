@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
 using OPEN_LRD.Desktop.Tests.Mocks;
 using OPEN_LRD.Desktop.ViewModels.Workbench;
+using OPEN_LRD.Model_Importer;
 
 namespace OPEN_LRD.Desktop.Tests
 {
@@ -16,6 +17,8 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Run("GraphExplorerViewModel searches nodes, adds link, finds Yen paths, and applies feedback", GraphExplorerAndLinkLearningTest);
             TestHarness.Run("SkillsRunnerViewModel evaluates expressions and dispatches FunctionBox skills", SkillsAndExpressionRunnerTest);
             TestHarness.Run("RcReasoningViewModel trims input, streams live turns, manages .a12/.lora, and handles OutputGate blocks", RcReasoningLifecycleTest);
+            TestHarness.Run("RcReasoningViewModel imports the loaded .a12 vocabulary only into a mutable graph", ImportLoadedVocabularyTest);
+            TestHarness.Run("RcReasoningViewModel auto-syncs vocabulary only when enabled and mutable", AutoSyncVocabularyOnLoadTest);
             TestHarness.Run("DirectPromptViewModel (Tab 4) trims input, shares loaded model state, and runs single-turn prompts", DirectPromptTab4Test);
             TestHarness.Run("Workbench knowledge grounding and tool toggles flow into inference options", KnowledgeGroundingOptionsTest);
             TestHarness.Run("CandidateRankingViewModel filters candidates by confidence", CandidateFilterTest);
@@ -174,6 +177,78 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Assert(!wb.IsBlocked, "Normal direct prompt should not be blocked.");
         }
 
+        private static void ImportLoadedVocabularyTest()
+        {
+            var engine = new MockCoreEngineService { IsInitialized = true, IsModelLoaded = true };
+            var dialog = new MockDialogService();
+            var dispatcher = new ImmediateDispatcherService();
+            var wb = new NlpWorkbenchViewModel(engine, dialog, dispatcher);
+            var command = wb.RcReasoning.ImportVocabularyCommand;
+
+            TestHarness.Assert(command.CanExecute(null), "Import should be enabled when a model and mutable core are available.");
+            A12VocabImportResult expected = new A12VocabImportResult(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                tokenCount: 12, tokensAdded: 10, tokensReused: 2, mergeCount: 7,
+                linksAdded: 14, linksSkipped: 0, tokenWordIds: new Dictionary<int, Guid>());
+            engine.OnImportLoadedModelVocabulary = (progress, cancellationToken) =>
+            {
+                progress?.Report(new A12VocabImportProgress(A12VocabImportPhase.Tokens, 12, 12));
+                return Task.FromResult(expected);
+            };
+
+            command.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.Assert(wb.RcReasoning.StatusMessage.Contains("12 tokens (10 added, 2 reused)", StringComparison.Ordinal),
+                "Import completion should summarize token counts.");
+            TestHarness.Assert(wb.RcReasoning.StatusMessage.Contains("7 merges (14 links added, 0 skipped)", StringComparison.Ordinal),
+                "Import completion should summarize merge-link counts.");
+            TestHarness.Assert(dialog.Errors.Count == 0, "A successful graph import should not report an error.");
+
+            engine.StorageMode = "Disk-Paged Read-Only";
+            engine.RaiseStateChanged();
+            TestHarness.Assert(!command.CanExecute(null), "Import should be disabled for a read-only disk-paged core.");
+
+            engine.StorageMode = "In-Memory Mutable";
+            engine.IsModelLoaded = false;
+            engine.RaiseStateChanged();
+            TestHarness.Assert(!command.CanExecute(null), "Import should be disabled when no model is loaded.");
+        }
+
+        private static void AutoSyncVocabularyOnLoadTest()
+        {
+            var engine = new MockCoreEngineService { IsInitialized = true };
+            var wb = new NlpWorkbenchViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            int importCalls = 0;
+            engine.OnImportLoadedModelVocabulary = (_, _) =>
+            {
+                importCalls++;
+                return Task.FromResult(new A12VocabImportResult(
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                    tokenCount: 2, tokensAdded: 2, tokensReused: 0, mergeCount: 1,
+                    linksAdded: 2, linksSkipped: 0, tokenWordIds: new Dictionary<int, Guid>()));
+            };
+
+            RcReasoningViewModel reasoning = wb.RcReasoning;
+            TestHarness.Assert(!reasoning.AutoSyncVocabularyToGraphOnLoad,
+                "Auto-sync should be opt-in and off by default.");
+            reasoning.ModelFilePath = "tiny.a12";
+            reasoning.LoadModelCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.AssertEqual(0, importCalls, "Loading should not import when auto-sync is off.");
+
+            reasoning.AutoSyncVocabularyToGraphOnLoad = true;
+            reasoning.LoadModelCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.AssertEqual(1, importCalls, "Loading should import once when auto-sync is enabled and core is mutable.");
+            TestHarness.Assert(reasoning.StatusMessage.Contains("auto-sync imported 2 tokens", StringComparison.Ordinal),
+                "Auto-sync completion should report imported token counts.");
+
+            engine.StorageMode = "Disk-Paged Read-Only";
+            reasoning.LoadModelCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.AssertEqual(1, importCalls, "Auto-sync must not attempt mutations in a read-only graph.");
+            TestHarness.Assert(reasoning.StatusMessage.Contains("was skipped because the core is not mutable", StringComparison.Ordinal),
+                "A read-only graph should produce an explicit auto-sync skip message.");
+        }
+
         private static void KnowledgeGroundingOptionsTest()
         {
             var engine = new MockCoreEngineService { IsInitialized = true, IsModelLoaded = true };
@@ -181,10 +256,15 @@ namespace OPEN_LRD.Desktop.Tests
             wb.RcReasoning.GroundWithCoreKnowledge = true;
             wb.RcReasoning.IncludeUntrustedStagedText = true;
             wb.RcReasoning.EnableKnowledgeTools = true;
+            wb.RcReasoning.SelectedPromptTemplateId = "math";
             wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
             TestHarness.Assert(engine.LastRcOptions!.GroundWithCoreKnowledge, "RC grounding toggle must reach the service options.");
             TestHarness.Assert(engine.LastRcOptions.IncludeUntrustedStagedText, "RC staged-text toggle must reach the service options.");
             TestHarness.Assert(engine.LastRcOptions.EnableKnowledgeTools, "RC tool toggle must reach the service options.");
+            TestHarness.Assert(engine.LastRcOptions.PromptTemplateId == "math",
+                "The selected prompt-template id must be recorded in the RC run options.");
+            TestHarness.Assert(wb.RcReasoning.PromptTemplateChoices.Any(choice => choice.Id == "paper" && choice.Category == "word"),
+                "The prompt-template dropdown must expose the registry entries.");
 
             wb.DirectPrompt.GroundWithCoreKnowledge = true;
             wb.DirectPrompt.IncludeUntrustedStagedText = true;

@@ -5,6 +5,8 @@ using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
 using OPEN_LRD.Desktop.Mvvm;
 using OPEN_LRD.Desktop.Services;
+using OPEN_LRD.Model_Importer;
+using OPEN_LRD.Reasoning;
 
 namespace OPEN_LRD.Desktop.ViewModels.Workbench
 {
@@ -12,12 +14,13 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
     /// ViewModel for Tab 3 (strictly RcDecoder-only): .a12 WeightFile + .lora management,
     /// multi-turn Reasoning Cache (I_R / I_S) execution with live token &amp; turn streaming, and StageRcAnswer.
     /// </summary>
-    public class RcReasoningViewModel : ObservableObject
+    public class RcReasoningViewModel : ObservableObject, IDisposable
     {
         private readonly ICoreEngineService engineService;
         private readonly IDialogService dialogService;
         private readonly IDispatcherService dispatcherService;
         private readonly SessionHistoryViewModel sessionHistory;
+        private readonly Action engineStateChangedHandler;
 
         private string modelFilePath = string.Empty;
         private string loraFilePath = string.Empty;
@@ -27,7 +30,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
         private string reasoningLimitText = "128";
         private string summaryLimitText = "64";
         private string seedText = "1";
+        private string selectedPromptTemplateId = "paper";
         private bool autoStageAnswer;
+        private bool autoSyncVocabularyToGraphOnLoad;
         private bool groundWithCoreKnowledge;
         private bool includeUntrustedStagedText;
         private bool enableKnowledgeTools;
@@ -116,11 +121,32 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             set => SetProperty(ref seedText, value);
         }
 
+        /// <summary>Gets the selectable prompt templates, in registry order.</summary>
+        public IReadOnlyList<PromptTemplateChoiceDto> PromptTemplateChoices { get; } =
+            PromptTemplates.All.Select(entry => new PromptTemplateChoiceDto(
+                entry.Id,
+                $"{entry.Category}: {entry.Id} ({entry.Version})",
+                entry.Category)).ToArray();
+
+        /// <summary>Gets or sets the selected prompt-template id recorded in the RC run options.</summary>
+        public string SelectedPromptTemplateId
+        {
+            get => selectedPromptTemplateId;
+            set => SetProperty(ref selectedPromptTemplateId, value);
+        }
+
         /// <summary>Gets or sets whether a final \boxed{} answer is automatically staged into Core.</summary>
         public bool AutoStageAnswer
         {
             get => autoStageAnswer;
             set => SetProperty(ref autoStageAnswer, value);
+        }
+
+        /// <summary>Gets or sets whether loading a model also imports its vocabulary into the mutable graph for this Workbench session.</summary>
+        public bool AutoSyncVocabularyToGraphOnLoad
+        {
+            get => autoSyncVocabularyToGraphOnLoad;
+            set => SetProperty(ref autoSyncVocabularyToGraphOnLoad, value);
         }
 
         /// <summary>Gets or sets whether trusted core context is retrieved before the run.</summary>
@@ -170,6 +196,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
         /// <summary>Gets command to load the .a12 model file.</summary>
         public AsyncRelayCommand LoadModelCommand { get; }
 
+        /// <summary>Gets command to import the loaded model vocabulary and BPE merges into the trusted graph.</summary>
+        public AsyncRelayCommand ImportVocabularyCommand { get; }
+
         /// <summary>Gets command to unload the .a12 model file.</summary>
         public RelayCommand UnloadModelCommand { get; }
 
@@ -207,6 +236,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             }, () => !IsBusy);
 
             LoadModelCommand = new AsyncRelayCommand(LoadModelAsync, () => !IsBusy && !string.IsNullOrWhiteSpace(ModelFilePath));
+            ImportVocabularyCommand = new AsyncRelayCommand(
+                ImportVocabularyAsync,
+                () => !IsBusy && engineService.IsModelLoaded && engineService.IsMutableStorage);
             UnloadModelCommand = new RelayCommand(UnloadModel, () => !IsBusy && engineService.IsModelLoaded);
 
             BrowseLoraCommand = new RelayCommand(() =>
@@ -222,7 +254,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             StageLastAnswerCommand = new AsyncRelayCommand(StageLastAnswerAsync, () => !IsBusy && lastSessionId.HasValue && !string.IsNullOrWhiteSpace(lastExtractedAnswer));
 
             ModelStatus = engineService.LoadedModelSummary;
-            this.engineService.StateChanged += () =>
+            engineStateChangedHandler = () =>
             {
                 dispatcherService.Invoke(() =>
                 {
@@ -230,12 +262,21 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
                     NotifyCommands();
                 });
             };
+            this.engineService.StateChanged += engineStateChangedHandler;
+        }
+
+        /// <summary>Detaches service event handlers when the Workbench closes.</summary>
+        public void Dispose()
+        {
+            engineService.StateChanged -= engineStateChangedHandler;
+            GC.SuppressFinalize(this);
         }
 
         private void NotifyCommands()
         {
             BrowseModelCommand?.RaiseCanExecuteChanged();
             LoadModelCommand?.RaiseCanExecuteChanged();
+            ImportVocabularyCommand?.RaiseCanExecuteChanged();
             UnloadModelCommand?.RaiseCanExecuteChanged();
             BrowseLoraCommand?.RaiseCanExecuteChanged();
             AttachLoraCommand?.RaiseCanExecuteChanged();
@@ -252,7 +293,39 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             {
                 await engineService.LoadModelWeightsAsync(ModelFilePath.Trim(), cancellationToken);
                 ModelStatus = engineService.LoadedModelSummary;
-                StatusMessage = $"Loaded {ModelStatus} (weights & BPE vocab reside in inference memory; stage RC answers to add graph nodes).";
+                if (!AutoSyncVocabularyToGraphOnLoad)
+                {
+                    StatusMessage = $"Loaded {ModelStatus} (weights & BPE vocab reside in inference memory; stage RC answers to add graph nodes).";
+                    return;
+                }
+
+                if (!engineService.IsMutableStorage)
+                {
+                    StatusMessage = $"Loaded {ModelStatus}; vocabulary auto-sync was skipped because the core is not mutable.";
+                    return;
+                }
+
+                StatusMessage = $"Loaded {ModelStatus}; auto-syncing vocabulary and BPE merges...";
+                bool autoSyncActive = true;
+                try
+                {
+                    A12VocabImportResult result = await engineService.ImportLoadedModelVocabularyAsync(
+                        CreateVocabularyProgress(() => autoSyncActive), cancellationToken);
+                    autoSyncActive = false;
+                    StatusMessage = $"Loaded {ModelStatus}; auto-sync imported {result.TokensAdded:N0} tokens and " +
+                                    $"added {result.LinksAdded:N0} merge links ({result.LinksSkipped:N0} reused/skipped).";
+                }
+                catch (OperationCanceledException)
+                {
+                    autoSyncActive = false;
+                    StatusMessage = $"Loaded {ModelStatus}; vocabulary auto-sync was cancelled and can be rerun safely.";
+                }
+                catch (Exception ex)
+                {
+                    autoSyncActive = false;
+                    StatusMessage = $"Loaded {ModelStatus}, but vocabulary auto-sync failed: {ex.Message}";
+                    dialogService.ShowError(StatusMessage);
+                }
             }
             catch (Exception ex)
             {
@@ -271,6 +344,57 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             ModelStatus = engineService.LoadedModelSummary;
             StatusMessage = "Model unloaded.";
             NotifyCommands();
+        }
+
+        private async Task ImportVocabularyAsync(CancellationToken cancellationToken)
+        {
+            IsBusy = true;
+            StatusMessage = "Importing loaded .a12 vocabulary and BPE merges into the trusted graph...";
+            bool activeOperation = true;
+            try
+            {
+                A12VocabImportResult result = await engineService.ImportLoadedModelVocabularyAsync(
+                    CreateVocabularyProgress(() => activeOperation), cancellationToken);
+                activeOperation = false;
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    StatusMessage = $"Vocabulary import complete: {result.TokenCount:N0} tokens " +
+                                    $"({result.TokensAdded:N0} added, {result.TokensReused:N0} reused), " +
+                                    $"{result.MergeCount:N0} merges ({result.LinksAdded:N0} links added, " +
+                                    $"{result.LinksSkipped:N0} skipped).";
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                activeOperation = false;
+                StatusMessage = "Vocabulary import cancelled; completed graph additions remain and a rerun is safe.";
+                throw;
+            }
+            catch (Exception ex)
+            {
+                activeOperation = false;
+                StatusMessage = $"Vocabulary import failed: {ex.Message}";
+                dialogService.ShowError(StatusMessage);
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private IProgress<A12VocabImportProgress> CreateVocabularyProgress(Func<bool>? isActive = null)
+        {
+            return new Progress<A12VocabImportProgress>(report =>
+            {
+                dispatcherService.Invoke(() =>
+                {
+                    if (isActive is null || isActive())
+                    {
+                        string total = report.Total > 0 ? $"/{report.Total:N0}" : string.Empty;
+                        StatusMessage = $"Importing {report.Phase}: {report.Completed:N0}{total}...";
+                    }
+                });
+            });
         }
 
         private async Task AttachLoraAsync(CancellationToken cancellationToken)
@@ -357,7 +481,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             try
             {
                 var opts = new RcRunOptionsDto(maxTurns, hR, hS, 0.7, 0.8, seed, AutoStageAnswer,
-                    GroundWithCoreKnowledge, IncludeUntrustedStagedText, EnableKnowledgeTools);
+                    GroundWithCoreKnowledge, IncludeUntrustedStagedText, EnableKnowledgeTools, SelectedPromptTemplateId);
                 var result = await engineService.RunRcInferenceAsync(trimmedProblem, opts, progress, cancellationToken);
                 activeRun = false;
                 await dispatcherService.InvokeAsync(() =>

@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
+using OPEN_LRD.Gcide_Importer;
+using OPEN_LRD.Model_Importer;
+using OPEN_LRD.Reasoning.Inference;
 
 namespace OPEN_LRD.Desktop.Services
 {
@@ -93,6 +96,10 @@ namespace OPEN_LRD.Desktop.Services
         /// <summary>Retrieves disk store cache and 16-partition diagnostics.</summary>
         Task<DiskStoreDiagnosticsDto> GetDiagnosticsAsync(CancellationToken cancellationToken = default);
 
+        /// <summary>Counts persisted node presentations by cluster key across the full attached store.</summary>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        Task<IReadOnlyDictionary<string, int>> GetPersistedClusterCountsAsync(CancellationToken cancellationToken = default);
+
         /// <summary>Ingests a file with chunk-by-chunk progress reporting, conversation registration, and cooperative cancellation.</summary>
         Task<ImportProgressDto> IngestFileTextAsync(
             string filePath,
@@ -165,6 +172,16 @@ namespace OPEN_LRD.Desktop.Services
         /// <summary>Loads a quantized .a12 model file for local RcDecoder inference.</summary>
         Task LoadModelWeightsAsync(string a12FilePath, CancellationToken cancellationToken = default);
 
+        /// <summary>Imports the currently loaded .a12 model vocabulary and BPE merges into the mutable trusted graph.</summary>
+        Task<A12VocabImportResult> ImportLoadedModelVocabularyAsync(
+            IProgress<A12VocabImportProgress>? progress = null,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Cross-links trusted GCIDE words in the mutable graph to the loaded .a12 vocabulary.</summary>
+        Task<GcideA12CrossLinkResult> CrossLinkGcideVocabularyAsync(
+            IProgress<GcideA12CrossLinkProgress>? progress = null,
+            CancellationToken cancellationToken = default);
+
         /// <summary>Unloads the currently loaded .a12 model and releases memory.</summary>
         void UnloadModelWeights();
 
@@ -198,6 +215,22 @@ namespace OPEN_LRD.Desktop.Services
         Task<VisualizerSnapshotDto> BuildGraphSnapshotAsync(
             int maxNodes = 5000,
             int maxLinks = 15000,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Gets cached tensor and layer statistics for the currently loaded model.</summary>
+        Task<IReadOnlyList<TensorStatistics>> GetLoadedModelTensorStatisticsAsync(
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Finds top-K embedding neighbors for one token in the currently loaded model.</summary>
+        Task<IReadOnlyList<VisualizerTokenSimilarityDto>> GetLoadedModelTokenSimilaritiesAsync(
+            int tokenId,
+            int topK,
+            double minimumCosine,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Projects one loaded vocabulary token through the model's attention and FFN layer matrices.</summary>
+        Task<IReadOnlyList<ProjectionNorm>> GetLoadedModelTokenProjectionNormsAsync(
+            int tokenId,
             CancellationToken cancellationToken = default);
 
         /// <summary>Returns staged sentence, word, and symbol browser rows with readiness diagnostics.</summary>

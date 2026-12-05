@@ -66,9 +66,21 @@
     <Compile Include="../OPEN-LRD/Reasoning/Tools/ToolCallProtocol.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Tools/ToolRunner.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/PromptTemplate.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/PromptTemplates.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Normalize.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/RopeSpec.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/VocabData.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/WeightFile.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Inference/ModelWeightInspector.cs" />
+    <Compile Include="../OPEN-LRD/Model_Importer/A12DeterministicIds.cs" />
+    <Compile Include="../OPEN-LRD/Model_Importer/A12VocabImporter.cs" />
+    <Compile Include="../OPEN-LRD/Model_Importer/A12ImportFacade.cs" />
+    <Compile Include="../OPEN-LRD/Gcide_Importer/GcideA12CrossLinker.cs" />
+    <Compile Include="../OPEN-LRD/Gcide_Importer/GcidePartOfSpeechMapper.cs" />
+    <Compile Include="../OPEN-LRD/Gcide_Importer/GcideEntryParser.cs" />
+    <Compile Include="../OPEN-LRD/Gcide_Importer/GcideImportPipeline.cs" />
+    <Compile Include="../OPEN-LRD/Gcide_Importer/GcideCorpusReader.cs" />
+    <Compile Include="../OPEN-LRD/Gcide_Importer/GcideImportFacade.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/ByteLevelTokenizer.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/LoraAdapter.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/RcPromptTexts.cs" />
@@ -109,6 +121,14 @@
     <Compile Include="../OPEN-LRD/Reasoning/Inference/PrefixCache.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/KvPaging.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/BatchDecoder.cs" />
+    <Compile Include="../tools/Shared/IncrementalReference.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Training/AdamW.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Training/LoraParameters.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Training/TrainingMath.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Training/TrainingModel.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Training/TrainingCheckpoint.cs" />
+    <Compile Include="../tools/QualityGate/C9Items.cs" />
+    <Compile Include="../tools/QualityGate/C9Scoring.cs" />
   </ItemGroup>
 
   <ItemGroup>

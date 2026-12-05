@@ -143,6 +143,66 @@ namespace OPEN_LRD.Reasoning.Inference
             }
         }
 
+        /// <summary>
+        /// Returns the exact GPT-2 byte-unicode key stored for a token, without decoding it. This keeps the raw BPE
+        /// form (for example <c>"Ġcat"</c>) available so callers can distinguish a leading-space token from the
+        /// unsuffixed <c>"cat"</c> token.
+        /// </summary>
+        /// <param name="tokenId">Token id in the vocabulary.</param>
+        /// <returns>The raw token string exactly as stored in the vocabulary.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">The id is outside the vocabulary.</exception>
+        public string RawToken(int tokenId)
+        {
+            if ((uint)tokenId >= (uint)vocab.Tokens.Count) throw new ArgumentOutOfRangeException(nameof(tokenId), $"Token id {tokenId} is outside the vocabulary.");
+            return vocab.Tokens[tokenId];
+        }
+
+        /// <summary>
+        /// Decodes one token to readable text. When the token's bytes are not a complete UTF-8 sequence (a byte-level
+        /// or partial-multibyte token), returns a deterministic byte-hex form such as <c>&lt;0xE2 0x80&gt;</c> instead
+        /// of throwing or emitting replacement characters.
+        /// </summary>
+        /// <param name="tokenId">Token id in the vocabulary.</param>
+        /// <returns>The decoded text, the empty string for an empty token, or the byte-hex fallback.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">The id is outside the vocabulary.</exception>
+        public string DecodeSingleToken(int tokenId)
+        {
+            string raw = RawToken(tokenId);
+            if (raw.Length == 0) return string.Empty;
+            var bytes = new List<byte>(raw.Length);
+            foreach (char c in raw)
+            {
+                if (CharToByte.TryGetValue(c, out byte b)) bytes.Add(b);
+                else foreach (byte u in Encoding.UTF8.GetBytes(c.ToString())) bytes.Add(u);
+            }
+            byte[] buffer = bytes.ToArray();
+            try
+            {
+                return StrictUtf8.GetString(buffer);
+            }
+            catch (DecoderFallbackException)
+            {
+                return ByteHex(buffer);
+            }
+        }
+
+        private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+        private static string ByteHex(ReadOnlySpan<byte> bytes)
+        {
+            if (bytes.Length == 0) return string.Empty;
+            var sb = new StringBuilder(2 + bytes.Length * 5);
+            sb.Append('<');
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                if (i > 0) sb.Append(' ');
+                sb.Append("0x");
+                sb.Append(bytes[i].ToString("X2", System.Globalization.CultureInfo.InvariantCulture));
+            }
+            sb.Append('>');
+            return sb.ToString();
+        }
+
         /// <inheritdoc />
         public string Decode(IReadOnlyList<int> tokens)
         {

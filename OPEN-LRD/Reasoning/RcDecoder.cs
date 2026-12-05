@@ -47,7 +47,7 @@ namespace OPEN_LRD.Reasoning
             if (maxTurns < 1) throw new ArgumentOutOfRangeException(nameof(maxTurns));
             if (reasoningTokenLimit < 1) throw new ArgumentOutOfRangeException(nameof(reasoningTokenLimit));
             if (summaryTokenLimit < 1) throw new ArgumentOutOfRangeException(nameof(summaryTokenLimit));
-            if (!double.IsFinite(temperature) || temperature <= 0.0) throw new ArgumentOutOfRangeException(nameof(temperature));
+            if (!double.IsFinite(temperature) || temperature < 0.0) throw new ArgumentOutOfRangeException(nameof(temperature));
             if (!double.IsFinite(topP) || topP <= 0.0 || topP > 1.0) throw new ArgumentOutOfRangeException(nameof(topP));
             MaxTurns = maxTurns;
             ReasoningTokenLimit = reasoningTokenLimit;

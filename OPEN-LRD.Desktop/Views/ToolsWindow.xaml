@@ -19,6 +19,7 @@
     <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="190" />
         </Grid.RowDefinitions>
@@ -96,7 +97,58 @@
         </Border>
 
         <!-- Tabs for Tools Workflows -->
-        <TabControl Grid.Row="1" Margin="0,0,0,14">
+        <Border Grid.Row="1"
+                Background="#27272A"
+                BorderBrush="#3F3F46"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="10"
+                Margin="0,0,0,14">
+            <DockPanel>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                    <Button Command="{Binding ImportVocabularyCommand}"
+                            Content="Import .a12 Vocab &amp; Merges"
+                            ToolTip="Import the loaded model's vocabulary and BPE merges into the mutable trusted graph."
+                            Padding="10,5"
+                            Margin="0,0,6,0" />
+                    <Button Command="{Binding ImportVocabularyCommand.CancelCommand}"
+                            Content="Cancel Import"
+                            Padding="10,5"
+                            Margin="0,0,12,0" />
+                    <Button Command="{Binding CrossLinkGcideCommand}"
+                            Content="Cross-link GCIDE"
+                            ToolTip="Cross-link trusted GCIDE words to the loaded .a12 vocabulary."
+                            Padding="10,5"
+                            Margin="0,0,6,0" />
+                    <Button Command="{Binding CrossLinkGcideCommand.CancelCommand}"
+                            Content="Cancel Cross-link"
+                            Padding="10,5"
+                            Margin="0,0,12,0" />
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="{Binding VocabularyImportStatus}"
+                               Foreground="#38BDF8"
+                               TextWrapping="Wrap" />
+                    <ProgressBar Height="5"
+                                 Margin="0,4,0,8"
+                                 Minimum="0" Maximum="100"
+                                 Value="{Binding VocabularyImportProgressPercent, Mode=OneWay}"
+                                 IsIndeterminate="{Binding VocabularyImportIsIndeterminate}"
+                                 Visibility="{Binding IsVocabularyImportBusy, Converter={StaticResource BoolToVisibilityConverter}}" />
+                    <TextBlock Text="{Binding CrossLinkStatus}"
+                               Foreground="#38BDF8"
+                               TextWrapping="Wrap" />
+                    <ProgressBar Height="5"
+                                 Margin="0,4,0,0"
+                                 Minimum="0" Maximum="100"
+                                 Value="{Binding CrossLinkProgressPercent, Mode=OneWay}"
+                                 IsIndeterminate="{Binding CrossLinkIsIndeterminate}"
+                                 Visibility="{Binding IsCrossLinkBusy, Converter={StaticResource BoolToVisibilityConverter}}" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <TabControl Grid.Row="2" Margin="0,0,0,14">
 
             <!-- Tab 1: File & Data Ingestion -->
             <TabItem Header="File Ingestion">
@@ -368,6 +420,7 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
@@ -402,13 +455,24 @@
                         <Button Command="{Binding RefreshDiagnosticsCommand}" Content="Refresh Diag" Margin="0,0,8,8" />
                     </WrapPanel>
 
+                    <!-- Operation Progress -->
+                    <StackPanel Grid.Row="3" Margin="0,0,0,10">
+                        <TextBlock Text="{Binding OperationStatus}" Foreground="#38BDF8" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <ProgressBar Height="8"
+                                     Margin="0,6,0,0"
+                                     Minimum="0" Maximum="100"
+                                     Value="{Binding OperationProgressPercent, Mode=OneWay}"
+                                     IsIndeterminate="{Binding IsOperationIndeterminate}"
+                                     Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibilityConverter}}" />
+                    </StackPanel>
+
                     <!-- Diagnostics Summary Banner -->
-                    <Border Grid.Row="3" Background="#121214" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10">
+                    <Border Grid.Row="4" Background="#121214" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10">
                         <TextBlock Text="{Binding DiagnosticsSummary}" Foreground="#FACC15" FontWeight="SemiBold" TextWrapping="Wrap" />
                     </Border>
 
                     <!-- 16-Partition Diagnostics Grid -->
-                    <DataGrid Grid.Row="4"
+                    <DataGrid Grid.Row="5"
                               ItemsSource="{Binding Partitions}"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
@@ -430,7 +494,7 @@
         </TabControl>
 
         <!-- Status Log Box (Bottom) -->
-        <Border Grid.Row="2"
+        <Border Grid.Row="3"
                 Background="#121214"
                 BorderBrush="#3F3F46"
                 BorderThickness="1"

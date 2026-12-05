@@ -307,6 +307,10 @@
                         <TextBox Text="{Binding ModelFilePath, UpdateSourceTrigger=PropertyChanged}" Width="220" Margin="0,0,6,0" />
                         <Button Command="{Binding BrowseModelCommand}" Content="Browse..." Padding="10,5" Margin="0,0,6,0" />
                         <Button Command="{Binding LoadModelCommand}" Style="{DynamicResource PrimaryButtonStyle}" Content="Load .a12" Padding="12,5" Margin="0,0,6,0" />
+                        <Button Command="{Binding LoadModelCommand.CancelCommand}" Content="Cancel Load/Sync" Padding="10,5" Margin="0,0,6,0" />
+                        <Button Command="{Binding ImportVocabularyCommand}" Content="Import .a12 Vocab &amp; Merges" ToolTip="Import the loaded model's vocabulary and BPE merges into the mutable trusted graph." Padding="10,5" Margin="0,0,6,0" />
+                        <Button Command="{Binding ImportVocabularyCommand.CancelCommand}" Content="Cancel Import" Padding="10,5" Margin="0,0,6,0" />
+                        <CheckBox IsChecked="{Binding AutoSyncVocabularyToGraphOnLoad}" Content="Auto-sync vocab on load" VerticalAlignment="Center" Margin="0,0,8,0" />
                         <Button Command="{Binding UnloadModelCommand}" Content="Unload" Padding="10,5" Margin="0,0,16,0" />
 
                         <TextBlock Text="LoRA:" VerticalAlignment="Center" Margin="0,0,6,0" />
@@ -328,6 +332,9 @@
                         <TextBox Text="{Binding SummaryLimitText, UpdateSourceTrigger=PropertyChanged}" Width="55" Margin="0,0,12,0" />
                         <TextBlock Text="Seed:" VerticalAlignment="Center" Margin="0,0,6,0" />
                         <TextBox Text="{Binding SeedText, UpdateSourceTrigger=PropertyChanged}" Width="55" Margin="0,0,14,0" />
+                        <TextBlock Text="Template:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <ComboBox ItemsSource="{Binding PromptTemplateChoices}" SelectedValuePath="Id" DisplayMemberPath="DisplayName"
+                                  SelectedValue="{Binding SelectedPromptTemplateId}" Width="210" Margin="0,0,14,0" VerticalAlignment="Center" />
                         <CheckBox IsChecked="{Binding AutoStageAnswer}" Content="Auto-stage \boxed{} answer" VerticalAlignment="Center" Margin="0,0,12,0" />
                         <CheckBox IsChecked="{Binding GroundWithCoreKnowledge}" Content="Ground with Core Knowledge (Pre-Turn RAG)" VerticalAlignment="Center" Margin="0,0,12,0" />
                         <CheckBox IsChecked="{Binding IncludeUntrustedStagedText}" IsEnabled="{Binding GroundWithCoreKnowledge}" Content="Include Untrusted Staged Text" VerticalAlignment="Center" Margin="0,0,12,0" />

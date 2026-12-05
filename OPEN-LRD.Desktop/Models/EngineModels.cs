@@ -153,7 +153,11 @@ namespace OPEN_LRD.Desktop.Models
         bool AutoStageBoxedAnswer = false,
         bool GroundWithCoreKnowledge = false,
         bool IncludeUntrustedStagedText = false,
-        bool EnableKnowledgeTools = false);
+        bool EnableKnowledgeTools = false,
+        string PromptTemplateId = "paper");
+
+    /// <summary>One selectable prompt-template entry for the RC category dropdown.</summary>
+    public sealed record PromptTemplateChoiceDto(string Id, string DisplayName, string Category);
 
     /// <summary>Configuration for a Direct Single-Turn general prompt run.</summary>
     public sealed record DirectPromptOptionsDto(
@@ -214,7 +218,19 @@ namespace OPEN_LRD.Desktop.Models
         int VerifiedReferences = 0,
         int InvalidReferences = 0,
         int IncidentLinkCount = 0,
-        string LayoutBucketKey = "");
+        string LayoutBucketKey = "",
+        string? PartOfSpeech = null,
+        bool IsVirtual = false,
+        int? ModelTokenId = null,
+        string? ClusterKey = null);
+
+    /// <summary>Cosine-neighbor data for one loaded-model vocabulary token.</summary>
+    public sealed record VisualizerTokenSimilarityDto(
+        int TokenId,
+        Guid WordId,
+        string RawToken,
+        string DecodedToken,
+        float Cosine);
 
     /// <summary>Link presentation and provenance metadata for the 3D visualizer and parameter search.</summary>
     public sealed record VisualizerLinkDto(
@@ -242,6 +258,37 @@ namespace OPEN_LRD.Desktop.Models
         double CenterY,
         double CenterZ,
         double Radius);
+
+    /// <summary>Render and picking data for one persisted sub-cluster hub sphere.</summary>
+    public sealed record VisualizerSubClusterSphereDto(
+        string FocusKey,
+        string ParentBucketKey,
+        string ClusterKey,
+        int NodeCount,
+        double CenterX,
+        double CenterY,
+        double CenterZ,
+        double Radius,
+        int PaletteIndex);
+
+    /// <summary>Macro-overview badge metadata for one primary layout bucket.</summary>
+    public sealed record VisualizerMacroHubBadgeDto(
+        string BucketKey,
+        string TargetKind,
+        bool IsTrusted,
+        int LoadedNodeCount,
+        int InterClusterLinkCount,
+        double CenterX,
+        double CenterY,
+        double CenterZ);
+
+    /// <summary>Aggregated count and confidence for links connecting two primary layout buckets.</summary>
+    public sealed record VisualizerAggregatedInterClusterLinkDto(
+        string SourceBucketKey,
+        string TargetBucketKey,
+        int LinkCount,
+        double AggregateConfidence);
+
 
     /// <summary>Virtual star-layout geometry for the optional visualizer overlay.</summary>
     public sealed record VisualizerLayoutDto(

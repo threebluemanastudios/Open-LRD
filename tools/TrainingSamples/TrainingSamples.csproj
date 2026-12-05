@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="../QualityGate/C9Scoring.cs" />
+    <Compile Include="../../OPEN-LRD/Reasoning/Inference/*.cs" />
+    <Compile Include="../../OPEN-LRD/Foundations/SeededRandom.cs" />
+    <Compile Include="../../OPEN-LRD/Reasoning/Normalize.cs" />
+    <Compile Include="../../OPEN-LRD/Reasoning/PromptTemplate.cs" />
+    <Compile Include="../../OPEN-LRD/Reasoning/PromptTemplates.cs" />
+    <Compile Include="../../OPEN-LRD/Reasoning/RcPromptTexts.cs" />
+  </ItemGroup>
+
+</Project>

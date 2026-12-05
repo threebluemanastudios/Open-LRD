@@ -10,6 +10,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
 using OPEN_LRD.Foundations;
+using OPEN_LRD.Gcide_Importer;
+using OPEN_LRD.Model_Importer;
 using OPEN_LRD.Persistence;
 using OPEN_LRD.Reasoning;
 using OPEN_LRD.Reasoning.Inference;
@@ -28,6 +30,8 @@ namespace OPEN_LRD.Desktop.Services
     {
         private readonly object modelSync = new();
         private WeightModel? loadedWeightModel;
+        private ModelWeightInspector? loadedModelWeightInspector;
+        private Dictionary<Guid, int>? loadedModelTokenWordIds;
         private OPEN_LRD.Reasoning.Inference.Decoder? loadedDecoder;
         private ByteLevelTokenizer? loadedTokenizer;
         private string? loadedModelPath;
@@ -202,7 +206,7 @@ namespace OPEN_LRD.Desktop.Services
             return new ToolRunner(allowlist);
         }
 
-        private static string BuildEffectivePrompt(string prompt, RcRunOptionsDto options)
+        private static string BuildEffectivePrompt(string prompt, RcRunOptionsDto options, PromptTemplateEntry template)
         {
             var builder = new StringBuilder(prompt);
             if (options.GroundWithCoreKnowledge)
@@ -214,13 +218,10 @@ namespace OPEN_LRD.Desktop.Services
                     builder.Insert(0, "Core knowledge context (trust labels are authoritative):\n" + context + "\n");
                 }
             }
-            if (options.EnableKnowledgeTools)
+            if (options.EnableKnowledgeTools &&
+                !template.ReasoningPrompt.Contains(PromptTemplates.ToolInstruction, StringComparison.Ordinal))
             {
-                builder.Append("\n\nYou may call allowlisted tools by emitting exactly one block per call:\n")
-                    .Append("<tool_call>{\"name\":\"KnowledgeSkills.SearchSentences\",\"args\":{\"query\":\"...\"}}</tool_call>\n")
-                    .Append("Available: KnowledgeSkills.SearchSentences, KnowledgeSkills.GetGroupSentences, ")
-                    .Append("KnowledgeSkills.SearchGraphNodes, KnowledgeSkills.GetNodeLinks, KnowledgeSkills.FindBestGraphPath, ")
-                    .Append("SymbolicSkills.*, and SimSkills.*. Use only each function's registered arguments.");
+                builder.Append("\n\n").Append(PromptTemplates.ToolInstruction);
             }
             return builder.ToString();
         }
@@ -410,6 +411,18 @@ namespace OPEN_LRD.Desktop.Services
                     diag.FormatVersion,
                     diag.StorePath,
                     partitions);
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyDictionary<string, int>> GetPersistedClusterCountsAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.Run<IReadOnlyDictionary<string, int>>(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return IsInitialized
+                    ? Core.GetPersistedClusterCounts()
+                    : new Dictionary<string, int>(StringComparer.Ordinal);
             }, cancellationToken);
         }
 
@@ -1133,12 +1146,155 @@ namespace OPEN_LRD.Desktop.Services
                 lock (modelSync)
                 {
                     loadedWeightModel = wm;
+                    loadedModelWeightInspector = new ModelWeightInspector(wm);
+                    loadedModelTokenWordIds = null;
                     loadedTokenizer = tok;
                     loadedDecoder = dec;
                     loadedModelPath = cleanPath;
                     loadedAdapterPath = null;
                 }
                 NotifyStateChanged();
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<A12VocabImportResult> ImportLoadedModelVocabularyAsync(
+            IProgress<A12VocabImportProgress>? progress = null,
+            CancellationToken cancellationToken = default)
+        {
+            WeightModel model;
+            string modelPath;
+            lock (modelSync)
+            {
+                model = loadedWeightModel ?? throw new InvalidOperationException("Load an .a12 model before importing its vocabulary.");
+                modelPath = loadedModelPath ?? throw new InvalidOperationException("The loaded model path is unavailable.");
+            }
+
+            if (!IsMutableStorage)
+            {
+                throw new InvalidOperationException("Initialize or materialize a mutable in-memory core before importing model vocabulary.");
+            }
+
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                A12VocabImporter importer = new A12VocabImporter(
+                    model.Vocab,
+                    model.FileSha256,
+                    Path.GetFileName(modelPath) ?? "model.a12");
+                A12VocabImportResult result = importer.Import(Core, progress, cancellationToken);
+                lock (modelSync)
+                {
+                    if (ReferenceEquals(loadedWeightModel, model))
+                    {
+                        loadedModelTokenWordIds = result.TokenWordIds.ToDictionary(entry => entry.Value, entry => entry.Key);
+                    }
+                }
+                NotifyStateChanged();
+                return result;
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<GcideA12CrossLinkResult> CrossLinkGcideVocabularyAsync(
+            IProgress<GcideA12CrossLinkProgress>? progress = null,
+            CancellationToken cancellationToken = default)
+        {
+            string modelPath;
+            lock (modelSync)
+            {
+                modelPath = loadedModelPath ?? throw new InvalidOperationException("Load an .a12 model before cross-linking GCIDE words.");
+            }
+            if (!IsMutableStorage)
+            {
+                throw new InvalidOperationException("Initialize or materialize a mutable in-memory core before cross-linking GCIDE words.");
+            }
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                GcideA12CrossLinkResult result = GcideA12CrossLinkFacade.CrossLink(
+                    modelPath, progress: progress, cancellationToken: cancellationToken);
+                NotifyStateChanged();
+                return result;
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<TensorStatistics>> GetLoadedModelTensorStatisticsAsync(
+            CancellationToken cancellationToken = default)
+        {
+            ModelWeightInspector inspector;
+            lock (modelSync)
+            {
+                inspector = loadedModelWeightInspector
+                    ?? throw new InvalidOperationException("Load an .a12 model before inspecting its tensors.");
+            }
+
+            return Task.Run<IReadOnlyList<TensorStatistics>>(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                IReadOnlyList<TensorStatistics> tensors = inspector.Tensors;
+                cancellationToken.ThrowIfCancellationRequested();
+                return tensors;
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<VisualizerTokenSimilarityDto>> GetLoadedModelTokenSimilaritiesAsync(
+            int tokenId,
+            int topK,
+            double minimumCosine,
+            CancellationToken cancellationToken = default)
+        {
+            ModelWeightInspector inspector;
+            WeightModel model;
+            ByteLevelTokenizer tokenizer;
+            lock (modelSync)
+            {
+                inspector = loadedModelWeightInspector
+                    ?? throw new InvalidOperationException("Load an .a12 model before projecting embedding similarities.");
+                model = loadedWeightModel!;
+                tokenizer = loadedTokenizer!;
+            }
+            if (!double.IsFinite(minimumCosine) || minimumCosine < -1.0 || minimumCosine > 1.0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(minimumCosine), "Cosine threshold must be finite and in [-1, 1].");
+            }
+
+            return Task.Run<IReadOnlyList<VisualizerTokenSimilarityDto>>(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                IReadOnlyList<TokenSimilarity> neighbors = inspector.FindSimilarTokens(tokenId, topK, (float)minimumCosine);
+                VisualizerTokenSimilarityDto[] result = neighbors.Select(neighbor => new VisualizerTokenSimilarityDto(
+                    neighbor.TokenId,
+                    A12DeterministicIds.Create(
+                        "token-word", model.FileSha256, neighbor.TokenId.ToString(CultureInfo.InvariantCulture)),
+                    neighbor.Token,
+                    tokenizer.DecodeSingleToken(neighbor.TokenId),
+                    neighbor.Cosine)).ToArray();
+                cancellationToken.ThrowIfCancellationRequested();
+                return result;
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<ProjectionNorm>> GetLoadedModelTokenProjectionNormsAsync(
+            int tokenId,
+            CancellationToken cancellationToken = default)
+        {
+            ModelWeightInspector inspector;
+            lock (modelSync)
+            {
+                inspector = loadedModelWeightInspector
+                    ?? throw new InvalidOperationException("Load an .a12 model before projecting token-to-layer norms.");
+            }
+
+            return Task.Run<IReadOnlyList<ProjectionNorm>>(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                IReadOnlyList<ProjectionNorm> projections = inspector.ProjectionNorms(tokenId);
+                cancellationToken.ThrowIfCancellationRequested();
+                return projections;
             }, cancellationToken);
         }
 
@@ -1152,6 +1308,8 @@ namespace OPEN_LRD.Desktop.Services
                 loadedDecoder = null;
                 loadedTokenizer = null;
                 loadedWeightModel = null;
+                loadedModelWeightInspector = null;
+                loadedModelTokenWordIds = null;
             }
             NotifyStateChanged();
         }
@@ -1173,6 +1331,7 @@ namespace OPEN_LRD.Desktop.Services
                     LoraAdapter adapter = LoraAdapter.Read(cleanPath, loadedWeightModel.FileSha256, loadedWeightModel.Weights.Config);
                     loadedDecoder.AttachAdapter(adapter);
                     loadedAdapterPath = cleanPath;
+                    loadedModelWeightInspector = new ModelWeightInspector(loadedWeightModel, adapter);
                 }
                 NotifyStateChanged();
             }, cancellationToken);
@@ -1185,6 +1344,9 @@ namespace OPEN_LRD.Desktop.Services
             {
                 loadedDecoder?.DetachAdapter();
                 loadedAdapterPath = null;
+                loadedModelWeightInspector = loadedWeightModel is null
+                    ? null
+                    : new ModelWeightInspector(loadedWeightModel);
             }
             NotifyStateChanged();
         }
@@ -1259,9 +1421,21 @@ namespace OPEN_LRD.Desktop.Services
                     TurnSuffix = rcTurnSuffix
                 };
 
-                string effectiveProblem = BuildEffectivePrompt(trimmedProblem, options);
-                ToolRunner? tools = options.EnableKnowledgeTools ? LoadKnowledgeTools() : null;
-                var rc = new RcDecoder(cancellableModel, tokenizer, rcConfig, RcPrompts.Paper, gate, tools);
+                PromptTemplateEntry template;
+                try
+                {
+                    template = PromptTemplates.Get(options.PromptTemplateId);
+                }
+                catch (KeyNotFoundException)
+                {
+                    throw new ArgumentException($"Unknown prompt template id '{options.PromptTemplateId}'.", nameof(options));
+                }
+                string effectiveProblem = BuildEffectivePrompt(trimmedProblem, options, template);
+                bool useTools = options.EnableKnowledgeTools || template.ToolSubset.Count > 0;
+                ToolRunner? tools = useTools ? LoadKnowledgeTools() : null;
+                var prompts = new RcPrompts(template.Version, template.ReasoningPrompt,
+                    template.SummaryPrompt ?? RcPromptTexts.SummaryPrompt);
+                var rc = new RcDecoder(cancellableModel, tokenizer, rcConfig, prompts, gate, tools);
                 var completedBlocks = new List<string>();
                 int emittedTurnIndex = 0;
 
@@ -1695,6 +1869,13 @@ namespace OPEN_LRD.Desktop.Services
                 var presentations = Core.GetNodePresentations();
                 var derivations = Core.GetNodeDerivationSnapshots();
                 var layout = Core.GetNodeLayoutSnapshot(derivations);
+                WeightModel? modelForTokenIds;
+                Dictionary<Guid, int>? tokenIdsByWordId;
+                lock (modelSync)
+                {
+                    modelForTokenIds = loadedWeightModel;
+                    tokenIdsByWordId = loadedModelTokenWordIds;
+                }
                 var nodeList = new List<VisualizerNodeDto>();
                 var labelsById = new Dictionary<Guid, string>();
 
@@ -1708,6 +1889,26 @@ namespace OPEN_LRD.Desktop.Services
                     Guid nodeId = repr.GetNodeID();
                     var node = Core.GetTrustedNode(nodeId) ?? Core.GetUntrustedNode(nodeId);
                     derivations.TryGetValue(nodeId, out var deriv);
+                    string? partOfSpeech = node?.TargetKind == NodeTargetKind.Word
+                        ? Core.GetTrustedWordBox(node.TargetID)?.GetPartOfSpeech()?.ToString()
+                        : null;
+                    int? modelTokenId = null;
+                    if (partOfSpeech == nameof(PartOfSpeech.Model) && modelForTokenIds is not null)
+                    {
+                        if (tokenIdsByWordId is null)
+                        {
+                            tokenIdsByWordId = BuildModelTokenWordIdIndex(modelForTokenIds);
+                            lock (modelSync)
+                            {
+                                if (ReferenceEquals(loadedWeightModel, modelForTokenIds))
+                                {
+                                    loadedModelTokenWordIds ??= tokenIdsByWordId;
+                                    tokenIdsByWordId = loadedModelTokenWordIds;
+                                }
+                            }
+                        }
+                        if (tokenIdsByWordId.TryGetValue(node!.TargetID, out int tokenId)) modelTokenId = tokenId;
+                    }
 
                     uint color = repr.GetColor();
                     byte r = (byte)((color >> 16) & 0xFF);
@@ -1742,7 +1943,10 @@ namespace OPEN_LRD.Desktop.Services
                         VerifiedReferences: node?.GetVerifiedReferences() ?? 0,
                         InvalidReferences: node?.GetInvalidReferences() ?? 0,
                         IncidentLinkCount: deriv?.Links.Count ?? 0,
-                        LayoutBucketKey: layout.NodeBuckets.TryGetValue(nodeId, out string? bucketKey) ? bucketKey : ""));
+                        LayoutBucketKey: layout.NodeBuckets.TryGetValue(nodeId, out string? bucketKey) ? bucketKey : "",
+                        PartOfSpeech: partOfSpeech,
+                        ModelTokenId: modelTokenId,
+                        ClusterKey: repr.GetClusterKey()));
                 }
 
                 var links = new List<VisualizerLinkDto>();
@@ -1853,6 +2057,18 @@ namespace OPEN_LRD.Desktop.Services
                     Core.GetUntrustedNodeCount(),
                     layoutDto);
             }, cancellationToken);
+        }
+
+        private static Dictionary<Guid, int> BuildModelTokenWordIdIndex(WeightModel model)
+        {
+            Dictionary<Guid, int> tokenIdsByWordId = new Dictionary<Guid, int>(model.Vocab.Tokens.Count);
+            for (int tokenId = 0; tokenId < model.Vocab.Tokens.Count; tokenId++)
+            {
+                Guid wordId = A12DeterministicIds.Create(
+                    "token-word", model.FileSha256, tokenId.ToString(CultureInfo.InvariantCulture));
+                tokenIdsByWordId[wordId] = tokenId;
+            }
+            return tokenIdsByWordId;
         }
 
         /// <inheritdoc/>

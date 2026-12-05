@@ -2,14 +2,66 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
 using OPEN_LRD.Desktop.Mvvm;
 using OPEN_LRD.Desktop.Services;
+using OPEN_LRD.Reasoning.Inference;
 
 namespace OPEN_LRD.Desktop.ViewModels.Visualizer
 {
+    /// <summary>One focusable primary layout bucket or persisted sub-cluster in the loaded snapshot.</summary>
+    public sealed class VisualizerClusterFocusOption
+    {
+        /// <summary>Creates a cluster-focus option.</summary>
+        /// <param name="key">Focus option key, or the overview sentinel.</param>
+        /// <param name="loadedNodeCount">Number of nodes in this focus option within the current loaded snapshot.</param>
+        /// <param name="isOverview">True for the all-buckets overview option.</param>
+        /// <param name="parentBucketKey">Primary layout bucket for a persisted sub-cluster.</param>
+        /// <param name="persistedClusterKey">Persisted node-cluster key, when this is a sub-cluster option.</param>
+        public VisualizerClusterFocusOption(
+            string key,
+            int loadedNodeCount,
+            bool isOverview = false,
+            string? parentBucketKey = null,
+            string? persistedClusterKey = null)
+        {
+            Key = key ?? throw new ArgumentNullException(nameof(key));
+            LoadedNodeCount = loadedNodeCount;
+            IsOverview = isOverview;
+            ParentBucketKey = parentBucketKey;
+            PersistedClusterKey = persistedClusterKey;
+        }
+
+        /// <summary>Layout bucket key, or the overview sentinel.</summary>
+        public string Key { get; }
+
+        /// <summary>Number of nodes in this bucket within the current loaded snapshot.</summary>
+        public int LoadedNodeCount { get; }
+
+        /// <summary>True for the all-buckets overview option.</summary>
+        public bool IsOverview { get; }
+
+        /// <summary>Gets whether this option selects a persisted sub-cluster.</summary>
+        public bool IsSubCluster => PersistedClusterKey is not null;
+
+        /// <summary>Gets the parent primary layout bucket for a persisted sub-cluster.</summary>
+        public string? ParentBucketKey { get; }
+
+        /// <summary>Gets the persisted cluster key for a sub-cluster option.</summary>
+        public string? PersistedClusterKey { get; }
+
+        /// <summary>Readable dropdown text with a loaded-snapshot node count.</summary>
+        public string DisplayName => IsOverview
+            ? $"Overview (All Clusters) — {LoadedNodeCount:N0} loaded"
+            : IsSubCluster
+                ? $"{ParentBucketKey} / {PersistedClusterKey} — {LoadedNodeCount:N0} loaded"
+                : $"{Key} — {LoadedNodeCount:N0} loaded";
+    }
+
     /// <summary>
     /// Represents a matched Node or Link returned by parameterized inspection search.
     /// </summary>
@@ -22,21 +74,75 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
 
     /// <summary>
     /// Master ViewModel for the interactive 3D Graph Visualizer, supporting parameterized Node &amp; Link search
-    /// with explicit not-found feedback, unified Node/Link inspection, and 3-slider View Settings
-    /// (Movement Speed, Rotation Speed, and Mesh Scale).
+    /// with explicit not-found feedback, unified Node/Link inspection, and navigation, mesh, cluster-budget, and weight controls.
     /// </summary>
-    public class VisualizerViewModel : ObservableObject
+    public class VisualizerViewModel : ObservableObject, IDisposable
     {
+        private const string StandardViewMode = "Mode 0 — Standard Knowledge Graph";
+        private const string SemanticViewMode = "Mode 1 — Projected Semantic & Layer Links";
+        private const string TensorViewMode = "Mode 2 — Tensor & Layer Architecture + Vocab";
+        private const string TokenViewMode = "Mode 3 — Token-to-Token Links & Weights Only";
+        private const int MaximumRenderedClusterSpheres = 64;
+        private const int MaximumMacroHubBadges = 64;
+        private const int MaximumAggregatedInterClusterLinks = 256;
+        private const int MaximumMacroLandmarks = 32;
+        private const int MaximumModelLayerHubs = 32;
+        private const int MaximumClusterSimilaritySeeds = 8;
+        private const int MaximumClusterAttributionSeeds = 64;
+        private const int MaximumInspectedCrossClusterNeighbors = 32;
+        private const int MaximumVocabularyClusterHubs = 64;
+
         private readonly ICoreEngineService engineService;
         private readonly IDialogService dialogService;
         private readonly IDispatcherService dispatcherService;
         private readonly INavigationService? navigationService;
+        private readonly Action engineStateChangedHandler;
+        private readonly System.ComponentModel.PropertyChangedEventHandler inspectorPropertyChangedHandler;
 
         private readonly List<VisualizerNodeDto> allNodes = new();
+        private readonly Dictionary<Guid, VisualizerNodeDto> allNodeById = new();
         private readonly List<VisualizerLinkDto> allLinks = new();
+        private readonly HashSet<Guid> inspectedCrossClusterNeighborIds = new();
+        private readonly Dictionary<Guid, HashSet<Guid>> inspectedCrossClusterDiscoveryLinks = new();
+        private readonly Dictionary<Guid, HashSet<Guid>> inspectedCrossClusterDiscoveryParents = new();
+        private readonly HashSet<Guid> inspectedCrossClusterLinkIds = new();
+        private readonly List<Guid> inspectedCrossClusterFrontier = new();
+        private readonly List<VisualizerNodeDto> tensorNodes = new();
+        private readonly List<VisualizerLinkDto> tensorLinks = new();
+        private readonly List<VisualizerNodeDto> tensorVocabularyNodes = new();
+        private readonly List<VisualizerLinkDto> tensorVocabularyLinks = new();
+        private readonly List<VisualizerNodeDto> layerProjectionNodes = new();
+        private readonly List<VisualizerLinkDto> layerProjectionLinks = new();
+        private readonly List<VisualizerLinkDto> tokenLayerAttributionLinks = new();
+        private readonly List<VisualizerLinkDto> clusterLayerAttributionLinks = new();
+        private IReadOnlyList<TensorStatistics> layerProjectionStatistics = Array.Empty<TensorStatistics>();
+        private readonly List<VisualizerNodeDto> similarityNodes = new();
+        private readonly List<VisualizerLinkDto> similarityLinks = new();
 
         private string searchText = string.Empty;
         private string targetKindFilter = "All";
+        private string viewMode = StandardViewMode;
+        private bool isTensorProjectionBusy;
+        private string tensorProjectionStatus = "Load a model to project its tensor architecture.";
+        private bool isLayerProjectionBusy;
+        private string layerProjectionStatus = "Load a model and project its virtual layer hubs.";
+        private bool isTokenLayerAttributionBusy;
+        private string tokenLayerAttributionStatus = "Select a Model token to project its measured layer projection norms.";
+        private bool isClusterLayerAttributionBusy;
+        private string clusterLayerAttributionStatus = "Project measured layer norms for up to 64 visible Model tokens.";
+        private int clusterNodeBudget = 2000;
+        private string clusterFocusStatus = "Overview: all loaded layout buckets are visible.";
+        private string crossClusterRevealStatus = "Focus a cluster and inspect one of its nodes to reveal cross-cluster neighbors.";
+        private VisualizerClusterFocusOption selectedClusterFocus = new("__overview__", 0, isOverview: true);
+        private Guid? crossClusterRevealAnchorId;
+        private string? crossClusterRevealFocusKey;
+        private int crossClusterRevealHop;
+        private bool crossClusterRevealInitialized;
+        private int topKNeighbors = 10;
+        private bool isSimilarityProjectionBusy;
+        private string similarityProjectionStatus = "Select a Model token to project its nearest embedding neighbors.";
+        private bool isClusterSimilarityProjectionBusy;
+        private string clusterSimilarityProjectionStatus = "Project bounded top-K neighbors for Model tokens in the current overview or focus.";
         private double minTrustFilter;
         private int maxNodes = 5000;
         private int maxLinks = 15000;
@@ -52,10 +158,11 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         private bool hasSearchMiss;
         private bool hasSearchFeedback;
 
-        // View Settings: Strictly 3 sliders (Movement Speed, Rotation Speed, Mesh Scale) + camera/label toggles
+        // View Settings: navigation, mesh scale, cluster budget, weight threshold, and camera/label toggles
         private double movementSpeed = 1.0;
         private double rotationSpeed = 1.0;
         private double meshScale = 1.0;
+        private double minWeightThreshold;
         private bool showLabels = true;
         private bool showLayoutOverlay;
         private bool showStagedContainmentLinks;
@@ -90,8 +197,217 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Gets available target kind filter options.</summary>
         public ObservableCollection<string> AvailableTargetKinds { get; } = new()
         {
-            "All", "Word", "Sense", "Sentence", "Symbol", "Source", "Group", "Function", "Usage"
+            "All", "Word", "Model", "Tensor", "ModelLayer", "VocabularyCluster", "Sense", "Sentence", "Symbol", "Source", "Group", "Function", "Usage"
         };
+
+        /// <summary>Gets the view modes currently supported by the Visualizer.</summary>
+        public ObservableCollection<string> AvailableViewModes { get; } = new()
+        {
+            StandardViewMode,
+            SemanticViewMode,
+            TensorViewMode,
+            TokenViewMode
+        };
+
+        /// <summary>Gets primary layout buckets that can be focused from the current snapshot.</summary>
+        public ObservableCollection<VisualizerClusterFocusOption> AvailableClusterFocus { get; } = new()
+        {
+            new VisualizerClusterFocusOption("__overview__", 0, isOverview: true)
+        };
+
+        /// <summary>Gets bounded, deterministic sphere geometry for persisted sub-clusters in the current focus scope.</summary>
+        public ObservableCollection<VisualizerSubClusterSphereDto> VisibleSubClusterSpheres { get; } = new();
+
+        /// <summary>Gets bounded macro-overview badges for primary layout buckets.</summary>
+        public ObservableCollection<VisualizerMacroHubBadgeDto> MacroHubBadges { get; } = new();
+
+        /// <summary>Gets bounded aggregated links between macro-overview buckets.</summary>
+        public ObservableCollection<VisualizerAggregatedInterClusterLinkDto> MacroInterClusterLinks { get; } = new();
+
+        /// <summary>Gets top-weighted node landmarks from the loaded snapshot while at macro overview.</summary>
+        public ObservableCollection<VisualizerNodeDto> MacroLandmarks { get; } = new();
+
+        /// <summary>Gets or sets the focused layout bucket; selecting the overview restores all loaded buckets.</summary>
+        public VisualizerClusterFocusOption SelectedClusterFocus
+        {
+            get => selectedClusterFocus;
+            set
+            {
+                if (value is null || !SetProperty(ref selectedClusterFocus, value)) return;
+                ResetInspectedCrossClusterReveal();
+                OnPropertyChanged(nameof(IsClusterFocused));
+                RebuildVisibleSubClusterSpheres();
+                RebuildMacroOverview();
+                ApplyFilters();
+                FrameAllRequestId++;
+                UpdateClusterFocusStatus();
+                ReturnToOverviewCommand?.RaiseCanExecuteChanged();
+            }
+        }
+
+        /// <summary>Gets whether one primary layout bucket is focused and cluster navigation is active.</summary>
+        public bool IsClusterFocused => !selectedClusterFocus.IsOverview && IsClusterNavigationAvailable;
+
+        /// <summary>Gets whether the current view can navigate primary layout buckets.</summary>
+        public bool IsClusterNavigationAvailable => Layout is not null && ViewMode != TensorViewMode;
+
+        /// <summary>Gets or sets the maximum number of loaded-snapshot nodes revealed in a focused bucket [500, 15,000].</summary>
+        public int ClusterNodeBudget
+        {
+            get => clusterNodeBudget;
+            set
+            {
+                int clamped = Math.Clamp(value, 500, 15_000);
+                if (SetProperty(ref clusterNodeBudget, clamped))
+                {
+                    ApplyFilters();
+                    if (IsClusterFocused)
+                    {
+                        FrameAllRequestId++;
+                        UpdateClusterFocusStatus();
+                    }
+                }
+            }
+        }
+
+        /// <summary>Gets the current focused-bucket or overview status.</summary>
+        public string ClusterFocusStatus
+        {
+            get => clusterFocusStatus;
+            private set => SetProperty(ref clusterFocusStatus, value);
+        }
+
+        /// <summary>Gets the status of the bounded one-hop-at-a-time cross-cluster reveal.</summary>
+        public string CrossClusterRevealStatus
+        {
+            get => crossClusterRevealStatus;
+            private set => SetProperty(ref crossClusterRevealStatus, value);
+        }
+
+        /// <summary>Gets whether the tensor architecture view is selected.</summary>
+        public bool IsTensorViewMode => ViewMode == TensorViewMode;
+
+        /// <summary>Gets whether the projected semantic/layer view is selected.</summary>
+        public bool IsSemanticViewMode => ViewMode == SemanticViewMode;
+
+        /// <summary>Gets whether model tensor statistics are being projected.</summary>
+        public bool IsTensorProjectionBusy
+        {
+            get => isTensorProjectionBusy;
+            private set
+            {
+                if (SetProperty(ref isTensorProjectionBusy, value))
+                {
+                    LoadTensorProjectionCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        /// <summary>Gets the tensor architecture loading status.</summary>
+        public string TensorProjectionStatus
+        {
+            get => tensorProjectionStatus;
+            private set => SetProperty(ref tensorProjectionStatus, value);
+        }
+
+        /// <summary>Gets whether virtual transformer layer hubs are being projected.</summary>
+        public bool IsLayerProjectionBusy
+        {
+            get => isLayerProjectionBusy;
+            private set
+            {
+                if (SetProperty(ref isLayerProjectionBusy, value))
+                {
+                    ProjectLayerHubsCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        /// <summary>Gets the current virtual layer-hub projection status.</summary>
+        public string LayerProjectionStatus
+        {
+            get => layerProjectionStatus;
+            private set => SetProperty(ref layerProjectionStatus, value);
+        }
+
+        /// <summary>Gets whether selected-token layer attribution is being computed.</summary>
+        public bool IsTokenLayerAttributionBusy
+        {
+            get => isTokenLayerAttributionBusy;
+            private set
+            {
+                if (SetProperty(ref isTokenLayerAttributionBusy, value))
+                {
+                    ProjectTokenLayerAttributionCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        /// <summary>Gets the status of the latest selected-token layer attribution.</summary>
+        public string TokenLayerAttributionStatus
+        {
+            get => tokenLayerAttributionStatus;
+            private set => SetProperty(ref tokenLayerAttributionStatus, value);
+        }
+
+        /// <summary>Gets whether bounded cluster-to-layer attribution is running.</summary>
+        public bool IsClusterLayerAttributionBusy
+        {
+            get => isClusterLayerAttributionBusy;
+            private set
+            {
+                if (SetProperty(ref isClusterLayerAttributionBusy, value))
+                {
+                    ProjectClusterLayerAttributionCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        /// <summary>Gets the status of the bounded cluster-to-layer attribution projection.</summary>
+        public string ClusterLayerAttributionStatus
+        {
+            get => clusterLayerAttributionStatus;
+            private set => SetProperty(ref clusterLayerAttributionStatus, value);
+        }
+
+        /// <summary>Gets or sets the active graph view mode.</summary>
+        public string ViewMode
+        {
+            get => viewMode;
+            set
+            {
+                if (SetProperty(ref viewMode, value))
+                {
+                    RebuildVisibleSubClusterSpheres();
+                    RebuildMacroOverview();
+                    ApplyFilters();
+                    StatusMessage = value switch
+                    {
+                        SemanticViewMode => "Semantic view hides structural and BPE edges; select a Model token for top-K neighbors or load virtual layer hubs.",
+                        TensorViewMode => "Tensor view requires loading tensor statistics from the currently loaded model.",
+                        TokenViewMode => "Token mode shows Model-part-of-speech words and bpe_merge links; select a Model token to project top-K cosine neighbors.",
+                        _ => "Standard knowledge graph view."
+                    };
+                    OnPropertyChanged(nameof(IsTensorViewMode));
+                    OnPropertyChanged(nameof(IsSemanticViewMode));
+                    OnPropertyChanged(nameof(IsClusterFocused));
+                    OnPropertyChanged(nameof(IsClusterNavigationAvailable));
+                    OnPropertyChanged(nameof(IsSimilarityProjectionView));
+                    ReturnToOverviewCommand?.RaiseCanExecuteChanged();
+                    ProjectLayerHubsCommand?.RaiseCanExecuteChanged();
+                    ProjectTokenSimilaritiesCommand?.RaiseCanExecuteChanged();
+                    ProjectClusterSimilaritiesCommand?.RaiseCanExecuteChanged();
+                    ProjectTokenLayerAttributionCommand?.RaiseCanExecuteChanged();
+                    ProjectClusterLayerAttributionCommand?.RaiseCanExecuteChanged();
+                    if (!IsSemanticViewMode)
+                    {
+                        tokenLayerAttributionLinks.Clear();
+                        clusterLayerAttributionLinks.Clear();
+                        ClusterLayerAttributionStatus = "Project measured layer norms for up to 64 visible Model tokens.";
+                    }
+                }
+            }
+        }
 
         /// <summary>Gets dropdown parameter types for finding a specific Node or Link for inspection.</summary>
         public ObservableCollection<string> AvailableSearchParameters { get; } = new()
@@ -246,6 +562,88 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             set => SetProperty(ref meshScale, Math.Clamp(value, 0.1, 5.0));
         }
 
+        /// <summary>Gets or sets the minimum confidence shown for non-structural, non-staged links [0, 1].</summary>
+        public double MinWeightThreshold
+        {
+            get => minWeightThreshold;
+            set
+            {
+                double clamped = double.IsFinite(value) ? Math.Clamp(value, 0.0, 1.0) : 0.0;
+                if (SetProperty(ref minWeightThreshold, clamped))
+                {
+                    RebuildMacroOverview();
+                    ApplyFilters();
+                }
+            }
+        }
+
+        /// <summary>Gets or sets the maximum number of AVX2 cosine neighbors projected per selected Model token [1, 32].</summary>
+        public int TopKNeighbors
+        {
+            get => topKNeighbors;
+            set
+            {
+                int clamped = Math.Clamp(value, 1, 32);
+                if (SetProperty(ref topKNeighbors, clamped))
+                {
+                    ProjectTokenSimilaritiesCommand.RaiseCanExecuteChanged();
+                    ProjectClusterSimilaritiesCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        /// <summary>Gets whether the current view mode supports embedding-similarity projections.</summary>
+        public bool IsSimilarityProjectionView => ViewMode == SemanticViewMode || ViewMode == TokenViewMode;
+
+        /// <summary>Gets whether the selected node is a Model vocabulary token.</summary>
+        public bool IsModelTokenSelected => Inspector.SelectedNode?.ModelTokenId.HasValue == true;
+
+        /// <summary>Gets whether the selected Model token is a persisted snapshot node rather than a virtual neighbor.</summary>
+        public bool IsPersistedModelTokenSelected =>
+            Inspector.SelectedNode is { IsVirtual: false, ModelTokenId: not null };
+
+        /// <summary>Gets whether top-K similarity projection is running.</summary>
+        public bool IsSimilarityProjectionBusy
+        {
+            get => isSimilarityProjectionBusy;
+            private set
+            {
+                if (SetProperty(ref isSimilarityProjectionBusy, value))
+                {
+                    ProjectTokenSimilaritiesCommand.RaiseCanExecuteChanged();
+                    ProjectClusterSimilaritiesCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        /// <summary>Gets the latest top-K similarity projection status.</summary>
+        public string SimilarityProjectionStatus
+        {
+            get => similarityProjectionStatus;
+            private set => SetProperty(ref similarityProjectionStatus, value);
+        }
+
+        /// <summary>Gets whether bounded cluster-wide top-K projection is running.</summary>
+        public bool IsClusterSimilarityProjectionBusy
+        {
+            get => isClusterSimilarityProjectionBusy;
+            private set
+            {
+                if (SetProperty(ref isClusterSimilarityProjectionBusy, value))
+                {
+                    ProjectClusterSimilaritiesCommand.RaiseCanExecuteChanged();
+                    ProjectTokenSimilaritiesCommand.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        /// <summary>Gets the latest bounded cluster-wide similarity projection status.</summary>
+        public string ClusterSimilarityProjectionStatus
+        {
+            get => clusterSimilarityProjectionStatus;
+            private set => SetProperty(ref clusterSimilarityProjectionStatus, value);
+        }
+
         /// <summary>Gets or sets whether 2D projected node labels are visible.</summary>
         public bool ShowLabels
         {
@@ -268,6 +666,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             {
                 if (SetProperty(ref showStagedContainmentLinks, value))
                 {
+                    RebuildMacroOverview();
                     ApplyFilters();
                 }
             }
@@ -387,6 +786,33 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Gets the command to reload the 3D graph snapshot from Core.</summary>
         public AsyncRelayCommand RefreshSnapshotCommand { get; }
 
+        /// <summary>Gets the command to build a virtual tensor/layer projection from the loaded model.</summary>
+        public AsyncRelayCommand LoadTensorProjectionCommand { get; }
+
+        /// <summary>Gets the command to project virtual layer hubs from loaded-model tensor statistics.</summary>
+        public AsyncRelayCommand ProjectLayerHubsCommand { get; }
+
+        /// <summary>Gets the command to project one selected Model token's measured layer norms.</summary>
+        public AsyncRelayCommand ProjectTokenLayerAttributionCommand { get; }
+
+        /// <summary>Gets the command to project layer norms for at most 64 visible Model tokens.</summary>
+        public AsyncRelayCommand ProjectClusterLayerAttributionCommand { get; }
+
+        /// <summary>Gets the command to project top-K embedding neighbors for the selected Model token.</summary>
+        public AsyncRelayCommand ProjectTokenSimilaritiesCommand { get; }
+
+        /// <summary>Gets the bounded command to project top-K neighbors for Model tokens in the current cluster scope.</summary>
+        public AsyncRelayCommand ProjectClusterSimilaritiesCommand { get; }
+
+        /// <summary>Gets the command to return to the overview across all loaded layout buckets.</summary>
+        public RelayCommand ReturnToOverviewCommand { get; }
+
+        /// <summary>Gets the command to reveal the next cross-cluster neighbor hop.</summary>
+        public RelayCommand RevealNextCrossClusterHopCommand { get; }
+
+        /// <summary>Gets the command used by Graph3DControl when a primary layout bucket sphere is picked.</summary>
+        public RelayCommand<string> FocusClusterCommand { get; }
+
         /// <summary>Gets the command to clear active visibility filters.</summary>
         public RelayCommand ResetFiltersCommand { get; }
 
@@ -436,7 +862,63 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             this.navigationService = navigationService;
 
             RefreshSnapshotCommand = new AsyncRelayCommand(RefreshSnapshotAsync, () => !IsBusy);
+            LoadTensorProjectionCommand = new AsyncRelayCommand(
+                LoadTensorProjectionAsync,
+                () => engineService.IsModelLoaded && !IsTensorProjectionBusy);
+            ProjectLayerHubsCommand = new AsyncRelayCommand(
+                ProjectLayerHubsAsync,
+                () => engineService.IsModelLoaded && IsSemanticViewMode && !IsLayerProjectionBusy);
+            ProjectTokenLayerAttributionCommand = new AsyncRelayCommand(
+                ProjectTokenLayerAttributionAsync,
+                () => engineService.IsModelLoaded && IsSemanticViewMode && IsPersistedModelTokenSelected &&
+                      !IsTokenLayerAttributionBusy);
+            ProjectClusterLayerAttributionCommand = new AsyncRelayCommand(
+                ProjectClusterLayerAttributionAsync,
+                () => engineService.IsModelLoaded && IsSemanticViewMode && !IsClusterLayerAttributionBusy);
+            ProjectTokenSimilaritiesCommand = new AsyncRelayCommand(
+                ProjectTokenSimilaritiesAsync,
+                () => engineService.IsModelLoaded && IsSimilarityProjectionView && IsModelTokenSelected &&
+                      !IsSimilarityProjectionBusy && !IsClusterSimilarityProjectionBusy);
+            ProjectClusterSimilaritiesCommand = new AsyncRelayCommand(
+                ProjectClusterSimilaritiesAsync,
+                () => engineService.IsModelLoaded && IsSimilarityProjectionView &&
+                      !IsSimilarityProjectionBusy && !IsClusterSimilarityProjectionBusy);
+            engineStateChangedHandler = () =>
+                this.dispatcherService.Invoke(() =>
+                {
+                    LoadTensorProjectionCommand.RaiseCanExecuteChanged();
+                    ProjectLayerHubsCommand.RaiseCanExecuteChanged();
+                    ProjectTokenLayerAttributionCommand.RaiseCanExecuteChanged();
+                    ProjectClusterLayerAttributionCommand.RaiseCanExecuteChanged();
+                    ProjectTokenSimilaritiesCommand.RaiseCanExecuteChanged();
+                    ProjectClusterSimilaritiesCommand.RaiseCanExecuteChanged();
+                });
+            this.engineService.StateChanged += engineStateChangedHandler;
+            inspectorPropertyChangedHandler = (_, eventArgs) =>
+            {
+                if (eventArgs.PropertyName == nameof(Inspector.SelectedNode))
+                {
+                    ResetInspectedCrossClusterReveal();
+                    OnPropertyChanged(nameof(IsModelTokenSelected));
+                    OnPropertyChanged(nameof(IsPersistedModelTokenSelected));
+                    ProjectTokenSimilaritiesCommand.RaiseCanExecuteChanged();
+                    ProjectTokenLayerAttributionCommand.RaiseCanExecuteChanged();
+                    tokenLayerAttributionLinks.Clear();
+                    clusterLayerAttributionLinks.Clear();
+                    TokenLayerAttributionStatus = "Select a Model token to project its measured layer projection norms.";
+                    ClusterLayerAttributionStatus = "Project measured layer norms for up to 64 visible Model tokens.";
+                    ProjectClusterLayerAttributionCommand.RaiseCanExecuteChanged();
+                    ApplyFilters();
+                }
+            };
+            Inspector.PropertyChanged += inspectorPropertyChangedHandler;
             ResetFiltersCommand = new RelayCommand(ResetFilters);
+            ReturnToOverviewCommand = new RelayCommand(ReturnToOverview, () => IsClusterFocused);
+            RevealNextCrossClusterHopCommand = new RelayCommand(
+                RevealNextCrossClusterHop,
+                CanRevealNextCrossClusterHop);
+            FocusClusterCommand = new RelayCommand<string>(FocusCluster, key =>
+                key is not null && AvailableClusterFocus.Any(option => !option.IsOverview && option.Key == key));
 
             SelectNodeCommand = new RelayCommand<VisualizerNodeDto>(node =>
             {
@@ -470,6 +952,14 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             CloseVisualizerCommand = new RelayCommand(() => this.navigationService?.CloseWindow("VISUALIZER"));
         }
 
+        /// <summary>Detaches service and inspector handlers when the Visualizer window closes.</summary>
+        public void Dispose()
+        {
+            engineService.StateChanged -= engineStateChangedHandler;
+            Inspector.PropertyChanged -= inspectorPropertyChangedHandler;
+            GC.SuppressFinalize(this);
+        }
+
         private async Task RefreshSnapshotAsync(CancellationToken cancellationToken)
         {
             IsBusy = true;
@@ -478,10 +968,31 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             try
             {
                 var snapshot = await engineService.BuildGraphSnapshotAsync(MaxNodes, MaxLinks, cancellationToken);
+                string fullStoreSummary = string.Empty;
+                if (snapshot.TotalGraphNodes > snapshot.Nodes.Count)
+                {
+                    IReadOnlyDictionary<string, int> clusterCounts =
+                        await engineService.GetPersistedClusterCountsAsync(cancellationToken);
+                    int clusteredNodes = clusterCounts.Values.Sum();
+                    string topClusters = string.Join(", ", clusterCounts
+                        .OrderByDescending(pair => pair.Value)
+                        .ThenBy(pair => pair.Key, StringComparer.Ordinal)
+                        .Take(3)
+                        .Select(pair => $"{pair.Key} ({pair.Value:N0})"));
+                    fullStoreSummary = clusterCounts.Count == 0
+                        ? $" Full store: {snapshot.TotalGraphNodes:N0} node(s), {snapshot.TotalGraphLinks:N0} link(s)."
+                        : $" Full store: {snapshot.TotalGraphNodes:N0} node(s), {snapshot.TotalGraphLinks:N0} link(s), {clusteredNodes:N0} in {clusterCounts.Count:N0} cluster key(s); top: {topClusters}.";
+                }
                 await dispatcherService.InvokeAsync(() =>
                 {
+                    ResetInspectedCrossClusterReveal();
                     allNodes.Clear();
                     allNodes.AddRange(snapshot.Nodes);
+                    allNodeById.Clear();
+                    foreach (VisualizerNodeDto node in allNodes)
+                    {
+                        allNodeById[node.Id] = node;
+                    }
 
                     allLinks.Clear();
                     allLinks.AddRange(snapshot.Links);
@@ -490,10 +1001,16 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                     UntrustedGraphNodes = snapshot.UntrustedGraphNodes;
                     TotalGraphLinks = snapshot.TotalGraphLinks;
                     Layout = snapshot.Layout;
+                    if (layerProjectionStatistics.Count > 0)
+                    {
+                        BuildLayerHubProjection(layerProjectionStatistics);
+                    }
+                    OnPropertyChanged(nameof(IsClusterNavigationAvailable));
+                    RebuildClusterFocusOptions();
 
                     ApplyFilters();
                     FrameAllRequestId++;
-                    StatusMessage = $"Snapshot ready: {VisibleNodes.Count} node(s), {VisibleLinks.Count} link(s) displayed.";
+                    StatusMessage = $"Snapshot ready: {VisibleNodes.Count} node(s), {VisibleLinks.Count} link(s) displayed." + fullStoreSummary;
                 });
             }
             catch (Exception ex)
@@ -619,15 +1136,52 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         {
             VisibleNodes.Clear();
             var visibleIds = new HashSet<Guid>();
+            IEnumerable<VisualizerNodeDto> sourceNodes = ViewMode == TensorViewMode ? tensorNodes : allNodes;
+            if (ViewMode == TensorViewMode) sourceNodes = sourceNodes.Concat(tensorVocabularyNodes);
+            if (IsSemanticViewMode) sourceNodes = sourceNodes.Concat(layerProjectionNodes);
+            if (IsSimilarityProjectionView) sourceNodes = sourceNodes.Concat(similarityNodes);
+            string? focusedBucketKey = IsClusterFocused && !SelectedClusterFocus.IsSubCluster
+                ? SelectedClusterFocus.Key
+                : null;
+            string? focusedSubClusterKey = IsClusterFocused && SelectedClusterFocus.IsSubCluster
+                ? SelectedClusterFocus.PersistedClusterKey
+                : null;
+            Guid? inspectedFocusNodeId = GetInspectedFocusNodeId(focusedBucketKey, focusedSubClusterKey);
+            EnsureInspectedCrossClusterRevealState(
+                focusedBucketKey, focusedSubClusterKey, inspectedFocusNodeId);
+            HashSet<Guid> crossClusterNeighborIds = GetVisibleInspectedCrossClusterNeighborIds();
+            int revealedClusterNodes = 0;
 
-            foreach (var node in allNodes)
+            foreach (var node in sourceNodes)
             {
+                bool isVirtualLayerHub = IsSemanticViewMode && node.IsVirtual &&
+                                          string.Equals(node.TargetKind, "ModelLayer", StringComparison.Ordinal);
+                bool isInspectedCrossClusterNeighbor = crossClusterNeighborIds.Contains(node.Id);
+                if (!isVirtualLayerHub && !isInspectedCrossClusterNeighbor && ((focusedBucketKey is not null &&
+                     !string.Equals(node.LayoutBucketKey, focusedBucketKey, StringComparison.Ordinal)) ||
+                    (focusedSubClusterKey is not null &&
+                     (!string.Equals(node.LayoutBucketKey, SelectedClusterFocus.ParentBucketKey, StringComparison.Ordinal) ||
+                      !string.Equals(node.ClusterKey, focusedSubClusterKey, StringComparison.Ordinal)))))
+                {
+                    continue;
+                }
+
                 if (node.TrustRating < MinTrustFilter)
                 {
                     continue;
                 }
 
                 if (TargetKindFilter != "All" && !string.Equals(node.TargetKind, TargetKindFilter, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!(TargetKindFilter == "Model" &&
+                          string.Equals(node.PartOfSpeech, "Model", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+                }
+
+                if (ViewMode == TokenViewMode &&
+                    !string.Equals(node.PartOfSpeech, "Model", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -637,14 +1191,48 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                     continue;
                 }
 
+                bool isFocusedClusterMember = !isVirtualLayerHub && !isInspectedCrossClusterNeighbor &&
+                                              (focusedBucketKey is not null || focusedSubClusterKey is not null);
+                if (isFocusedClusterMember && revealedClusterNodes >= ClusterNodeBudget)
+                {
+                    continue;
+                }
+
                 VisibleNodes.Add(node);
                 visibleIds.Add(node.Id);
+                if (isFocusedClusterMember) revealedClusterNodes++;
             }
 
             VisibleLinks.Clear();
-            foreach (var link in allLinks)
+            IEnumerable<VisualizerLinkDto> sourceLinks = ViewMode == TensorViewMode ? tensorLinks : allLinks;
+            if (ViewMode == TensorViewMode) sourceLinks = sourceLinks.Concat(tensorVocabularyLinks);
+            if (IsSemanticViewMode)
             {
+                sourceLinks = sourceLinks
+                    .Concat(layerProjectionLinks)
+                    .Concat(tokenLayerAttributionLinks)
+                    .Concat(clusterLayerAttributionLinks);
+            }
+            if (IsSimilarityProjectionView) sourceLinks = sourceLinks.Concat(similarityLinks);
+            HashSet<Guid> snapshotLinkIds = allLinks.Select(link => link.AssertionId).ToHashSet();
+            foreach (var link in sourceLinks)
+            {
+                bool isCrossClusterLink = snapshotLinkIds.Contains(link.AssertionId) &&
+                                          (focusedBucketKey is not null || focusedSubClusterKey is not null) &&
+                                          (!IsNodeInFocusScope(link.SourceId, focusedBucketKey, focusedSubClusterKey) ||
+                                           !IsNodeInFocusScope(link.TargetId, focusedBucketKey, focusedSubClusterKey));
                 if ((!ShowStagedContainmentLinks && link.IsVisualOnly) ||
+                    (MinWeightThreshold > 0.0 && !link.IsVisualOnly &&
+                     !string.Equals(link.Origin, "Structural", StringComparison.OrdinalIgnoreCase) &&
+                     (!double.IsFinite(link.Confidence) || link.Confidence < MinWeightThreshold)) ||
+                    (ViewMode == TokenViewMode &&
+                     !(link.Label?.StartsWith("bpe_merge:", StringComparison.Ordinal) ?? false) &&
+                     !(link.Label?.StartsWith("embedding_similarity:", StringComparison.Ordinal) ?? false)) ||
+                    (ViewMode == SemanticViewMode &&
+                      (string.Equals(link.Origin, "Structural", StringComparison.Ordinal) ||
+                       (link.Label?.StartsWith("bpe_merge:", StringComparison.Ordinal) ?? false))) ||
+                    (isCrossClusterLink &&
+                     !inspectedCrossClusterLinkIds.Contains(link.AssertionId)) ||
                     !visibleIds.Contains(link.SourceId) ||
                     !visibleIds.Contains(link.TargetId))
                 {
@@ -682,6 +1270,1352 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             }
 
             SnapshotVersion++;
+            UpdateClusterFocusStatus();
+            RevealNextCrossClusterHopCommand?.RaiseCanExecuteChanged();
+        }
+
+        private void RebuildClusterFocusOptions()
+        {
+            string selectedKey = selectedClusterFocus.Key;
+            AvailableClusterFocus.Clear();
+            var overview = new VisualizerClusterFocusOption("__overview__", allNodes.Count, isOverview: true);
+            AvailableClusterFocus.Add(overview);
+            if (Layout is not null)
+            {
+                foreach (VisualizerLayoutBucketDto bucket in Layout.Buckets.OrderBy(bucket => bucket.Key, StringComparer.Ordinal))
+                {
+                    int count = allNodes.Count(node => string.Equals(node.LayoutBucketKey, bucket.Key, StringComparison.Ordinal));
+                    AvailableClusterFocus.Add(new VisualizerClusterFocusOption(bucket.Key, count));
+                    if (count <= 2500) continue;
+
+                    foreach (IGrouping<string, VisualizerNodeDto> cluster in allNodes
+                                 .Where(node => string.Equals(node.LayoutBucketKey, bucket.Key, StringComparison.Ordinal) &&
+                                                !string.IsNullOrWhiteSpace(node.ClusterKey))
+                                 .GroupBy(node => node.ClusterKey!, StringComparer.Ordinal)
+                                 .OrderBy(group => group.Key, StringComparer.Ordinal))
+                    {
+                        string optionKey = "subcluster:" + bucket.Key + ":" + cluster.Key;
+                        AvailableClusterFocus.Add(new VisualizerClusterFocusOption(
+                            optionKey,
+                            cluster.Count(),
+                            parentBucketKey: bucket.Key,
+                            persistedClusterKey: cluster.Key));
+                    }
+                }
+            }
+
+            selectedClusterFocus = AvailableClusterFocus.FirstOrDefault(option =>
+                !option.IsOverview && string.Equals(option.Key, selectedKey, StringComparison.Ordinal)) ?? overview;
+            OnPropertyChanged(nameof(SelectedClusterFocus));
+            OnPropertyChanged(nameof(IsClusterFocused));
+            RebuildVisibleSubClusterSpheres();
+            RebuildMacroOverview();
+            ReturnToOverviewCommand?.RaiseCanExecuteChanged();
+            FocusClusterCommand?.RaiseCanExecuteChanged();
+        }
+
+        private Guid? GetInspectedFocusNodeId(string? focusedBucketKey, string? focusedSubClusterKey)
+        {
+            if (focusedBucketKey is null && focusedSubClusterKey is null) return null;
+            VisualizerNodeDto? selected = Inspector.SelectedNode;
+            if (selected is null || selected.IsVirtual || !allNodeById.ContainsKey(selected.Id) ||
+                !IsNodeInFocusScope(selected.Id, focusedBucketKey, focusedSubClusterKey))
+            {
+                return null;
+            }
+            return selected.Id;
+        }
+
+        private void EnsureInspectedCrossClusterRevealState(
+            string? focusedBucketKey,
+            string? focusedSubClusterKey,
+            Guid? inspectedNodeId)
+        {
+            string? focusKey = focusedBucketKey is null && focusedSubClusterKey is null
+                ? null
+                : SelectedClusterFocus.Key;
+            if (crossClusterRevealAnchorId != inspectedNodeId ||
+                !string.Equals(crossClusterRevealFocusKey, focusKey, StringComparison.Ordinal))
+            {
+                ResetInspectedCrossClusterReveal();
+                crossClusterRevealAnchorId = inspectedNodeId;
+                crossClusterRevealFocusKey = focusKey;
+            }
+
+            if ((crossClusterRevealInitialized &&
+                 (crossClusterRevealHop > 0 || inspectedCrossClusterNeighborIds.Count > 0)) ||
+                !inspectedNodeId.HasValue || focusKey is null) return;
+
+            List<(Guid NeighborId, double Confidence, Guid[] LinkIds, Guid[] ParentIds)> directCandidates =
+                GetCrossClusterRevealCandidates(new[] { inspectedNodeId.Value }, focusedBucketKey, focusedSubClusterKey)
+                    .Take(MaximumInspectedCrossClusterNeighbors)
+                    .ToList();
+            foreach (var candidate in directCandidates)
+            {
+                AddInspectedCrossClusterNeighbor(candidate.NeighborId, candidate.LinkIds, new[] { inspectedNodeId.Value });
+            }
+            inspectedCrossClusterFrontier.Clear();
+            inspectedCrossClusterFrontier.AddRange(directCandidates.Select(candidate => candidate.NeighborId));
+            crossClusterRevealHop = directCandidates.Count == 0 ? 0 : 1;
+            crossClusterRevealInitialized = true;
+            UpdateCrossClusterRevealStatus();
+        }
+
+        private List<(Guid NeighborId, double Confidence, Guid[] LinkIds, Guid[] ParentIds)> GetCrossClusterRevealCandidates(
+            IEnumerable<Guid> frontierNodeIds,
+            string? focusedBucketKey,
+            string? focusedSubClusterKey)
+        {
+            var frontier = frontierNodeIds.ToHashSet();
+            var candidates = new Dictionary<Guid, (double Confidence, HashSet<Guid> LinkIds, HashSet<Guid> ParentIds)>();
+            foreach (VisualizerLinkDto link in allLinks)
+            {
+                Guid parentId;
+                Guid targetId;
+                if (frontier.Contains(link.SourceId))
+                {
+                    parentId = link.SourceId;
+                    targetId = link.TargetId;
+                }
+                else if (frontier.Contains(link.TargetId))
+                {
+                    parentId = link.TargetId;
+                    targetId = link.SourceId;
+                }
+                else
+                {
+                    continue;
+                }
+
+                if (IsNodeInFocusScope(targetId, focusedBucketKey, focusedSubClusterKey) ||
+                    inspectedCrossClusterNeighborIds.Contains(targetId) ||
+                    !allNodeById.TryGetValue(targetId, out VisualizerNodeDto? targetNode) ||
+                    !PassesCrossClusterRevealNodeFilters(targetNode) ||
+                    !IsCrossClusterRevealLinkEligible(link))
+                {
+                    continue;
+                }
+
+                double confidence = double.IsFinite(link.Confidence)
+                    ? link.Confidence
+                    : double.NegativeInfinity;
+                if (!candidates.TryGetValue(targetId, out var candidate))
+                {
+                    candidate = (confidence, new HashSet<Guid>(), new HashSet<Guid>());
+                }
+                else if (confidence > candidate.Confidence)
+                {
+                    candidate.Confidence = confidence;
+                }
+                candidate.LinkIds.Add(link.AssertionId);
+                candidate.ParentIds.Add(parentId);
+                candidates[targetId] = candidate;
+            }
+
+            return candidates
+                .Select(candidate => (
+                    NeighborId: candidate.Key,
+                    candidate.Value.Confidence,
+                    LinkIds: candidate.Value.LinkIds.OrderBy(id => id).ToArray(),
+                    ParentIds: candidate.Value.ParentIds.OrderBy(id => id).ToArray()))
+                .OrderByDescending(candidate => candidate.Confidence)
+                .ThenBy(candidate => candidate.NeighborId)
+                .ToList();
+        }
+
+        private bool PassesCrossClusterRevealNodeFilters(VisualizerNodeDto node)
+        {
+            if (node.TrustRating < MinTrustFilter) return false;
+            if (TargetKindFilter != "All" &&
+                !string.Equals(node.TargetKind, TargetKindFilter, StringComparison.OrdinalIgnoreCase) &&
+                !(TargetKindFilter == "Model" &&
+                  string.Equals(node.PartOfSpeech, "Model", StringComparison.OrdinalIgnoreCase))) return false;
+            if (ViewMode == TokenViewMode &&
+                !string.Equals(node.PartOfSpeech, "Model", StringComparison.OrdinalIgnoreCase)) return false;
+            return string.IsNullOrWhiteSpace(SearchText) ||
+                   node.Label.Contains(SearchText, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool IsCrossClusterRevealLinkEligible(VisualizerLinkDto link)
+        {
+            if (!ShowStagedContainmentLinks && link.IsVisualOnly) return false;
+            if (MinWeightThreshold > 0.0 && !link.IsVisualOnly &&
+                !string.Equals(link.Origin, "Structural", StringComparison.OrdinalIgnoreCase) &&
+                (!double.IsFinite(link.Confidence) || link.Confidence < MinWeightThreshold)) return false;
+            if (ViewMode == SemanticViewMode &&
+                (string.Equals(link.Origin, "Structural", StringComparison.Ordinal) ||
+                 (link.Label?.StartsWith("bpe_merge:", StringComparison.Ordinal) ?? false))) return false;
+            return ViewMode != TokenViewMode ||
+                   (link.Label?.StartsWith("bpe_merge:", StringComparison.Ordinal) ?? false) ||
+                   (link.Label?.StartsWith("embedding_similarity:", StringComparison.Ordinal) ?? false);
+        }
+
+        private void AddInspectedCrossClusterNeighbor(
+            Guid neighborId,
+            IEnumerable<Guid> discoveryLinkIds,
+            IEnumerable<Guid> discoveryParentIds)
+        {
+            inspectedCrossClusterNeighborIds.Add(neighborId);
+            var linkIds = discoveryLinkIds.ToHashSet();
+            inspectedCrossClusterDiscoveryLinks[neighborId] = linkIds;
+            inspectedCrossClusterDiscoveryParents[neighborId] = discoveryParentIds.ToHashSet();
+            inspectedCrossClusterLinkIds.UnionWith(linkIds);
+        }
+
+        private HashSet<Guid> GetVisibleInspectedCrossClusterNeighborIds()
+        {
+            var visibleNeighborIds = new HashSet<Guid>();
+            HashSet<Guid> eligibleLinkIds = allLinks
+                .Where(IsCrossClusterRevealLinkEligible)
+                .Select(link => link.AssertionId)
+                .ToHashSet();
+            var reachableIds = new HashSet<Guid>();
+            if (crossClusterRevealAnchorId is Guid anchorId && allNodeById.TryGetValue(anchorId, out VisualizerNodeDto? anchor) &&
+                PassesCrossClusterRevealNodeFilters(anchor))
+            {
+                reachableIds.Add(anchorId);
+            }
+
+            bool added;
+            do
+            {
+                added = false;
+                foreach (KeyValuePair<Guid, HashSet<Guid>> discovery in inspectedCrossClusterDiscoveryLinks)
+                {
+                    if (visibleNeighborIds.Contains(discovery.Key) ||
+                        !discovery.Value.Overlaps(eligibleLinkIds) ||
+                        !inspectedCrossClusterDiscoveryParents.TryGetValue(discovery.Key, out HashSet<Guid>? parents) ||
+                        !parents.Any(reachableIds.Contains) ||
+                        !allNodeById.TryGetValue(discovery.Key, out VisualizerNodeDto? node) ||
+                        !PassesCrossClusterRevealNodeFilters(node))
+                    {
+                        continue;
+                    }
+                    visibleNeighborIds.Add(discovery.Key);
+                    reachableIds.Add(discovery.Key);
+                    added = true;
+                }
+            }
+            while (added);
+            return visibleNeighborIds;
+        }
+
+        private bool CanRevealNextCrossClusterHop()
+        {
+            return IsClusterFocused && crossClusterRevealInitialized &&
+                   crossClusterRevealAnchorId == GetInspectedFocusNodeId(
+                       SelectedClusterFocus.IsSubCluster ? null : SelectedClusterFocus.Key,
+                       SelectedClusterFocus.IsSubCluster ? SelectedClusterFocus.PersistedClusterKey : null) &&
+                   inspectedCrossClusterNeighborIds.Count < MaximumInspectedCrossClusterNeighbors &&
+                   inspectedCrossClusterFrontier.Any(frontierId => VisibleNodes.Any(node => node.Id == frontierId));
+        }
+
+        private void RevealNextCrossClusterHop()
+        {
+            if (!CanRevealNextCrossClusterHop()) return;
+            string? focusedBucketKey = SelectedClusterFocus.IsSubCluster ? null : SelectedClusterFocus.Key;
+            string? focusedSubClusterKey = SelectedClusterFocus.IsSubCluster
+                ? SelectedClusterFocus.PersistedClusterKey
+                : null;
+            Guid[] visibleFrontier = inspectedCrossClusterFrontier
+                .Where(frontierId => VisibleNodes.Any(node => node.Id == frontierId))
+                .ToArray();
+            int remainingBudget = MaximumInspectedCrossClusterNeighbors - inspectedCrossClusterNeighborIds.Count;
+            List<(Guid NeighborId, double Confidence, Guid[] LinkIds, Guid[] ParentIds)> nextHop =
+                GetCrossClusterRevealCandidates(visibleFrontier, focusedBucketKey, focusedSubClusterKey)
+                    .Take(remainingBudget)
+                    .ToList();
+            if (nextHop.Count == 0)
+            {
+                CrossClusterRevealStatus = "No eligible unseen cross-cluster neighbors are available from the current frontier.";
+                RevealNextCrossClusterHopCommand.RaiseCanExecuteChanged();
+                return;
+            }
+
+            foreach (var candidate in nextHop)
+            {
+                AddInspectedCrossClusterNeighbor(candidate.NeighborId, candidate.LinkIds, candidate.ParentIds);
+            }
+            inspectedCrossClusterFrontier.Clear();
+            inspectedCrossClusterFrontier.AddRange(nextHop.Select(candidate => candidate.NeighborId));
+            crossClusterRevealHop++;
+            ApplyFilters();
+            FrameAllRequestId++;
+            UpdateCrossClusterRevealStatus();
+        }
+
+        private void ResetInspectedCrossClusterReveal()
+        {
+            inspectedCrossClusterNeighborIds.Clear();
+            inspectedCrossClusterDiscoveryLinks.Clear();
+            inspectedCrossClusterDiscoveryParents.Clear();
+            inspectedCrossClusterLinkIds.Clear();
+            inspectedCrossClusterFrontier.Clear();
+            crossClusterRevealAnchorId = null;
+            crossClusterRevealFocusKey = null;
+            crossClusterRevealHop = 0;
+            crossClusterRevealInitialized = false;
+            CrossClusterRevealStatus = "Focus a cluster and inspect one of its nodes to reveal cross-cluster neighbors.";
+            RevealNextCrossClusterHopCommand?.RaiseCanExecuteChanged();
+        }
+
+        private void UpdateCrossClusterRevealStatus()
+        {
+            if (!crossClusterRevealAnchorId.HasValue || !crossClusterRevealInitialized)
+            {
+                CrossClusterRevealStatus = "Focus a cluster and inspect one of its nodes to reveal cross-cluster neighbors.";
+            }
+            else if (inspectedCrossClusterNeighborIds.Count == 0)
+            {
+                CrossClusterRevealStatus = "No eligible cross-cluster neighbors were found in the loaded snapshot.";
+            }
+            else
+            {
+                CrossClusterRevealStatus =
+                    $"Hop {crossClusterRevealHop}: {inspectedCrossClusterNeighborIds.Count:N0}/{MaximumInspectedCrossClusterNeighbors:N0} " +
+                    "cross-cluster neighbor(s) revealed from the inspected node.";
+            }
+            RevealNextCrossClusterHopCommand?.RaiseCanExecuteChanged();
+        }
+
+        private bool IsNodeInFocusScope(Guid nodeId, string? focusedBucketKey, string? focusedSubClusterKey)
+        {
+            if (focusedBucketKey is null && focusedSubClusterKey is null) return true;
+            if (!allNodeById.TryGetValue(nodeId, out VisualizerNodeDto? node)) return false;
+            if (focusedBucketKey is not null)
+            {
+                return string.Equals(node.LayoutBucketKey, focusedBucketKey, StringComparison.Ordinal);
+            }
+            return string.Equals(node.LayoutBucketKey, SelectedClusterFocus.ParentBucketKey, StringComparison.Ordinal) &&
+                   string.Equals(node.ClusterKey, focusedSubClusterKey, StringComparison.Ordinal);
+        }
+
+        private void RebuildVisibleSubClusterSpheres()
+        {
+            VisibleSubClusterSpheres.Clear();
+            if (Layout is null || ViewMode == TensorViewMode || SelectedClusterFocus.IsSubCluster) return;
+
+            int primarySphereCount = Layout.Buckets.Count(bucket =>
+                double.IsFinite(bucket.Radius) && bucket.Radius > 0.0 &&
+                double.IsFinite(bucket.CenterX) && double.IsFinite(bucket.CenterY) &&
+                double.IsFinite(bucket.CenterZ));
+            int maximumSubClusterSpheres = Math.Max(0, MaximumRenderedClusterSpheres - primarySphereCount);
+            if (maximumSubClusterSpheres == 0) return;
+
+            IEnumerable<VisualizerLayoutBucketDto> buckets = Layout.Buckets
+                .OrderBy(bucket => bucket.Key, StringComparer.Ordinal);
+            if (!SelectedClusterFocus.IsOverview)
+            {
+                buckets = buckets.Where(bucket => string.Equals(bucket.Key, SelectedClusterFocus.Key, StringComparison.Ordinal));
+            }
+
+            foreach (VisualizerLayoutBucketDto bucket in buckets)
+            {
+                if (VisibleSubClusterSpheres.Count >= maximumSubClusterSpheres ||
+                    !double.IsFinite(bucket.Radius) || bucket.Radius <= 0.0)
+                {
+                    continue;
+                }
+
+                int parentCount = allNodes.Count(node =>
+                    string.Equals(node.LayoutBucketKey, bucket.Key, StringComparison.Ordinal));
+                if (parentCount <= 2500) continue;
+
+                VisualizerClusterFocusOption[] clusters = AvailableClusterFocus
+                    .Where(option => option.IsSubCluster &&
+                                     string.Equals(option.ParentBucketKey, bucket.Key, StringComparison.Ordinal))
+                    .OrderBy(option => option.PersistedClusterKey, StringComparer.Ordinal)
+                    .ToArray();
+                const int SpheresPerRing = 12;
+                for (int index = 0; index < clusters.Length &&
+                     VisibleSubClusterSpheres.Count < maximumSubClusterSpheres; index++)
+                {
+                    VisualizerClusterFocusOption cluster = clusters[index];
+                    int ring = index / SpheresPerRing;
+                    int slot = index % SpheresPerRing;
+                    int ringCount = Math.Min(SpheresPerRing, clusters.Length - ring * SpheresPerRing);
+                    double angle = 2.0 * Math.PI * slot / Math.Max(1, ringCount);
+                    double offsetRadius = bucket.Radius * (0.52 + ring * 0.18);
+                    double sphereRadius = Math.Clamp(bucket.Radius * 0.11, 0.55, 2.25);
+                    double verticalOffset = ((slot % 3) - 1) * sphereRadius * 0.8;
+                    VisibleSubClusterSpheres.Add(new VisualizerSubClusterSphereDto(
+                        cluster.Key,
+                        bucket.Key,
+                        cluster.PersistedClusterKey!,
+                        cluster.LoadedNodeCount,
+                        bucket.CenterX + Math.Cos(angle) * offsetRadius,
+                        bucket.CenterY + verticalOffset,
+                        bucket.CenterZ + Math.Sin(angle) * offsetRadius,
+                        sphereRadius,
+                        index % 6));
+                }
+            }
+        }
+
+        private void RebuildMacroOverview()
+        {
+            MacroHubBadges.Clear();
+            MacroInterClusterLinks.Clear();
+            MacroLandmarks.Clear();
+            if (Layout is null || ViewMode == TensorViewMode || !SelectedClusterFocus.IsOverview) return;
+
+            foreach (VisualizerNodeDto landmark in allNodes
+                         .Where(node => !node.IsVirtual && double.IsFinite(node.Weight))
+                         .OrderByDescending(node => node.Weight)
+                         .ThenByDescending(node => node.TrustRating)
+                         .ThenByDescending(node => node.IncidentLinkCount)
+                         .ThenBy(node => node.Id)
+                         .Take(MaximumMacroLandmarks))
+            {
+                MacroLandmarks.Add(landmark);
+            }
+
+            var loadedBuckets = Layout.Buckets
+                .Select(bucket => new
+                {
+                    Bucket = bucket,
+                    NodeCount = allNodes.Count(node =>
+                        string.Equals(node.LayoutBucketKey, bucket.Key, StringComparison.Ordinal))
+                })
+                .Where(item => item.NodeCount > 0)
+                .OrderByDescending(item => item.NodeCount)
+                .ThenBy(item => item.Bucket.Key, StringComparer.Ordinal)
+                .Take(MaximumMacroHubBadges)
+                .ToArray();
+            if (loadedBuckets.Length == 0) return;
+
+            var loadedBucketKeys = loadedBuckets.Select(item => item.Bucket.Key).ToHashSet(StringComparer.Ordinal);
+            var bucketByNodeId = allNodes
+                .Where(node => !string.IsNullOrWhiteSpace(node.LayoutBucketKey))
+                .ToDictionary(node => node.Id, node => node.LayoutBucketKey);
+            var aggregates = new Dictionary<(string Source, string Target), (int Count, double Confidence)>();
+
+            foreach (VisualizerLinkDto link in allLinks)
+            {
+                if ((link.IsVisualOnly && !ShowStagedContainmentLinks) ||
+                    (MinWeightThreshold > 0.0 && !link.IsVisualOnly &&
+                     !string.Equals(link.Origin, "Structural", StringComparison.OrdinalIgnoreCase) &&
+                     (!double.IsFinite(link.Confidence) || link.Confidence < MinWeightThreshold)) ||
+                    !bucketByNodeId.TryGetValue(link.SourceId, out string? sourceBucket) ||
+                    !bucketByNodeId.TryGetValue(link.TargetId, out string? targetBucket) ||
+                    string.Equals(sourceBucket, targetBucket, StringComparison.Ordinal) ||
+                    !loadedBucketKeys.Contains(sourceBucket) || !loadedBucketKeys.Contains(targetBucket))
+                {
+                    continue;
+                }
+
+                if (string.CompareOrdinal(sourceBucket, targetBucket) > 0)
+                {
+                    (sourceBucket, targetBucket) = (targetBucket, sourceBucket);
+                }
+
+                var key = (sourceBucket, targetBucket);
+                aggregates.TryGetValue(key, out (int Count, double Confidence) current);
+                double confidence = double.IsFinite(link.Confidence) ? Math.Max(0.0, link.Confidence) : 0.0;
+                aggregates[key] = (current.Count + 1, current.Confidence + confidence);
+            }
+
+            var orderedAggregates = aggregates
+                .Select(pair => new VisualizerAggregatedInterClusterLinkDto(
+                    pair.Key.Source,
+                    pair.Key.Target,
+                    pair.Value.Count,
+                    pair.Value.Confidence))
+                .OrderByDescending(link => link.LinkCount)
+                .ThenByDescending(link => link.AggregateConfidence)
+                .ThenBy(link => link.SourceBucketKey, StringComparer.Ordinal)
+                .ThenBy(link => link.TargetBucketKey, StringComparer.Ordinal)
+                .Take(MaximumAggregatedInterClusterLinks)
+                .ToArray();
+            foreach (VisualizerAggregatedInterClusterLinkDto link in orderedAggregates)
+            {
+                MacroInterClusterLinks.Add(link);
+            }
+
+            var incidentCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var pair in aggregates)
+            {
+                incidentCounts[pair.Key.Source] = incidentCounts.GetValueOrDefault(pair.Key.Source) + pair.Value.Count;
+                incidentCounts[pair.Key.Target] = incidentCounts.GetValueOrDefault(pair.Key.Target) + pair.Value.Count;
+            }
+
+            foreach (var item in loadedBuckets)
+            {
+                VisualizerLayoutBucketDto bucket = item.Bucket;
+                MacroHubBadges.Add(new VisualizerMacroHubBadgeDto(
+                    bucket.Key,
+                    bucket.TargetKind,
+                    bucket.IsTrusted ?? true,
+                    item.NodeCount,
+                    incidentCounts.GetValueOrDefault(bucket.Key),
+                    bucket.CenterX,
+                    bucket.CenterY,
+                    bucket.CenterZ));
+            }
+        }
+
+        private void FocusCluster(string? bucketKey)
+        {
+            if (bucketKey is null) return;
+            VisualizerClusterFocusOption? option = AvailableClusterFocus.FirstOrDefault(candidate =>
+                !candidate.IsOverview && string.Equals(candidate.Key, bucketKey, StringComparison.Ordinal));
+            if (option is not null) SelectedClusterFocus = option;
+        }
+
+        private void ReturnToOverview()
+        {
+            VisualizerClusterFocusOption overview = AvailableClusterFocus.First(option => option.IsOverview);
+            SelectedClusterFocus = overview;
+        }
+
+        private void UpdateClusterFocusStatus()
+        {
+            if (!SelectedClusterFocus.IsOverview && ViewMode == TensorViewMode)
+            {
+                ClusterFocusStatus = "Primary graph bucket focus is unavailable in the tensor architecture view.";
+                return;
+            }
+
+            if (!IsClusterFocused)
+            {
+                ClusterFocusStatus = $"Overview: {VisibleNodes.Count:N0} node(s) from the current snapshot (snapshot cap {MaxNodes:N0}).";
+                return;
+            }
+
+            string? focusedBucketKey = SelectedClusterFocus.IsSubCluster ? null : SelectedClusterFocus.Key;
+            string? focusedSubClusterKey = SelectedClusterFocus.IsSubCluster
+                ? SelectedClusterFocus.PersistedClusterKey
+                : null;
+            int inspectedNeighborCount = VisibleNodes.Count(node =>
+                !node.IsVirtual && !IsNodeInFocusScope(node.Id, focusedBucketKey, focusedSubClusterKey));
+            string neighborText = inspectedNeighborCount == 0
+                ? string.Empty
+                : $"; {inspectedNeighborCount:N0} inspected cross-cluster neighbor(s)";
+            ClusterFocusStatus = $"Focused {SelectedClusterFocus.DisplayName}: showing {VisibleNodes.Count:N0} loaded node(s) " +
+                                 $"(budget {ClusterNodeBudget:N0}; snapshot cap {MaxNodes:N0}{neighborText}).";
+        }
+
+        private async Task LoadTensorProjectionAsync(CancellationToken cancellationToken)
+        {
+            if (!engineService.IsModelLoaded)
+            {
+                TensorProjectionStatus = "Load an .a12 model before building its tensor architecture view.";
+                return;
+            }
+
+            IsTensorProjectionBusy = true;
+            TensorProjectionStatus = "Reading cached tensor statistics and building virtual layer nodes...";
+            try
+            {
+                IReadOnlyList<TensorStatistics> statistics =
+                    await engineService.GetLoadedModelTensorStatisticsAsync(cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    BuildTensorProjection(statistics);
+                    int projectedNodeCount = tensorNodes.Count + tensorVocabularyNodes.Count;
+                    int projectedLinkCount = tensorLinks.Count + tensorVocabularyLinks.Count;
+                    TensorProjectionStatus = $"Tensor architecture ready: {projectedNodeCount:N0} virtual node(s), {projectedLinkCount:N0} link(s).";
+                    ApplyFilters();
+                    StatusMessage = TensorProjectionStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                TensorProjectionStatus = "Tensor architecture load cancelled.";
+                throw;
+            }
+            catch (Exception ex)
+            {
+                TensorProjectionStatus = $"Tensor architecture load failed: {ex.Message}";
+                StatusMessage = TensorProjectionStatus;
+                dialogService.ShowError(TensorProjectionStatus);
+            }
+            finally
+            {
+                IsTensorProjectionBusy = false;
+            }
+        }
+
+        private async Task ProjectLayerHubsAsync(CancellationToken cancellationToken)
+        {
+            if (!engineService.IsModelLoaded || !IsSemanticViewMode)
+            {
+                LayerProjectionStatus = "Load a model and select Mode 1 before projecting virtual layer hubs.";
+                return;
+            }
+
+            IsLayerProjectionBusy = true;
+            LayerProjectionStatus = "Reading loaded-model tensor summaries and building layer hubs...";
+            try
+            {
+                IReadOnlyList<TensorStatistics> statistics =
+                    await engineService.GetLoadedModelTensorStatisticsAsync(cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    layerProjectionStatistics = statistics.ToArray();
+                    BuildLayerHubProjection(layerProjectionStatistics);
+                    LayerProjectionStatus = layerProjectionNodes.Count == 0
+                        ? "No transformer layer tensor statistics are available in the loaded model."
+                        : $"Projected {layerProjectionNodes.Count - 1:N0} virtual layer hub(s) from loaded-model tensor summaries.";
+                    ApplyFilters();
+                    FrameAllRequestId++;
+                    StatusMessage = LayerProjectionStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LayerProjectionStatus = "Layer-hub projection cancelled.";
+                throw;
+            }
+            catch (Exception ex)
+            {
+                LayerProjectionStatus = $"Layer-hub projection failed: {ex.Message}";
+                StatusMessage = LayerProjectionStatus;
+                dialogService.ShowError(LayerProjectionStatus);
+            }
+            finally
+            {
+                IsLayerProjectionBusy = false;
+            }
+        }
+
+        private async Task ProjectTokenLayerAttributionAsync(CancellationToken cancellationToken)
+        {
+            VisualizerNodeDto? selectedToken = Inspector.SelectedNode;
+            if (selectedToken is null || selectedToken.IsVirtual || selectedToken.ModelTokenId is not int tokenId)
+            {
+                TokenLayerAttributionStatus = "Select a persisted Model token before projecting layer attribution.";
+                return;
+            }
+            if (!IsSemanticViewMode)
+            {
+                TokenLayerAttributionStatus = "Select Mode 1 before projecting token-to-layer attribution.";
+                return;
+            }
+
+            IsTokenLayerAttributionBusy = true;
+            tokenLayerAttributionLinks.Clear();
+            clusterLayerAttributionLinks.Clear();
+            TokenLayerAttributionStatus = $"Projecting token {tokenId} through loaded-model layer matrices...";
+            try
+            {
+                IReadOnlyList<ProjectionNorm> projections =
+                    await engineService.GetLoadedModelTokenProjectionNormsAsync(tokenId, cancellationToken);
+                IReadOnlyList<TensorStatistics> statistics =
+                    await engineService.GetLoadedModelTensorStatisticsAsync(cancellationToken);
+
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    layerProjectionStatistics = statistics.ToArray();
+                    BuildLayerHubProjection(layerProjectionStatistics);
+                    BuildTokenLayerAttribution(selectedToken, tokenId, projections);
+                    ApplyFilters();
+                    TokenLayerAttributionStatus = tokenLayerAttributionLinks.Count == 0
+                        ? $"No finite layer projection norms were returned for token {tokenId}."
+                        : $"Projected token {tokenId} to {tokenLayerAttributionLinks.Count:N0} layer(s) using aggregated Q/K/V/output/gate/up L2 norms.";
+                    StatusMessage = TokenLayerAttributionStatus;
+                    FrameAllRequestId++;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                TokenLayerAttributionStatus = "Token-to-layer attribution cancelled.";
+                throw;
+            }
+            catch (Exception ex)
+            {
+                TokenLayerAttributionStatus = $"Token-to-layer attribution failed: {ex.Message}";
+                StatusMessage = TokenLayerAttributionStatus;
+                dialogService.ShowError(TokenLayerAttributionStatus);
+            }
+            finally
+            {
+                IsTokenLayerAttributionBusy = false;
+            }
+        }
+
+        private async Task ProjectClusterLayerAttributionAsync(CancellationToken cancellationToken)
+        {
+            if (!IsSemanticViewMode)
+            {
+                ClusterLayerAttributionStatus = "Select Mode 1 before projecting cluster-to-layer attribution.";
+                return;
+            }
+
+            VisualizerNodeDto[] seeds = VisibleNodes
+                .Where(node => !node.IsVirtual && node.ModelTokenId.HasValue &&
+                               string.Equals(node.PartOfSpeech, "Model", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(node => node.ModelTokenId)
+                .ThenBy(node => node.Id)
+                .Take(Math.Min(MaximumClusterAttributionSeeds, ClusterNodeBudget))
+                .ToArray();
+            if (seeds.Length == 0)
+            {
+                ClusterLayerAttributionStatus = "No persisted Model tokens are visible in the current overview/focus.";
+                return;
+            }
+            int attributionSeedCap = Math.Min(MaximumClusterAttributionSeeds, ClusterNodeBudget);
+
+            IsClusterLayerAttributionBusy = true;
+            tokenLayerAttributionLinks.Clear();
+            clusterLayerAttributionLinks.Clear();
+            ClusterLayerAttributionStatus =
+                $"Projecting measured layer norms for {seeds.Length} of at most {attributionSeedCap:N0} visible Model-token seed(s)...";
+            try
+            {
+                var projectionsByToken = new List<(VisualizerNodeDto Token, int TokenId, IReadOnlyList<ProjectionNorm> Norms)>(seeds.Length);
+                foreach (VisualizerNodeDto seed in seeds)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    int tokenId = seed.ModelTokenId!.Value;
+                    IReadOnlyList<ProjectionNorm> norms =
+                        await engineService.GetLoadedModelTokenProjectionNormsAsync(tokenId, cancellationToken);
+                    projectionsByToken.Add((seed, tokenId, norms));
+                }
+
+                IReadOnlyList<TensorStatistics> statistics =
+                    await engineService.GetLoadedModelTensorStatisticsAsync(cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    layerProjectionStatistics = statistics.ToArray();
+                    BuildLayerHubProjection(layerProjectionStatistics);
+                    foreach (var projection in projectionsByToken)
+                    {
+                        clusterLayerAttributionLinks.AddRange(CreateTokenLayerAttributionLinks(
+                            projection.Token,
+                            projection.TokenId,
+                            projection.Norms,
+                            "cluster_layer_attribution"));
+                    }
+                    ApplyFilters();
+                    ClusterLayerAttributionStatus = clusterLayerAttributionLinks.Count == 0
+                        ? "The selected tokens returned no finite layer projection norms."
+                        : $"Projected {clusterLayerAttributionLinks.Count:N0} token-to-layer link(s) from {projectionsByToken.Count:N0} of at most {attributionSeedCap:N0} Model-token seed(s).";
+                    StatusMessage = ClusterLayerAttributionStatus;
+                    FrameAllRequestId++;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                ClusterLayerAttributionStatus = "Cluster-to-layer attribution cancelled.";
+                throw;
+            }
+            catch (Exception ex)
+            {
+                ClusterLayerAttributionStatus = $"Cluster-to-layer attribution failed: {ex.Message}";
+                StatusMessage = ClusterLayerAttributionStatus;
+                dialogService.ShowError(ClusterLayerAttributionStatus);
+            }
+            finally
+            {
+                IsClusterLayerAttributionBusy = false;
+            }
+        }
+
+        private void BuildTokenLayerAttribution(
+            VisualizerNodeDto selectedToken,
+            int tokenId,
+            IReadOnlyList<ProjectionNorm> projections)
+        {
+            tokenLayerAttributionLinks.Clear();
+            tokenLayerAttributionLinks.AddRange(CreateTokenLayerAttributionLinks(
+                selectedToken, tokenId, projections, "token_layer_attribution"));
+        }
+
+        private List<VisualizerLinkDto> CreateTokenLayerAttributionLinks(
+            VisualizerNodeDto selectedToken,
+            int tokenId,
+            IReadOnlyList<ProjectionNorm> projections,
+            string labelPrefix)
+        {
+            var links = new List<VisualizerLinkDto>();
+            var squaredNormsByLayer = new SortedDictionary<int, double>();
+            foreach (ProjectionNorm projection in projections)
+            {
+                if (!TryGetLayerIndex(projection.Name, out int layerIndex) ||
+                    layerIndex < 0 || layerIndex >= MaximumModelLayerHubs ||
+                    !float.IsFinite(projection.L2Norm) || projection.L2Norm < 0f)
+                {
+                    continue;
+                }
+
+                squaredNormsByLayer.TryGetValue(layerIndex, out double squaredNorm);
+                squaredNormsByLayer[layerIndex] = squaredNorm + (double)projection.L2Norm * projection.L2Norm;
+            }
+
+            if (squaredNormsByLayer.Count == 0) return links;
+            double maximumNorm = squaredNormsByLayer.Values.Max(value => Math.Sqrt(value));
+            if (!double.IsFinite(maximumNorm) || maximumNorm <= 0.0) return links;
+
+            VisualizerNodeDto sourceNode = allNodes.FirstOrDefault(node => node.Id == selectedToken.Id) ?? selectedToken;
+            foreach (KeyValuePair<int, double> layerNorm in squaredNormsByLayer)
+            {
+                VisualizerNodeDto? layerNode = layerProjectionNodes.FirstOrDefault(node =>
+                    string.Equals(node.Label, "Layer " + layerNorm.Key.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        StringComparison.Ordinal));
+                if (layerNode is null) continue;
+
+                double aggregateNorm = Math.Sqrt(layerNorm.Value);
+                double confidence = Math.Clamp(aggregateNorm / maximumNorm, 0.0, 1.0);
+                string label = $"{labelPrefix}:{tokenId}:{layerNorm.Key}";
+                links.Add(new VisualizerLinkDto(
+                    sourceNode.Id,
+                    layerNode.Id,
+                    "TokenLayerAttribution",
+                    confidence,
+                    VirtualId(labelPrefix + ":" + tokenId.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
+                              layerNorm.Key.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                    sourceNode.Label,
+                    layerNode.Label,
+                    label,
+                    "ModelProjection",
+                    "ModelWeightInspector"));
+            }
+            return links;
+        }
+
+        private void BuildLayerHubProjection(IReadOnlyList<TensorStatistics> statistics)
+        {
+            layerProjectionNodes.Clear();
+            layerProjectionLinks.Clear();
+            IGrouping<int, TensorStatistics>[] layers = statistics
+                .Where(tensor => TryGetLayerIndex(tensor.Name, out int index) && index is >= 0 and < MaximumModelLayerHubs)
+                .GroupBy(tensor => GetLayerIndex(tensor.Name))
+                .OrderBy(group => group.Key)
+                .ToArray();
+            if (layers.Length == 0) return;
+
+            double anchorX = Layout?.AnchorX ?? 0.0;
+            double anchorY = Layout?.AnchorY ?? 0.0;
+            double anchorZ = Layout?.AnchorZ ?? 0.0;
+            double maxLayerRms = layers
+                .Select(group => group.Where(tensor => double.IsFinite(tensor.Rms))
+                    .Select(tensor => tensor.Rms)
+                    .DefaultIfEmpty(0.0)
+                    .Average())
+                .DefaultIfEmpty(0.0)
+                .Max();
+            Guid rootId = VirtualId("layer-hub:root");
+            layerProjectionNodes.Add(CreateVirtualNode(
+                rootId,
+                "Transformer Layers",
+                "ModelLayer",
+                anchorX,
+                anchorY,
+                anchorZ,
+                1.8,
+                0.82,
+                $"Virtual layer-stack hub | {layers.Length} layer(s) summarized from loaded tensor statistics.",
+                "ModelLayers"));
+
+            double centerOffset = (layers.Length - 1) * 0.5;
+            foreach (IGrouping<int, TensorStatistics> layer in layers)
+            {
+                TensorStatistics[] layerTensors = layer.ToArray();
+                double[] finiteRmsValues = layerTensors
+                    .Where(tensor => double.IsFinite(tensor.Rms))
+                    .Select(tensor => tensor.Rms)
+                    .ToArray();
+                double meanRms = finiteRmsValues.Length == 0 ? 0.0 : finiteRmsValues.Average();
+                double maximumRms = finiteRmsValues.Length == 0 ? 0.0 : finiteRmsValues.Max();
+                double magnitude = maxLayerRms > 0.0 ? Math.Clamp(meanRms / maxLayerRms, 0.0, 1.0) : 0.0;
+                double angle = layer.Key * 2.399963229728653;
+                double x = anchorX + Math.Cos(angle) * 6.0;
+                double y = anchorY + (layer.Key - centerOffset) * 1.5;
+                double z = anchorZ + Math.Sin(angle) * 6.0;
+                Guid layerId = VirtualId("layer-hub:" + layer.Key.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                string summary =
+                    $"Virtual Layer {layer.Key} | {layerTensors.Length} tensor(s) | mean RMS {meanRms:F5} | maximum RMS {maximumRms:F5}.";
+                layerProjectionNodes.Add(CreateVirtualNode(
+                    layerId,
+                    "Layer " + layer.Key.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "ModelLayer",
+                    x,
+                    y,
+                    z,
+                    1.0 + magnitude * 0.6,
+                    0.5 + magnitude * 0.5,
+                    summary,
+                    "ModelLayers"));
+                layerProjectionLinks.Add(CreateVirtualLink(rootId, layerId, "ContainsLayer", "model_layer:" + layer.Key));
+            }
+        }
+
+        private async Task ProjectTokenSimilaritiesAsync(CancellationToken cancellationToken)
+        {
+            VisualizerNodeDto? focusNode = Inspector.SelectedNode;
+            if (focusNode?.ModelTokenId is not int focusTokenId)
+            {
+                SimilarityProjectionStatus = "Select a Model token to project its nearest embedding neighbors.";
+                return;
+            }
+            if (!IsSimilarityProjectionView)
+            {
+                SimilarityProjectionStatus = "Select the semantic or token view before projecting similarity neighbors.";
+                return;
+            }
+
+            IsSimilarityProjectionBusy = true;
+            SimilarityProjectionStatus = $"Scanning top-{TopKNeighbors} embedding neighbors for token {focusTokenId}...";
+            try
+            {
+                // The inspector includes the query token itself, so request one extra result and omit that self edge.
+                IReadOnlyList<VisualizerTokenSimilarityDto> neighbors =
+                    await engineService.GetLoadedModelTokenSimilaritiesAsync(
+                        focusTokenId,
+                        TopKNeighbors + 1,
+                        MinWeightThreshold,
+                        cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    BuildTokenSimilarityProjection(focusNode, focusTokenId, neighbors);
+                    SimilarityProjectionStatus = $"Projected {similarityLinks.Count:N0} neighbor link(s) for token {focusTokenId}.";
+                    ApplyFilters();
+                    FrameAllRequestId++;
+                    StatusMessage = SimilarityProjectionStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                SimilarityProjectionStatus = "Embedding-similarity projection cancelled.";
+                throw;
+            }
+            catch (Exception ex)
+            {
+                SimilarityProjectionStatus = $"Embedding-similarity projection failed: {ex.Message}";
+                StatusMessage = SimilarityProjectionStatus;
+                dialogService.ShowError(SimilarityProjectionStatus);
+            }
+            finally
+            {
+                IsSimilarityProjectionBusy = false;
+            }
+        }
+
+        private async Task ProjectClusterSimilaritiesAsync(CancellationToken cancellationToken)
+        {
+            if (!IsSimilarityProjectionView)
+            {
+                ClusterSimilarityProjectionStatus = "Select the semantic or token view before projecting cluster neighbors.";
+                return;
+            }
+
+            VisualizerNodeDto[] seeds = VisibleNodes
+                .Where(node => !node.IsVirtual && node.ModelTokenId.HasValue)
+                .OrderBy(node => node.ModelTokenId)
+                .ThenBy(node => node.Id)
+                .Take(Math.Min(MaximumClusterSimilaritySeeds, ClusterNodeBudget))
+                .ToArray();
+            if (seeds.Length == 0)
+            {
+                ClusterSimilarityProjectionStatus = "No loaded Model tokens are visible in the current overview/focus.";
+                return;
+            }
+
+            IsClusterSimilarityProjectionBusy = true;
+            ClusterSimilarityProjectionStatus =
+                $"Scanning top-{TopKNeighbors} neighbors for at most {seeds.Length} visible Model-token seed(s)...";
+            try
+            {
+                var projections = new List<(VisualizerNodeDto FocusNode, int FocusTokenId,
+                    IReadOnlyList<VisualizerTokenSimilarityDto> Neighbors)>(seeds.Length);
+                foreach (VisualizerNodeDto seed in seeds)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    int tokenId = seed.ModelTokenId!.Value;
+                    // Inspector results include the seed token itself; one extra result preserves the requested neighbor count.
+                    IReadOnlyList<VisualizerTokenSimilarityDto> neighbors =
+                        await engineService.GetLoadedModelTokenSimilaritiesAsync(
+                            tokenId,
+                            TopKNeighbors + 1,
+                            MinWeightThreshold,
+                            cancellationToken);
+                    projections.Add((seed, tokenId, neighbors));
+                }
+
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    BuildTokenSimilarityProjections(projections);
+                    ApplyFilters();
+                    ClusterSimilarityProjectionStatus =
+                        $"Projected {similarityLinks.Count:N0} neighbor link(s) from {projections.Count:N0} of at most {MaximumClusterSimilaritySeeds} Model-token seed(s).";
+                    FrameAllRequestId++;
+                    StatusMessage = ClusterSimilarityProjectionStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                ClusterSimilarityProjectionStatus = "Cluster-wide embedding-similarity projection cancelled.";
+                throw;
+            }
+            catch (Exception ex)
+            {
+                ClusterSimilarityProjectionStatus = $"Cluster-wide embedding-similarity projection failed: {ex.Message}";
+                StatusMessage = ClusterSimilarityProjectionStatus;
+                dialogService.ShowError(ClusterSimilarityProjectionStatus);
+            }
+            finally
+            {
+                IsClusterSimilarityProjectionBusy = false;
+            }
+        }
+
+        private void BuildTokenSimilarityProjection(
+            VisualizerNodeDto focusNode,
+            int focusTokenId,
+            IReadOnlyList<VisualizerTokenSimilarityDto> neighbors)
+        {
+            BuildTokenSimilarityProjections(new[] { (focusNode, focusTokenId, neighbors) });
+        }
+
+        private void BuildTokenSimilarityProjections(
+            IReadOnlyList<(VisualizerNodeDto FocusNode, int FocusTokenId,
+                IReadOnlyList<VisualizerTokenSimilarityDto> Neighbors)> projections)
+        {
+            similarityNodes.Clear();
+            similarityLinks.Clear();
+            Dictionary<int, VisualizerNodeDto> existingModelNodes = allNodes
+                .Where(node => node.ModelTokenId.HasValue)
+                .GroupBy(node => node.ModelTokenId!.Value)
+                .ToDictionary(group => group.Key, group => group.First());
+            var virtualNodesByTokenId = new Dictionary<int, VisualizerNodeDto>();
+            var projectedPairs = new HashSet<(int SourceTokenId, int TargetTokenId)>();
+
+            int projectedIndex = 0;
+            foreach (var projection in projections.OrderBy(item => item.FocusTokenId))
+            {
+                VisualizerNodeDto sourceNode = existingModelNodes.TryGetValue(
+                    projection.FocusTokenId, out VisualizerNodeDto? snapshotFocus)
+                    ? snapshotFocus
+                    : projection.FocusNode;
+                foreach (VisualizerTokenSimilarityDto neighbor in projection.Neighbors
+                             .OrderByDescending(item => item.Cosine)
+                             .ThenBy(item => item.TokenId))
+                {
+                    if (neighbor.TokenId == projection.FocusTokenId ||
+                        !projectedPairs.Add((projection.FocusTokenId, neighbor.TokenId)))
+                    {
+                        continue;
+                    }
+
+                    VisualizerNodeDto targetNode;
+                    if (existingModelNodes.TryGetValue(neighbor.TokenId, out VisualizerNodeDto? snapshotTarget))
+                    {
+                        targetNode = snapshotTarget;
+                    }
+                    else if (!virtualNodesByTokenId.TryGetValue(neighbor.TokenId, out targetNode!))
+                    {
+                        double angle = projectedIndex * 2.399963229728653;
+                        double radius = 4.0 + (projectedIndex % 4) * 0.6;
+                        double x = sourceNode.X + Math.Cos(angle) * radius;
+                        double y = sourceNode.Y + Math.Sin(angle * 0.5) * 1.5;
+                        double z = sourceNode.Z + Math.Sin(angle) * radius;
+                        string label = string.Equals(neighbor.RawToken, neighbor.DecodedToken, StringComparison.Ordinal)
+                            ? $"token {neighbor.TokenId}: {neighbor.DecodedToken}"
+                            : $"token {neighbor.TokenId}: {neighbor.DecodedToken} [raw {neighbor.RawToken}]";
+                        targetNode = CreateVirtualNode(
+                            VirtualId("similarity-token:" + neighbor.WordId.ToString("N")),
+                            label,
+                            "Word",
+                            x,
+                            y,
+                            z,
+                            0.65,
+                            Math.Clamp(neighbor.Cosine, 0.0, 1.0),
+                            $"Model token {neighbor.TokenId} | cosine {neighbor.Cosine:F4} | raw {neighbor.RawToken}",
+                            sourceNode.LayoutBucketKey,
+                            targetId: neighbor.WordId,
+                            partOfSpeech: "Model",
+                            modelTokenId: neighbor.TokenId);
+                        virtualNodesByTokenId.Add(neighbor.TokenId, targetNode);
+                        similarityNodes.Add(targetNode);
+                        projectedIndex++;
+                    }
+
+                    double confidence = Math.Clamp(neighbor.Cosine, 0.0, 1.0);
+                    string labelKey = $"embedding_similarity:{projection.FocusTokenId}:{neighbor.TokenId}";
+                    similarityLinks.Add(new VisualizerLinkDto(
+                        sourceNode.Id,
+                        targetNode.Id,
+                        "Similarity",
+                        confidence,
+                        VirtualId("similarity-link:" + labelKey),
+                        sourceNode.Label,
+                        targetNode.Label,
+                        labelKey,
+                        "ModelProjection",
+                        "ModelWeightInspector"));
+                }
+            }
+        }
+
+        private void BuildTensorProjection(IReadOnlyList<TensorStatistics> statistics)
+        {
+            tensorNodes.Clear();
+            tensorLinks.Clear();
+            tensorVocabularyNodes.Clear();
+            tensorVocabularyLinks.Clear();
+            if (statistics.Count == 0) return;
+
+            double maximumRms = statistics.Max(tensor => double.IsFinite(tensor.Rms) ? tensor.Rms : 0.0);
+            int maximumLayer = statistics
+                .Select(tensor => TryGetLayerIndex(tensor.Name, out int layer) ? layer : -1)
+                .DefaultIfEmpty(-1)
+                .Max();
+            double layerSpacing = 6.0;
+            Guid architectureId = VirtualId("architecture:root");
+            tensorNodes.Add(CreateVirtualNode(
+                architectureId,
+                "Model Architecture",
+                "ModelLayer",
+                0.0,
+                -7.0,
+                0.0,
+                2.0,
+                0.75,
+                "Virtual hub for the loaded model tensor architecture.",
+                "ModelArchitecture"));
+
+            var layerNodes = new Dictionary<int, Guid>();
+            foreach (IGrouping<int, TensorStatistics> layer in statistics
+                         .Where(tensor => TryGetLayerIndex(tensor.Name, out _))
+                         .GroupBy(tensor => GetLayerIndex(tensor.Name))
+                         .OrderBy(group => group.Key))
+            {
+                double angle = 2.0 * Math.PI * layer.Key / 8.0;
+                double centerX = Math.Cos(angle) * 5.0;
+                double centerY = layer.Key * layerSpacing;
+                double centerZ = Math.Sin(angle) * 5.0;
+                Guid layerId = VirtualId("layer:" + layer.Key.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                layerNodes.Add(layer.Key, layerId);
+                tensorNodes.Add(CreateVirtualNode(
+                    layerId,
+                    "Layer " + layer.Key.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    "ModelLayer",
+                    centerX,
+                    centerY,
+                    centerZ,
+                    1.4,
+                    0.8,
+                    $"Layer {layer.Key}: {layer.Count():N0} tensor(s).",
+                    "ModelLayers"));
+                tensorLinks.Add(CreateVirtualLink(architectureId, layerId, "ContainsLayer", "model_layer:" + layer.Key));
+
+                TensorStatistics[] layerTensors = layer.OrderBy(tensor => tensor.Name, StringComparer.Ordinal).ToArray();
+                for (int index = 0; index < layerTensors.Length; index++)
+                {
+                    TensorStatistics tensor = layerTensors[index];
+                    double tensorAngle = (2.0 * Math.PI * index) / Math.Max(1, layerTensors.Length);
+                    double x = centerX + Math.Cos(tensorAngle) * 2.0;
+                    double z = centerZ + Math.Sin(tensorAngle) * 2.0;
+                    double y = centerY + ((index % 2 == 0) ? 0.8 : -0.8);
+                    Guid tensorId = AddTensorNode(tensor, x, y, z, maximumRms);
+                    tensorLinks.Add(CreateVirtualLink(layerId, tensorId, "ContainsTensor", "model_tensor:" + tensor.Name));
+                }
+            }
+
+            TensorStatistics[] globalTensors = statistics
+                .Where(tensor => !TryGetLayerIndex(tensor.Name, out _))
+                .OrderBy(tensor => tensor.Name, StringComparer.Ordinal)
+                .ToArray();
+            Guid? tokenEmbeddingTensorId = null;
+            for (int index = 0; index < globalTensors.Length; index++)
+            {
+                TensorStatistics tensor = globalTensors[index];
+                double y = tensor.Name == "token_embd" ? -3.0 : (maximumLayer + 1) * layerSpacing + 4.0 + index;
+                Guid tensorId = AddTensorNode(tensor, 0.0, y, 0.0, maximumRms);
+                if (string.Equals(tensor.Name, "token_embd", StringComparison.Ordinal))
+                {
+                    tokenEmbeddingTensorId = tensorId;
+                }
+                tensorLinks.Add(CreateVirtualLink(architectureId, tensorId, "ContainsTensor", "model_tensor:" + tensor.Name));
+            }
+
+            if (tokenEmbeddingTensorId.HasValue)
+            {
+                BuildTensorVocabularyClusterProjection(tokenEmbeddingTensorId.Value);
+            }
+        }
+
+        private void BuildTensorVocabularyClusterProjection(Guid tokenEmbeddingTensorId)
+        {
+            var clusters = allNodes
+                .Where(node => string.Equals(node.PartOfSpeech, "Model", StringComparison.OrdinalIgnoreCase) &&
+                               !string.IsNullOrWhiteSpace(node.ClusterKey))
+                .GroupBy(node => node.ClusterKey!, StringComparer.Ordinal)
+                .Select(group => new { Key = group.Key, NodeCount = group.Count() })
+                .OrderBy(group => group.Key, StringComparer.Ordinal)
+                .Take(MaximumVocabularyClusterHubs)
+                .ToArray();
+            if (clusters.Length == 0) return;
+
+            int maximumClusterSize = clusters.Max(cluster => cluster.NodeCount);
+            const int ClustersPerRing = 24;
+            for (int index = 0; index < clusters.Length; index++)
+            {
+                var cluster = clusters[index];
+                int ring = index / ClustersPerRing;
+                int slot = index % ClustersPerRing;
+                int ringCount = Math.Min(ClustersPerRing, clusters.Length - ring * ClustersPerRing);
+                double angle = 2.0 * Math.PI * slot / Math.Max(1, ringCount);
+                double radius = 4.5 + ring * 2.5;
+                double x = Math.Cos(angle) * radius;
+                double y = -3.0 + (ring % 2 == 0 ? -0.75 : 0.75);
+                double z = Math.Sin(angle) * radius;
+                double normalizedWeight = maximumClusterSize > 0
+                    ? (double)cluster.NodeCount / maximumClusterSize
+                    : 0.0;
+                string label = DescribeVocabularyCluster(cluster.Key);
+                string summary =
+                    $"Persisted A12 sub-cluster {cluster.Key} | {cluster.NodeCount:N0} Model token(s) in the loaded snapshot.";
+                Guid clusterNodeId = VirtualId("tensor-vocab-cluster:" + cluster.Key);
+                tensorVocabularyNodes.Add(CreateVirtualNode(
+                    clusterNodeId,
+                    label,
+                    "VocabularyCluster",
+                    x,
+                    y,
+                    z,
+                    0.75 + normalizedWeight * 0.5,
+                    normalizedWeight,
+                    summary,
+                    "VocabularyClusters",
+                    clusterKey: cluster.Key));
+                string linkLabel = "tensor_vocab_cluster:" + cluster.Key;
+                tensorVocabularyLinks.Add(new VisualizerLinkDto(
+                    tokenEmbeddingTensorId,
+                    clusterNodeId,
+                    "EmbedsVocabularyCluster",
+                    1.0,
+                    VirtualId("tensor-vocab-link:" + cluster.Key),
+                    "token_embd",
+                    label,
+                    linkLabel,
+                    "ModelProjection",
+                    "ModelWeightInspector"));
+            }
+        }
+
+        private static string DescribeVocabularyCluster(string clusterKey)
+        {
+            const string subwordPrefix = "a12:subword:";
+            const string byteSpecialPrefix = "a12:byte-special:";
+            if (clusterKey.StartsWith(subwordPrefix, StringComparison.Ordinal))
+            {
+                return "A12 Subwords · " + clusterKey.Substring(subwordPrefix.Length);
+            }
+            if (clusterKey.StartsWith(byteSpecialPrefix, StringComparison.Ordinal))
+            {
+                return "A12 Bytes/Specials · " + clusterKey.Substring(byteSpecialPrefix.Length);
+            }
+            return "A12 Vocabulary · " + clusterKey;
+        }
+
+        private Guid AddTensorNode(TensorStatistics tensor, double x, double y, double z, double maximumRms)
+        {
+            double normalizedRms = maximumRms > 0.0 && double.IsFinite(tensor.Rms)
+                ? Math.Clamp(tensor.Rms / maximumRms, 0.0, 1.0)
+                : 0.0;
+            double logParameterScale = Math.Clamp(Math.Log10(Math.Max(1L, tensor.ParameterCount)) / 12.0, 0.0, 1.0);
+            string scaleSummary = string.Equals(tensor.Kind, "int8", StringComparison.OrdinalIgnoreCase)
+                ? $"Group-{QMat.GroupSize} scales ({tensor.ParameterCount / QMat.GroupSize:N0} group(s)) " +
+                  $"min/mean/max {tensor.MinimumScale:F5}/{tensor.MeanScale:F5}/{tensor.MaximumScale:F5}"
+                : "No quantization scale groups (f32)";
+            string summary =
+                $"{tensor.Kind} {tensor.Rows:N0}x{tensor.Cols:N0} | {tensor.ParameterCount:N0} parameters | " +
+                $"{tensor.PayloadBytes:N0} payload bytes | RMS {tensor.Rms:F5} | {scaleSummary} | " +
+                (tensor.HasLora
+                    ? $"LoRA A/B norms {tensor.LoraANorm:F5}/{tensor.LoraBNorm:F5}"
+                    : "No attached LoRA factor");
+            Guid tensorId = VirtualId("tensor:" + tensor.Name);
+            tensorNodes.Add(CreateVirtualNode(
+                tensorId,
+                tensor.Name,
+                "Tensor",
+                x,
+                y,
+                z,
+                0.5 + logParameterScale,
+                0.45 + normalizedRms * 0.5,
+                summary,
+                "ModelTensors"));
+            return tensorId;
+        }
+
+        private static VisualizerNodeDto CreateVirtualNode(
+            Guid id,
+            string label,
+            string targetKind,
+            double x,
+            double y,
+            double z,
+            double size,
+            double magnitude,
+            string summary,
+            string bucket,
+            Guid targetId = default,
+            string? partOfSpeech = null,
+            int? modelTokenId = null,
+            string? clusterKey = null)
+        {
+            byte red = (byte)Math.Clamp((int)(70 + magnitude * 170), 0, 255);
+            byte green = (byte)Math.Clamp((int)(130 + magnitude * 90), 0, 255);
+            byte blue = (byte)Math.Clamp((int)(210 - magnitude * 100), 0, 255);
+            return new VisualizerNodeDto(
+                id,
+                label,
+                targetKind,
+                x,
+                y,
+                z,
+                size,
+                1.0,
+                red,
+                green,
+                blue,
+                TargetId: targetId,
+                IsTrusted: false,
+                Class: "ModelProjection",
+                Weight: Math.Clamp(magnitude, 0.0, 1.0),
+                Summary: summary,
+                LayoutBucketKey: bucket,
+                PartOfSpeech: partOfSpeech,
+                IsVirtual: true,
+                ModelTokenId: modelTokenId,
+                ClusterKey: clusterKey);
+        }
+
+        private static VisualizerLinkDto CreateVirtualLink(Guid sourceId, Guid targetId, string relation, string label) =>
+            new VisualizerLinkDto(
+                sourceId,
+                targetId,
+                relation,
+                1.0,
+                VirtualId("link:" + label),
+                label,
+                label,
+                label,
+                "ModelProjection",
+                "ModelWeightInspector");
+
+        private static Guid VirtualId(string value)
+        {
+            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes("OPEN-LRD.Visualizer:" + value));
+            return new Guid(hash.AsSpan(0, 16));
+        }
+
+        private static bool TryGetLayerIndex(string tensorName, out int layerIndex)
+        {
+            layerIndex = -1;
+            if (!tensorName.StartsWith("blk.", StringComparison.Ordinal)) return false;
+            int separator = tensorName.IndexOf('.', 4);
+            return separator > 4 && int.TryParse(tensorName.Substring(4, separator - 4), out layerIndex);
+        }
+
+        private static int GetLayerIndex(string tensorName)
+        {
+            _ = TryGetLayerIndex(tensorName, out int layerIndex);
+            return layerIndex;
         }
 
         private void ResetFilters()
@@ -697,12 +2631,14 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             MovementSpeed = 1.0;
             RotationSpeed = 1.0;
             MeshScale = 1.0;
+            MinWeightThreshold = 0.0;
             InvertMouseX = true;
             InvertMouseY = false;
             LabelMode = "Focused";
             ShowLabels = true;
             ShowLayoutOverlay = false;
             ShowStagedContainmentLinks = false;
+            ViewMode = StandardViewMode;
         }
     }
 }

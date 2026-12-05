@@ -36,22 +36,27 @@ namespace OPEN_LRD.Reasoning.Inference
         /// Ties in probability are broken by lower index, so the result is deterministic.
         /// </summary>
         /// <param name="logits">Unnormalized scores, at least one value, all finite.</param>
-        /// <param name="temperature">Positive temperature.</param>
-        /// <param name="topP">Nucleus mass in (0, 1].</param>
+        /// <param name="temperature">Non-negative temperature. Zero selects the argmax greedily (ties choose the lowest index).</param>
+        /// <param name="topP">Nucleus mass in (0, 1]. Ignored when temperature is zero.</param>
         /// <returns>The sampled token index.</returns>
         public int Sample(ReadOnlySpan<float> logits, double temperature = DefaultTemperature, double topP = DefaultTopP)
         {
             if (logits.IsEmpty) throw new ArgumentException("Logits must not be empty.", nameof(logits));
-            if (!(temperature > 0) || !double.IsFinite(temperature)) throw new ArgumentOutOfRangeException(nameof(temperature));
+            if (!(temperature >= 0) || !double.IsFinite(temperature)) throw new ArgumentOutOfRangeException(nameof(temperature));
             if (!(topP > 0) || topP > 1) throw new ArgumentOutOfRangeException(nameof(topP));
 
             int n = logits.Length;
-            double max = double.NegativeInfinity;
+            int best = 0;
             for (int i = 0; i < n; i++)
             {
                 if (!float.IsFinite(logits[i])) throw new ArgumentException("Logits must be finite.", nameof(logits));
-                if (logits[i] > max) max = logits[i];
+                if (logits[i] > logits[best]) best = i;
             }
+            if (temperature == 0)
+            {
+                return best;
+            }
+            double max = logits[best];
             double[] prob = new double[n];
             double total = 0;
             for (int i = 0; i < n; i++)

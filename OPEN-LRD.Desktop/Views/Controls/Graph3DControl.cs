@@ -19,6 +19,8 @@ namespace OPEN_LRD.Desktop.Views.Controls
     /// </summary>
     public sealed class Graph3DControl : Grid
     {
+        private const int MaximumClusterSpheres = 64;
+        private const float CameraFramingDistanceFactor = 2.8f;
         /// <summary>Identifies the NodesSource dependency property.</summary>
         public static readonly DependencyProperty NodesSourceProperty =
             DependencyProperty.Register(nameof(NodesSource), typeof(IEnumerable<VisualizerNodeDto>), typeof(Graph3DControl),
@@ -33,6 +35,27 @@ namespace OPEN_LRD.Desktop.Views.Controls
         public static readonly DependencyProperty LayoutSourceProperty =
             DependencyProperty.Register(nameof(LayoutSource), typeof(VisualizerLayoutDto), typeof(Graph3DControl),
                 new PropertyMetadata(null, OnLayoutOverlayChanged));
+
+        /// <summary>Identifies the persisted sub-cluster sphere overlay dependency property.</summary>
+        public static readonly DependencyProperty SubClusterSpheresSourceProperty =
+            DependencyProperty.Register(nameof(SubClusterSpheresSource), typeof(IEnumerable<VisualizerSubClusterSphereDto>),
+                typeof(Graph3DControl), new PropertyMetadata(null, OnLayoutOverlayChanged));
+
+        /// <summary>Identifies the macro-overview hub badge source dependency property.</summary>
+        public static readonly DependencyProperty MacroHubBadgesSourceProperty =
+            DependencyProperty.Register(nameof(MacroHubBadgesSource), typeof(IEnumerable<VisualizerMacroHubBadgeDto>),
+                typeof(Graph3DControl), new PropertyMetadata(null, OnLayoutOverlayChanged));
+
+        /// <summary>Identifies the macro-overview inter-cluster link source dependency property.</summary>
+        public static readonly DependencyProperty MacroInterClusterLinksSourceProperty =
+            DependencyProperty.Register(nameof(MacroInterClusterLinksSource),
+                typeof(IEnumerable<VisualizerAggregatedInterClusterLinkDto>), typeof(Graph3DControl),
+                new PropertyMetadata(null, OnLayoutOverlayChanged));
+
+        /// <summary>Identifies the bounded top-weighted macro landmark source dependency property.</summary>
+        public static readonly DependencyProperty MacroLandmarksSourceProperty =
+            DependencyProperty.Register(nameof(MacroLandmarksSource), typeof(IEnumerable<VisualizerNodeDto>),
+                typeof(Graph3DControl), new PropertyMetadata(null, OnLayoutOverlayChanged));
 
         /// <summary>Identifies the ShowLayoutOverlay dependency property.</summary>
         public static readonly DependencyProperty ShowLayoutOverlayProperty =
@@ -61,6 +84,10 @@ namespace OPEN_LRD.Desktop.Views.Controls
         /// <summary>Identifies the SelectLinkCommand dependency property.</summary>
         public static readonly DependencyProperty SelectLinkCommandProperty =
             DependencyProperty.Register(nameof(SelectLinkCommand), typeof(ICommand), typeof(Graph3DControl), new PropertyMetadata(null));
+
+        /// <summary>Identifies the command invoked when a visible primary layout bucket sphere is picked.</summary>
+        public static readonly DependencyProperty FocusClusterCommandProperty =
+            DependencyProperty.Register(nameof(FocusClusterCommand), typeof(ICommand), typeof(Graph3DControl), new PropertyMetadata(null));
 
         /// <summary>Identifies the CloseCommand dependency property.</summary>
         public static readonly DependencyProperty CloseCommandProperty =
@@ -146,6 +173,20 @@ namespace OPEN_LRD.Desktop.Views.Controls
         private readonly Stopwatch frameClock = new();
         private double lastFrameSeconds;
         private VisualizerNodeDto? hoveredNode;
+        private int activeSubClusterSphereCount;
+        private int activeAggregatedInterClusterBeamCount;
+        private int activeMacroLandmarkCount;
+        private int lastRenderedMacroHubBadgeCount;
+        private bool cameraTransitionActive;
+        private Vector3 cameraTransitionStartPosition;
+        private Vector3 cameraTransitionTargetPosition;
+        private float cameraTransitionStartYaw;
+        private float cameraTransitionTargetYaw;
+        private float cameraTransitionStartPitch;
+        private float cameraTransitionTargetPitch;
+        private double cameraTransitionElapsed;
+        private double cameraTransitionDuration;
+        private const double DefaultCameraTransitionDurationSeconds = 0.4;
 
         /// <summary>Gets or sets the visible nodes collection.</summary>
         public IEnumerable<VisualizerNodeDto>? NodesSource
@@ -166,6 +207,34 @@ namespace OPEN_LRD.Desktop.Views.Controls
         {
             get => (VisualizerLayoutDto?)GetValue(LayoutSourceProperty);
             set => SetValue(LayoutSourceProperty, value);
+        }
+
+        /// <summary>Gets or sets the persisted sub-cluster spheres shown with the layout overlay.</summary>
+        public IEnumerable<VisualizerSubClusterSphereDto>? SubClusterSpheresSource
+        {
+            get => (IEnumerable<VisualizerSubClusterSphereDto>?)GetValue(SubClusterSpheresSourceProperty);
+            set => SetValue(SubClusterSpheresSourceProperty, value);
+        }
+
+        /// <summary>Gets or sets the macro-overview hub badges projected above primary layout buckets.</summary>
+        public IEnumerable<VisualizerMacroHubBadgeDto>? MacroHubBadgesSource
+        {
+            get => (IEnumerable<VisualizerMacroHubBadgeDto>?)GetValue(MacroHubBadgesSourceProperty);
+            set => SetValue(MacroHubBadgesSourceProperty, value);
+        }
+
+        /// <summary>Gets or sets aggregated inter-cluster links rendered between macro hubs.</summary>
+        public IEnumerable<VisualizerAggregatedInterClusterLinkDto>? MacroInterClusterLinksSource
+        {
+            get => (IEnumerable<VisualizerAggregatedInterClusterLinkDto>?)GetValue(MacroInterClusterLinksSourceProperty);
+            set => SetValue(MacroInterClusterLinksSourceProperty, value);
+        }
+
+        /// <summary>Gets or sets the bounded top-weighted nodes highlighted in macro overview.</summary>
+        public IEnumerable<VisualizerNodeDto>? MacroLandmarksSource
+        {
+            get => (IEnumerable<VisualizerNodeDto>?)GetValue(MacroLandmarksSourceProperty);
+            set => SetValue(MacroLandmarksSourceProperty, value);
         }
 
         /// <summary>Gets or sets whether layout spokes and virtual sphere wireframes are visible.</summary>
@@ -208,6 +277,13 @@ namespace OPEN_LRD.Desktop.Views.Controls
         {
             get => (ICommand?)GetValue(SelectLinkCommandProperty);
             set => SetValue(SelectLinkCommandProperty, value);
+        }
+
+        /// <summary>Gets or sets the command invoked when a visible layout bucket sphere is picked.</summary>
+        public ICommand? FocusClusterCommand
+        {
+            get => (ICommand?)GetValue(FocusClusterCommandProperty);
+            set => SetValue(FocusClusterCommandProperty, value);
         }
 
         /// <summary>Gets or sets the command invoked on Escape.</summary>
@@ -306,6 +382,44 @@ namespace OPEN_LRD.Desktop.Views.Controls
 
         /// <summary>Gets count of active virtual layout overlay batches (for verification).</summary>
         internal int ActiveLayoutOverlayBatchCount => layoutOverlayGroup.Children.Count;
+
+        /// <summary>Gets the number of currently rendered persisted sub-cluster spheres for verification.</summary>
+        internal int ActiveSubClusterSphereCount => activeSubClusterSphereCount;
+
+        /// <summary>Gets the number of aggregated inter-cluster beams in the current layout overlay.</summary>
+        internal int ActiveAggregatedInterClusterBeamCount => activeAggregatedInterClusterBeamCount;
+
+        /// <summary>Gets the number of loaded-snapshot landmark halos rendered in the layout overlay.</summary>
+        internal int ActiveMacroLandmarkCount => activeMacroLandmarkCount;
+
+        /// <summary>Gets the number of macro hub badges drawn on the most recent 2D overlay pass.</summary>
+        internal int LastRenderedMacroHubBadgeCount => lastRenderedMacroHubBadgeCount;
+
+        /// <summary>Draws the macro hub badges through the normal 2D overlay renderer for STA tests.</summary>
+        internal int RenderMacroHubBadgesForTest(DrawingContext drawingContext) =>
+            labelOverlay.DrawMacroHubBadgesForTest(drawingContext);
+
+        /// <summary>Exposes transition state and camera pose to deterministic STA lifecycle tests.</summary>
+        internal bool IsCameraTransitionActiveForTest => cameraTransitionActive;
+
+        /// <summary>Gets the current camera position for deterministic STA lifecycle tests.</summary>
+        internal Point3D CameraPositionForTest => camera.Position;
+
+        /// <summary>Gets the current camera transition target for deterministic STA lifecycle tests.</summary>
+        internal Point3D CameraTransitionTargetForTest => new(
+            cameraTransitionTargetPosition.X,
+            cameraTransitionTargetPosition.Y,
+            cameraTransitionTargetPosition.Z);
+
+        /// <summary>Advances the active camera transition using a deterministic elapsed-time delta for STA tests.</summary>
+        internal void AdvanceCameraTransitionForTest(double elapsedSeconds)
+        {
+            if (UpdateCameraTransition(elapsedSeconds))
+            {
+                SyncCameraVisual();
+                labelOverlay.InvalidateVisual();
+            }
+        }
 
         /// <summary>Initializes a new instance of <see cref="Graph3DControl"/>.</summary>
         public Graph3DControl()
@@ -410,7 +524,9 @@ namespace OPEN_LRD.Desktop.Views.Controls
 
         private static void OnLayoutOverlayChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
-            ((Graph3DControl)d).RebuildLayoutOverlay();
+            var control = (Graph3DControl)d;
+            control.RebuildLayoutOverlay();
+            control.labelOverlay.InvalidateVisual();
         }
 
         /// <inheritdoc/>
@@ -460,6 +576,7 @@ namespace OPEN_LRD.Desktop.Views.Controls
 
             if (isRightMouseDragging)
             {
+                cameraTransitionActive = false;
                 double dx = pt.X - lastMousePoint.X;
                 double dy = pt.Y - lastMousePoint.Y;
                 lastMousePoint = pt;
@@ -489,6 +606,7 @@ namespace OPEN_LRD.Desktop.Views.Controls
         protected override void OnMouseWheel(MouseWheelEventArgs e)
         {
             base.OnMouseWheel(e);
+            cameraTransitionActive = false;
             float step = e.Delta > 0 ? 3.0f : -3.0f;
             float speedScale = (float)Math.Clamp(MovementSpeed, 0.1, 5.0);
             camPos += GetLookVector() * (step * speedScale);
@@ -539,6 +657,13 @@ namespace OPEN_LRD.Desktop.Views.Controls
             double dt = Math.Clamp(now - lastFrameSeconds, 0.0, 0.1);
             lastFrameSeconds = now;
 
+            bool cameraTransitionChanged = dt > 0.0 && UpdateCameraTransition(dt);
+            if (cameraTransitionChanged)
+            {
+                SyncCameraVisual();
+                labelOverlay.InvalidateVisual();
+            }
+
             if (!IsKeyboardFocusWithin || Keyboard.FocusedElement is TextBox || dt <= 0.0)
             {
                 return;
@@ -559,6 +684,8 @@ namespace OPEN_LRD.Desktop.Views.Controls
             {
                 return;
             }
+
+            cameraTransitionActive = false;
 
             float boost = shift ? 4.0f : 1.0f;
 
@@ -695,6 +822,9 @@ namespace OPEN_LRD.Desktop.Views.Controls
         private void RebuildLayoutOverlay()
         {
             layoutOverlayGroup.Children.Clear();
+            activeSubClusterSphereCount = 0;
+            activeAggregatedInterClusterBeamCount = 0;
+            activeMacroLandmarkCount = 0;
             if (!ShowLayoutOverlay || LayoutSource is null) return;
 
             var anchor = new Vector3(
@@ -729,6 +859,94 @@ namespace OPEN_LRD.Desktop.Views.Controls
                     _ => Color.FromRgb(148, 163, 184)
                 };
                 AddFrozenMeshBatch(layoutOverlayGroup, mesh, color, emissive: true);
+            }
+
+            var bucketsByKey = LayoutSource.Buckets.ToDictionary(bucket => bucket.Key, StringComparer.Ordinal);
+            var aggregateMesh = new MeshGeometry3D();
+            foreach (VisualizerAggregatedInterClusterLinkDto link in
+                     MacroInterClusterLinksSource ?? Array.Empty<VisualizerAggregatedInterClusterLinkDto>())
+            {
+                if (!bucketsByKey.TryGetValue(link.SourceBucketKey, out VisualizerLayoutBucketDto? source) ||
+                    !bucketsByKey.TryGetValue(link.TargetBucketKey, out VisualizerLayoutBucketDto? target) ||
+                    !double.IsFinite(source.CenterX) || !double.IsFinite(source.CenterY) || !double.IsFinite(source.CenterZ) ||
+                    !double.IsFinite(target.CenterX) || !double.IsFinite(target.CenterY) || !double.IsFinite(target.CenterZ))
+                {
+                    continue;
+                }
+
+                float averageConfidence = link.LinkCount > 0
+                    ? (float)Math.Clamp(link.AggregateConfidence / link.LinkCount, 0.0, 1.0)
+                    : 0.0f;
+                float thickness = Math.Clamp(0.035f + MathF.Log2(Math.Max(1, link.LinkCount)) * 0.018f +
+                                              averageConfidence * 0.025f, 0.035f, 0.16f);
+                AppendBeam(
+                    aggregateMesh,
+                    new Vector3((float)source.CenterX, (float)source.CenterY, (float)source.CenterZ),
+                    new Vector3((float)target.CenterX, (float)target.CenterY, (float)target.CenterZ),
+                    thickness);
+                activeAggregatedInterClusterBeamCount++;
+            }
+            AddFrozenMeshBatch(layoutOverlayGroup, aggregateMesh, Color.FromRgb(56, 189, 248), emissive: true);
+
+            var landmarkMesh = new MeshGeometry3D();
+            foreach (VisualizerNodeDto landmark in MacroLandmarksSource ?? Array.Empty<VisualizerNodeDto>())
+            {
+                if (!nodeById.ContainsKey(landmark.Id) ||
+                    !double.IsFinite(landmark.X) || !double.IsFinite(landmark.Y) || !double.IsFinite(landmark.Z))
+                {
+                    continue;
+                }
+
+                float radius = Math.Clamp(0.55f + (float)Math.Clamp(landmark.Weight, 0.0, 1.0) * 0.7f, 0.55f, 1.25f);
+                AppendWireSphere(
+                    landmarkMesh,
+                    new Vector3((float)landmark.X, (float)landmark.Y, (float)landmark.Z),
+                    radius,
+                    segments: 8,
+                    longitudeRings: 3);
+                activeMacroLandmarkCount++;
+            }
+            AddFrozenMeshBatch(layoutOverlayGroup, landmarkMesh, Color.FromRgb(253, 224, 71), emissive: true);
+
+            Color[] subClusterPalette =
+            {
+                Color.FromRgb(56, 189, 248),
+                Color.FromRgb(192, 132, 252),
+                Color.FromRgb(251, 191, 36),
+                Color.FromRgb(74, 222, 128),
+                Color.FromRgb(251, 113, 133),
+                Color.FromRgb(45, 212, 191)
+            };
+            foreach (IGrouping<int, VisualizerSubClusterSphereDto> paletteGroup in
+                     GetRenderableSubClusterSpheres()
+                     .Where(sphere => sphere.PaletteIndex >= 0 && sphere.PaletteIndex < subClusterPalette.Length)
+                     .GroupBy(sphere => sphere.PaletteIndex)
+                     .OrderBy(group => group.Key))
+            {
+                var mesh = new MeshGeometry3D();
+                foreach (VisualizerSubClusterSphereDto sphere in paletteGroup)
+                {
+                    if (!bucketsByKey.TryGetValue(sphere.ParentBucketKey, out VisualizerLayoutBucketDto? parent) ||
+                        !double.IsFinite(sphere.Radius) || sphere.Radius <= 0.0 ||
+                        !double.IsFinite(sphere.CenterX) || !double.IsFinite(sphere.CenterY) ||
+                        !double.IsFinite(sphere.CenterZ))
+                    {
+                        continue;
+                    }
+
+                    Vector3 center = new Vector3(
+                        (float)sphere.CenterX,
+                        (float)sphere.CenterY,
+                        (float)sphere.CenterZ);
+                    Vector3 parentCenter = new Vector3(
+                        (float)parent.CenterX,
+                        (float)parent.CenterY,
+                        (float)parent.CenterZ);
+                    AppendBeam(mesh, parentCenter, center, 0.045f);
+                    AppendWireSphere(mesh, center, (float)sphere.Radius, segments: 12, longitudeRings: 4);
+                    activeSubClusterSphereCount++;
+                }
+                AddFrozenMeshBatch(layoutOverlayGroup, mesh, subClusterPalette[paletteGroup.Key], emissive: true);
             }
 
             var anchorMesh = new MeshGeometry3D();
@@ -773,10 +991,13 @@ namespace OPEN_LRD.Desktop.Views.Controls
             target.Children.Add(model);
         }
 
-        private static void AppendWireSphere(MeshGeometry3D mesh, Vector3 center, float radius)
+        private static void AppendWireSphere(
+            MeshGeometry3D mesh,
+            Vector3 center,
+            float radius,
+            int segments = 24,
+            int longitudeRings = 8)
         {
-            const int segments = 24;
-            const int longitudeRings = 8;
             float[] latitudes = { -60f, -30f, 0f, 30f, 60f };
 
             foreach (float latitudeDegrees in latitudes)
@@ -854,23 +1075,107 @@ namespace OPEN_LRD.Desktop.Views.Controls
             }
         }
 
-        /// <summary>Frames all visible nodes inside the camera frustum.</summary>
+        /// <summary>Frames all visible nodes and active virtual spheres inside the camera frustum.</summary>
         public void FrameAll()
         {
             float scale = (float)Math.Clamp(MeshScale, 0.1, 5.0);
-            Vector3 scaledCenter = graphCenter * scale;
-            float dist = MathF.Max(graphRadius * scale * 2.2f, 12.0f);
+            GetFramingBounds(out Vector3 center, out float radius);
+            Vector3 scaledCenter = center * scale;
+            float dist = MathF.Max(radius * scale * CameraFramingDistanceFactor, 12.0f);
+            const float targetYaw = MathF.PI * 1.2f;
+            const float targetPitch = -0.25f;
+            Vector3 targetPosition = scaledCenter - GetLookVector(targetYaw, targetPitch) * dist;
+            StartCameraTransition(targetPosition, targetYaw, targetPitch);
+        }
+
+        /// <summary>Immediately resets the camera pose to the standard framed orientation.</summary>
+        public void ResetCameraPose()
+        {
+            float scale = (float)Math.Clamp(MeshScale, 0.1, 5.0);
+            GetFramingBounds(out Vector3 center, out float radius);
+            Vector3 scaledCenter = center * scale;
+            float dist = MathF.Max(radius * scale * CameraFramingDistanceFactor, 12.0f);
             camYaw = MathF.PI * 1.2f;
             camPitch = -0.25f;
             camPos = scaledCenter - GetLookVector() * dist;
+            cameraTransitionTargetPosition = camPos;
+            cameraTransitionTargetYaw = camYaw;
+            cameraTransitionTargetPitch = camPitch;
+            cameraTransitionActive = false;
             SyncCameraVisual();
             labelOverlay.InvalidateVisual();
         }
 
-        /// <summary>Resets camera pose to initial framed orientation.</summary>
-        public void ResetCameraPose()
+        private void GetFramingBounds(out Vector3 center, out float radius)
         {
-            FrameAll();
+            Vector3 min = new(float.MaxValue);
+            Vector3 max = new(float.MinValue);
+            bool hasBounds = false;
+
+            void Include(Vector3 point, float extent)
+            {
+                Vector3 pad = new(extent);
+                min = Vector3.Min(min, point - pad);
+                max = Vector3.Max(max, point + pad);
+                hasBounds = true;
+            }
+
+            foreach (var n in currentNodes)
+            {
+                Include(new Vector3((float)n.X, (float)n.Y, (float)n.Z), 0f);
+            }
+
+            if (ShowLayoutOverlay)
+            {
+                var activeBucketKeys = currentNodes
+                    .Where(node => !string.IsNullOrWhiteSpace(node.LayoutBucketKey))
+                    .Select(node => node.LayoutBucketKey)
+                    .ToHashSet(StringComparer.Ordinal);
+                bool focusedSingleBucket = activeBucketKeys.Count == 1;
+
+                if (LayoutSource is not null)
+                {
+                    foreach (VisualizerLayoutBucketDto bucket in LayoutSource.Buckets)
+                    {
+                        if (!double.IsFinite(bucket.Radius) || bucket.Radius <= 0.0 ||
+                            !double.IsFinite(bucket.CenterX) || !double.IsFinite(bucket.CenterY) ||
+                            !double.IsFinite(bucket.CenterZ) ||
+                            (focusedSingleBucket && !activeBucketKeys.Contains(bucket.Key)))
+                        {
+                            continue;
+                        }
+
+                        Include(
+                            new Vector3((float)bucket.CenterX, (float)bucket.CenterY, (float)bucket.CenterZ),
+                            (float)bucket.Radius);
+                    }
+                }
+
+                foreach (VisualizerSubClusterSphereDto sphere in GetRenderableSubClusterSpheres())
+                {
+                    if (!double.IsFinite(sphere.Radius) || sphere.Radius <= 0.0 ||
+                        !double.IsFinite(sphere.CenterX) || !double.IsFinite(sphere.CenterY) ||
+                        !double.IsFinite(sphere.CenterZ) ||
+                        (focusedSingleBucket && !activeBucketKeys.Contains(sphere.ParentBucketKey)))
+                    {
+                        continue;
+                    }
+
+                    Include(
+                        new Vector3((float)sphere.CenterX, (float)sphere.CenterY, (float)sphere.CenterZ),
+                        (float)sphere.Radius);
+                }
+            }
+
+            if (!hasBounds)
+            {
+                center = graphCenter;
+                radius = graphRadius;
+                return;
+            }
+
+            center = (min + max) * 0.5f;
+            radius = MathF.Max(Vector3.Distance(min, max) * 0.5f, 6.0f);
         }
 
         /// <summary>Centers the camera on the currently selected Node or Link midpoint.</summary>
@@ -885,9 +1190,52 @@ namespace OPEN_LRD.Desktop.Views.Controls
             Vector3 target = GetSelectionWorldCenter();
             float scale = (float)Math.Clamp(MeshScale, 0.1, 5.0);
             float standoff = MathF.Max(6.0f * scale, 5.0f);
-            camPos = target - GetLookVector() * standoff;
-            SyncCameraVisual();
-            labelOverlay.InvalidateVisual();
+            Vector3 targetPosition = target - GetLookVector() * standoff;
+            StartCameraTransition(targetPosition, camYaw, camPitch);
+        }
+
+        private void StartCameraTransition(Vector3 targetPosition, float targetYaw, float targetPitch)
+        {
+            cameraTransitionStartPosition = camPos;
+            cameraTransitionTargetPosition = targetPosition;
+            cameraTransitionStartYaw = camYaw;
+            cameraTransitionTargetYaw = camYaw + MathF.IEEERemainder(targetYaw - camYaw, MathF.Tau);
+            cameraTransitionStartPitch = camPitch;
+            cameraTransitionTargetPitch = Math.Clamp(targetPitch, -1.48f, 1.48f);
+            cameraTransitionElapsed = 0.0;
+            cameraTransitionDuration = DefaultCameraTransitionDurationSeconds;
+            cameraTransitionActive = Vector3.DistanceSquared(cameraTransitionStartPosition, cameraTransitionTargetPosition) > 1e-6f ||
+                                     MathF.Abs(cameraTransitionTargetYaw - cameraTransitionStartYaw) > 1e-5f ||
+                                     MathF.Abs(cameraTransitionTargetPitch - cameraTransitionStartPitch) > 1e-5f;
+            if (!cameraTransitionActive)
+            {
+                SyncCameraVisual();
+            }
+        }
+
+        private bool UpdateCameraTransition(double elapsedSeconds)
+        {
+            if (!cameraTransitionActive || !double.IsFinite(elapsedSeconds) || elapsedSeconds <= 0.0)
+            {
+                return false;
+            }
+
+            cameraTransitionElapsed = Math.Min(cameraTransitionElapsed + elapsedSeconds, cameraTransitionDuration);
+            float progress = (float)(cameraTransitionElapsed / cameraTransitionDuration);
+            float easedProgress = progress * progress * (3.0f - 2.0f * progress);
+            camPos = Vector3.Lerp(cameraTransitionStartPosition, cameraTransitionTargetPosition, easedProgress);
+            camYaw = cameraTransitionStartYaw +
+                     (cameraTransitionTargetYaw - cameraTransitionStartYaw) * easedProgress;
+            camPitch = cameraTransitionStartPitch +
+                       (cameraTransitionTargetPitch - cameraTransitionStartPitch) * easedProgress;
+            if (progress >= 1.0f)
+            {
+                camPos = cameraTransitionTargetPosition;
+                camYaw = cameraTransitionTargetYaw;
+                camPitch = cameraTransitionTargetPitch;
+                cameraTransitionActive = false;
+            }
+            return true;
         }
 
         private Vector3 GetSelectionWorldCenter()
@@ -912,11 +1260,16 @@ namespace OPEN_LRD.Desktop.Views.Controls
 
         private Vector3 GetLookVector()
         {
-            float cosP = MathF.Cos(camPitch);
+            return GetLookVector(camYaw, camPitch);
+        }
+
+        private static Vector3 GetLookVector(float yaw, float pitch)
+        {
+            float cosP = MathF.Cos(pitch);
             return Vector3.Normalize(new Vector3(
-                MathF.Sin(camYaw) * cosP,
-                MathF.Sin(camPitch),
-                MathF.Cos(camYaw) * cosP));
+                MathF.Sin(yaw) * cosP,
+                MathF.Sin(pitch),
+                MathF.Cos(yaw) * cosP));
         }
 
         private void SyncCameraVisual()
@@ -929,8 +1282,18 @@ namespace OPEN_LRD.Desktop.Views.Controls
 
         private void PerformRaycastPick(Point screenPt)
         {
-            var hitNode = FindClosestHitNode(screenPt);
-            if (hitNode is not null)
+            VisualizerNodeDto? hitNode = FindClosestHitNode(screenPt, out float nodeDistance);
+            VisualizerLinkDto? hitLink = FindClosestHitLink(screenPt, out float linkDistance);
+            string? hitSubClusterKey = FindClosestHitSubClusterSphere(screenPt, out float subClusterDistance);
+            string? hitBucketKey = FindClosestHitLayoutBucket(screenPt, out float bucketDistance);
+
+            float closestDistance = float.MaxValue;
+            if (hitNode is not null && nodeDistance < closestDistance) closestDistance = nodeDistance;
+            if (hitLink is not null && linkDistance < closestDistance) closestDistance = linkDistance;
+            if (hitSubClusterKey is not null && subClusterDistance < closestDistance) closestDistance = subClusterDistance;
+            if (hitBucketKey is not null && bucketDistance < closestDistance) closestDistance = bucketDistance;
+
+            if (hitNode is not null && nodeDistance == closestDistance)
             {
                 if (SelectNodeCommand?.CanExecute(hitNode) == true)
                 {
@@ -939,13 +1302,21 @@ namespace OPEN_LRD.Desktop.Views.Controls
                 return;
             }
 
-            var hitLink = FindClosestHitLink(screenPt);
-            if (hitLink is not null)
+            if (hitLink is not null && linkDistance == closestDistance)
             {
                 if (SelectLinkCommand?.CanExecute(hitLink) == true)
                 {
                     SelectLinkCommand.Execute(hitLink);
                 }
+                return;
+            }
+
+            string? hitFocusKey = hitSubClusterKey is not null && subClusterDistance == closestDistance
+                ? hitSubClusterKey
+                : hitBucketKey;
+            if (hitFocusKey is not null && FocusClusterCommand?.CanExecute(hitFocusKey) == true)
+            {
+                FocusClusterCommand.Execute(hitFocusKey);
                 return;
             }
 
@@ -955,8 +1326,116 @@ namespace OPEN_LRD.Desktop.Views.Controls
             }
         }
 
-        private VisualizerNodeDto? FindClosestHitNode(Point screenPt)
+        private string? FindClosestHitLayoutBucket(Point screenPt, out float closestHit)
         {
+            closestHit = float.MaxValue;
+            if (!ShowLayoutOverlay || LayoutSource is null ||
+                !TryBuildPickRay(screenPt, out Vector3 rayOrigin, out Vector3 rayDir))
+            {
+                return null;
+            }
+
+            float scale = (float)Math.Clamp(MeshScale, 0.1, 5.0);
+            string? closestBucketKey = null;
+            foreach (VisualizerLayoutBucketDto bucket in LayoutSource.Buckets)
+            {
+                if (!double.IsFinite(bucket.Radius) || bucket.Radius <= 0.0 ||
+                    !double.IsFinite(bucket.CenterX) || !double.IsFinite(bucket.CenterY) ||
+                    !double.IsFinite(bucket.CenterZ))
+                {
+                    continue;
+                }
+
+                Vector3 center = new Vector3(
+                    (float)bucket.CenterX,
+                    (float)bucket.CenterY,
+                    (float)bucket.CenterZ) * scale;
+                float radius = (float)bucket.Radius * scale;
+                if (RayIntersectsSphere(rayOrigin, rayDir, center, radius, out float distance) && distance < closestHit)
+                {
+                    closestHit = distance;
+                    closestBucketKey = bucket.Key;
+                }
+            }
+            return closestBucketKey;
+        }
+
+        private string? FindClosestHitSubClusterSphere(Point screenPt, out float closestHit)
+        {
+            closestHit = float.MaxValue;
+            if (!ShowLayoutOverlay || SubClusterSpheresSource is null ||
+                !TryBuildPickRay(screenPt, out Vector3 rayOrigin, out Vector3 rayDir))
+            {
+                return null;
+            }
+
+            float scale = (float)Math.Clamp(MeshScale, 0.1, 5.0);
+            string? closestFocusKey = null;
+            foreach (VisualizerSubClusterSphereDto sphere in GetRenderableSubClusterSpheres())
+            {
+                if (!double.IsFinite(sphere.Radius) || sphere.Radius <= 0.0 ||
+                    !double.IsFinite(sphere.CenterX) || !double.IsFinite(sphere.CenterY) ||
+                    !double.IsFinite(sphere.CenterZ))
+                {
+                    continue;
+                }
+
+                Vector3 center = new Vector3(
+                    (float)sphere.CenterX,
+                    (float)sphere.CenterY,
+                    (float)sphere.CenterZ) * scale;
+                float radius = (float)sphere.Radius * scale;
+                if (RayIntersectsSphere(rayOrigin, rayDir, center, radius, out float distance) && distance < closestHit)
+                {
+                    closestHit = distance;
+                    closestFocusKey = sphere.FocusKey;
+                }
+            }
+            return closestFocusKey;
+        }
+
+        private IEnumerable<VisualizerSubClusterSphereDto> GetRenderableSubClusterSpheres()
+        {
+            if (SubClusterSpheresSource is null || LayoutSource is null)
+            {
+                return Array.Empty<VisualizerSubClusterSphereDto>();
+            }
+
+            int primarySphereCount = LayoutSource.Buckets.Count(IsValidLayoutSphere);
+            int remainingSphereCount = Math.Max(0, MaximumClusterSpheres - primarySphereCount);
+            return SubClusterSpheresSource.Take(remainingSphereCount);
+        }
+
+        private static bool IsValidLayoutSphere(VisualizerLayoutBucketDto bucket) =>
+            double.IsFinite(bucket.Radius) && bucket.Radius > 0.0 &&
+            double.IsFinite(bucket.CenterX) && double.IsFinite(bucket.CenterY) &&
+            double.IsFinite(bucket.CenterZ);
+
+        /// <summary>STA test seam that sends a screen-point pick through the regular node/link/bucket raycast path.</summary>
+        internal void PerformPickForTest(Point screenPt) => PerformRaycastPick(screenPt);
+
+        /// <summary>Projects a sub-cluster sphere center to screen coordinates for deterministic STA picking tests.</summary>
+        internal bool TryProjectSubClusterSphereForTest(string focusKey, out Point screenPoint)
+        {
+            VisualizerSubClusterSphereDto? sphere = SubClusterSpheresSource?.FirstOrDefault(candidate =>
+                string.Equals(candidate.FocusKey, focusKey, StringComparison.Ordinal));
+            if (sphere is null)
+            {
+                screenPoint = default;
+                return false;
+            }
+            float scale = (float)Math.Clamp(MeshScale, 0.1, 5.0);
+            return TryProjectToScreen(new Vector3(
+                (float)sphere.CenterX * scale,
+                (float)sphere.CenterY * scale,
+                (float)sphere.CenterZ * scale), out screenPoint, out _);
+        }
+
+        private VisualizerNodeDto? FindClosestHitNode(Point screenPt) => FindClosestHitNode(screenPt, out _);
+
+        private VisualizerNodeDto? FindClosestHitNode(Point screenPt, out float bestT)
+        {
+            bestT = float.MaxValue;
             if (!TryBuildPickRay(screenPt, out Vector3 rayOrigin, out Vector3 rayDir))
             {
                 return null;
@@ -964,7 +1443,6 @@ namespace OPEN_LRD.Desktop.Views.Controls
 
             float scale = (float)Math.Clamp(MeshScale, 0.1, 5.0);
             VisualizerNodeDto? best = null;
-            float bestT = float.MaxValue;
 
             foreach (var n in currentNodes)
             {
@@ -980,8 +1458,9 @@ namespace OPEN_LRD.Desktop.Views.Controls
             return best;
         }
 
-        private VisualizerLinkDto? FindClosestHitLink(Point screenPt)
+        private VisualizerLinkDto? FindClosestHitLink(Point screenPt, out float bestDepth)
         {
+            bestDepth = float.MaxValue;
             if (!TryBuildPickRay(screenPt, out Vector3 rayOrigin, out Vector3 rayDir))
             {
                 return null;
@@ -989,7 +1468,6 @@ namespace OPEN_LRD.Desktop.Views.Controls
 
             float scale = (float)Math.Clamp(MeshScale, 0.1, 5.0);
             VisualizerLinkDto? best = null;
-            float bestDepth = float.MaxValue;
             float hitRadius = 0.22f * scale;
 
             foreach (var link in currentLinks)
@@ -1183,10 +1661,12 @@ namespace OPEN_LRD.Desktop.Views.Controls
         private sealed class LabelOverlayElement : FrameworkElement
         {
             private static readonly Typeface BadgeTypeface = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
-            private static readonly Brush BadgeBg;
-            private static readonly Pen NormalBorder;
-            private static readonly Pen SelectedBorder;
-            private static readonly Pen HoveredBorder;
+        private static readonly Brush BadgeBg;
+        private static readonly Pen NormalBorder;
+        private static readonly Pen SelectedBorder;
+        private static readonly Pen HoveredBorder;
+        private static readonly Pen TrustedMacroHubBorder;
+        private static readonly Pen UntrustedMacroHubBorder;
 
             static LabelOverlayElement()
             {
@@ -1205,6 +1685,14 @@ namespace OPEN_LRD.Desktop.Views.Controls
                 var hb = new Pen(new SolidColorBrush(Color.FromRgb(250, 204, 21)), 1.5);
                 hb.Freeze();
                 HoveredBorder = hb;
+
+                var trustedHub = new Pen(new SolidColorBrush(Color.FromRgb(56, 189, 248)), 1.4);
+                trustedHub.Freeze();
+                TrustedMacroHubBorder = trustedHub;
+
+                var untrustedHub = new Pen(new SolidColorBrush(Color.FromRgb(251, 191, 36)), 1.4);
+                untrustedHub.Freeze();
+                UntrustedMacroHubBorder = untrustedHub;
             }
 
             private readonly Graph3DControl owner;
@@ -1217,58 +1705,133 @@ namespace OPEN_LRD.Desktop.Views.Controls
             protected override void OnRender(DrawingContext dc)
             {
                 base.OnRender(dc);
-                if (!owner.ShowLabels || owner.currentNodes.Count == 0) return;
+                owner.lastRenderedMacroHubBadgeCount = 0;
+                bool hasMacroHubs = owner.ShowLayoutOverlay &&
+                                    (owner.MacroHubBadgesSource?.Any() ?? false);
+                if ((!owner.ShowLabels || owner.currentNodes.Count == 0) && !hasMacroHubs) return;
 
                 double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
                 float scale = (float)Math.Clamp(owner.MeshScale, 0.1, 5.0);
                 var placed = new List<Rect>();
 
-                void TryDrawNodeLabel(VisualizerNodeDto node, Pen borderPen, bool forceDraw)
+                if (owner.ShowLabels && owner.currentNodes.Count > 0)
                 {
-                    Vector3 world = new Vector3((float)node.X, (float)node.Y, (float)node.Z) * scale;
-                    if (!owner.TryProjectToScreen(world, out Point pt, out _)) return;
-
-                    string text = node.Label.Length > 42 ? node.Label[..42] + "..." : node.Label;
-                    var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, BadgeTypeface, 11.5, Brushes.White, dpi);
-                    var rect = new Rect(pt.X - ft.Width * 0.5 - 6, pt.Y - ft.Height - 14, ft.Width + 12, ft.Height + 6);
-
-                    if (!forceDraw)
+                    void TryDrawNodeLabel(VisualizerNodeDto node, Pen borderPen, bool forceDraw)
                     {
-                        foreach (var r in placed)
+                        Vector3 world = new Vector3((float)node.X, (float)node.Y, (float)node.Z) * scale;
+                        if (!owner.TryProjectToScreen(world, out Point pt, out _)) return;
+
+                        string text = node.Label.Length > 42 ? node.Label[..42] + "..." : node.Label;
+                        var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, BadgeTypeface, 11.5, Brushes.White, dpi);
+                        var rect = new Rect(pt.X - ft.Width * 0.5 - 6, pt.Y - ft.Height - 14, ft.Width + 12, ft.Height + 6);
+
+                        if (!forceDraw)
                         {
-                            if (r.IntersectsWith(rect)) return;
+                            foreach (var r in placed)
+                            {
+                                if (r.IntersectsWith(rect)) return;
+                            }
+                        }
+
+                        placed.Add(rect);
+                        dc.DrawRoundedRectangle(BadgeBg, borderPen, rect, 4, 4);
+                        dc.DrawText(ft, new Point(rect.X + 6, rect.Y + 3));
+                    }
+
+                    if (owner.SelectedNode is not null && owner.nodeById.TryGetValue(owner.SelectedNode.Id, out var sel))
+                    {
+                        TryDrawNodeLabel(sel, SelectedBorder, true);
+                    }
+
+                    if (owner.hoveredNode is not null && (owner.SelectedNode is null || owner.hoveredNode.Id != owner.SelectedNode.Id))
+                    {
+                        TryDrawNodeLabel(owner.hoveredNode, HoveredBorder, true);
+                    }
+
+                    if (string.Equals(owner.LabelMode, "All Visible", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var sorted = owner.currentNodes
+                            .Select(n => (Node: n, DistSq: Vector3.DistanceSquared(owner.camPos, new Vector3((float)n.X, (float)n.Y, (float)n.Z) * scale)))
+                            .OrderBy(x => x.DistSq)
+                            .Take(45);
+
+                        foreach (var item in sorted)
+                        {
+                            if (placed.Count >= 40) break;
+                            if (owner.SelectedNode?.Id == item.Node.Id || owner.hoveredNode?.Id == item.Node.Id) continue;
+                            TryDrawNodeLabel(item.Node, NormalBorder, false);
                         }
                     }
-
-                    placed.Add(rect);
-                    dc.DrawRoundedRectangle(BadgeBg, borderPen, rect, 4, 4);
-                    dc.DrawText(ft, new Point(rect.X + 6, rect.Y + 3));
                 }
 
-                if (owner.SelectedNode is not null && owner.nodeById.TryGetValue(owner.SelectedNode.Id, out var sel))
-                {
-                    TryDrawNodeLabel(sel, SelectedBorder, true);
-                }
+                if (hasMacroHubs) _ = DrawMacroHubBadges(dc, dpi, placed);
+            }
 
-                if (owner.hoveredNode is not null && (owner.SelectedNode is null || owner.hoveredNode.Id != owner.SelectedNode.Id))
-                {
-                    TryDrawNodeLabel(owner.hoveredNode, HoveredBorder, true);
-                }
+            internal int DrawMacroHubBadgesForTest(DrawingContext drawingContext)
+            {
+                owner.lastRenderedMacroHubBadgeCount = 0;
+                return DrawMacroHubBadges(
+                    drawingContext,
+                    VisualTreeHelper.GetDpi(this).PixelsPerDip,
+                    new List<Rect>());
+            }
 
-                if (string.Equals(owner.LabelMode, "All Visible", StringComparison.OrdinalIgnoreCase))
-                {
-                    var sorted = owner.currentNodes
-                        .Select(n => (Node: n, DistSq: Vector3.DistanceSquared(owner.camPos, new Vector3((float)n.X, (float)n.Y, (float)n.Z) * scale)))
-                        .OrderBy(x => x.DistSq)
-                        .Take(45);
+            private int DrawMacroHubBadges(DrawingContext dc, double dpi, List<Rect> placed)
+            {
+                if (!owner.ShowLayoutOverlay || owner.MacroHubBadgesSource is null) return 0;
 
-                    foreach (var item in sorted)
+                float scale = (float)Math.Clamp(owner.MeshScale, 0.1, 5.0);
+                int drawn = 0;
+                foreach (VisualizerMacroHubBadgeDto hub in owner.MacroHubBadgesSource)
+                {
+                    Vector3 center = new Vector3(
+                        (float)hub.CenterX,
+                        (float)hub.CenterY,
+                        (float)hub.CenterZ) * scale;
+                    if (!owner.TryProjectToScreen(center, out Point point, out _)) continue;
+
+                    string title = hub.BucketKey.Length > 34 ? hub.BucketKey[..31] + "..." : hub.BucketKey;
+                    string stats = $"{hub.LoadedNodeCount:N0} loaded  ·  {hub.InterClusterLinkCount:N0} links";
+                    var titleText = new FormattedText(title, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                        BadgeTypeface, 11.0, Brushes.White, dpi);
+                    var statsText = new FormattedText(stats, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                        BadgeTypeface, 9.5, Brushes.LightGray, dpi);
+                    double width = Math.Max(titleText.Width, statsText.Width);
+                    var rect = new Rect(point.X - width * 0.5 - 7, point.Y - titleText.Height - statsText.Height - 21,
+                        width + 14, titleText.Height + statsText.Height + 12);
+                    Rect? badgeRect = null;
+                    double stepX = rect.Width + 6;
+                    double stepY = rect.Height + 6;
+                    foreach ((double OffsetX, double OffsetY) offset in new[]
+                             {
+                                 (0.0, 0.0), (stepX, 0.0), (-stepX, 0.0),
+                                 (0.0, stepY), (0.0, -stepY), (stepX, stepY), (-stepX, stepY)
+                             })
                     {
-                        if (placed.Count >= 40) break;
-                        if (owner.SelectedNode?.Id == item.Node.Id || owner.hoveredNode?.Id == item.Node.Id) continue;
-                        TryDrawNodeLabel(item.Node, NormalBorder, false);
+                        Rect candidate = new Rect(rect.X + offset.OffsetX, rect.Y + offset.OffsetY, rect.Width, rect.Height);
+                        if (candidate.Left < 0 || candidate.Top < 0 ||
+                            candidate.Right > ActualWidth || candidate.Bottom > ActualHeight ||
+                            placed.Any(existing => existing.IntersectsWith(candidate)))
+                        {
+                            continue;
+                        }
+                        badgeRect = candidate;
+                        break;
                     }
+                    if (!badgeRect.HasValue) continue;
+
+                    rect = badgeRect.Value;
+                    placed.Add(rect);
+                    dc.DrawRoundedRectangle(BadgeBg,
+                        hub.IsTrusted ? TrustedMacroHubBorder : UntrustedMacroHubBorder,
+                        rect, 5, 5);
+                    dc.DrawText(titleText, new Point(rect.X + 7, rect.Y + 3));
+                    dc.DrawText(statsText, new Point(rect.X + 7, rect.Y + titleText.Height + 4));
+                    drawn++;
                 }
+
+                owner.lastRenderedMacroHubBadgeCount = drawn;
+                return drawn;
             }
         }
     }

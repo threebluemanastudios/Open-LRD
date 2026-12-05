@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
 using OPEN_LRD.Desktop.Models;
 using OPEN_LRD.Desktop.Services;
 using OPEN_LRD.Foundations;
+using OPEN_LRD.Model_Importer;
 using OPEN_LRD.Reasoning.Inference;
 
 namespace OPEN_LRD.Desktop.Tests
@@ -315,6 +317,61 @@ namespace OPEN_LRD.Desktop.Tests
 
                 svc.LoadModelWeightsAsync(a12Path).GetAwaiter().GetResult();
                 TestHarness.Assert(svc.IsModelLoaded, "Tiny .a12 file should load into paged Decoder.");
+                IReadOnlyList<TensorStatistics> tensorStatistics =
+                    svc.GetLoadedModelTensorStatisticsAsync().GetAwaiter().GetResult();
+                TestHarness.AssertEqual(20, tensorStatistics.Count,
+                    "Two layers plus token_embd and output_norm should produce twenty tensor summaries.");
+                TestHarness.Assert(tensorStatistics.Any(tensor => tensor.Name == "blk.0.attn_q") &&
+                                   tensorStatistics.Any(tensor => tensor.Name == "token_embd"),
+                    "Tensor summary service should expose layer and embedding metadata.");
+
+                int importProgressReports = 0;
+                var importProgress = new SynchronousProgress<A12VocabImportProgress>(_ => importProgressReports++);
+                A12VocabImportResult imported = svc.ImportLoadedModelVocabularyAsync(importProgress).GetAwaiter().GetResult();
+                TestHarness.AssertEqual(300, imported.TokenCount, "Graph import should consume the loaded model vocabulary.");
+                TestHarness.AssertEqual(300, imported.TokensAdded, "The first graph import should trust every tiny-model token.");
+                TestHarness.AssertEqual(0, imported.MergeCount, "The tiny model has no BPE merges.");
+                TestHarness.Assert(importProgressReports > 0, "Graph import should report progress through the service.");
+                A12VocabImportResult repeatedImport = svc.ImportLoadedModelVocabularyAsync().GetAwaiter().GetResult();
+                TestHarness.Assert(repeatedImport.WasAlreadyImported,
+                    "Re-import through CoreEngineService should remain idempotent.");
+                TestHarness.AssertEqual(300, LRD_Core.Instance.GetTrustedWordsBySenseID(imported.SenseId).Count,
+                    "The trusted graph should contain one model word per token.");
+                VisualizerSnapshotDto modelSnapshot = svc.BuildGraphSnapshotAsync(maxNodes: 1_000).GetAwaiter().GetResult();
+                TestHarness.Assert(modelSnapshot.Nodes.Any(node => node.ModelTokenId == 0),
+                    "Visualizer snapshots should expose token IDs for imported Model words.");
+                IReadOnlyList<VisualizerTokenSimilarityDto> nearestTokens =
+                    svc.GetLoadedModelTokenSimilaritiesAsync(tokenId: 0, topK: 4, minimumCosine: 0.0).GetAwaiter().GetResult();
+                TestHarness.AssertEqual(4, nearestTokens.Count,
+                    "Loaded-model similarity service should return the requested top-K token results.");
+                TestHarness.Assert(nearestTokens.All(token => float.IsFinite(token.Cosine) &&
+                                                              imported.TokenWordIds[token.TokenId] == token.WordId),
+                    "Every similarity result should carry a finite cosine and deterministic graph word ID.");
+                IReadOnlyList<ProjectionNorm> projectionNorms =
+                    svc.GetLoadedModelTokenProjectionNormsAsync(tokenId: 0).GetAwaiter().GetResult();
+                string[] expectedProjectionNames =
+                {
+                    "attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up"
+                };
+                TestHarness.AssertEqual(12, projectionNorms.Count,
+                    "The token-to-layer projection service should return six embedding-width norms for each of two layers.");
+                TestHarness.Assert(projectionNorms.Select(projection => projection.Name)
+                        .SequenceEqual(Enumerable.Range(0, 2)
+                            .SelectMany(layer => expectedProjectionNames.Select(name => $"blk.{layer}.{name}"))),
+                    "Projection norm records should preserve the inspector's stable layer/tensor order.");
+                TestHarness.Assert(projectionNorms.All(projection => float.IsFinite(projection.L2Norm) && projection.L2Norm >= 0.0f),
+                    "Loaded-model projection norm service results should be finite and non-negative.");
+                bool invalidProjectionTokenRejected = false;
+                try
+                {
+                    _ = svc.GetLoadedModelTokenProjectionNormsAsync(tokenId: 300).GetAwaiter().GetResult();
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    invalidProjectionTokenRejected = true;
+                }
+                TestHarness.Assert(invalidProjectionTokenRejected,
+                    "The service should preserve the inspector's vocabulary-bound check for invalid token IDs.");
 
                 // 1. Direct Single-Turn prompt uses batched prefill (no LoRA attached)
                 bool sawBatchedPrefill = false;

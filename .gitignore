@@ -67,10 +67,17 @@ session-*.md
 .Storage/
 
 # Models and Weight Maps
+
+# Adapters and training checkpoints (local training/evaluation only; never distributed)
+*.lora
+*.ckpt
 Phi-4-mini-reasoning-GGUF/
 
 # RC corpus generated output (D18). Generator code is tracked.
 Generator/out/
+
+# C9 QualityGate transcripts and reports (regenerated locally).
+tools/QualityGate/out/
 
 # Raw downloaded source datasets (third-party text, not redistributed). Fetched by Generator/fetch_*.py
 Generator/sources/

@@ -4,6 +4,8 @@ using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
 using OPEN_LRD.Desktop.Tests.Mocks;
 using OPEN_LRD.Desktop.ViewModels.Tools;
+using OPEN_LRD.Gcide_Importer;
+using OPEN_LRD.Model_Importer;
 
 namespace OPEN_LRD.Desktop.Tests
 {
@@ -22,6 +24,8 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Run("StagingReview calculates metrics and creates trusted SenseBox and UsageBox catalogs", StagingReviewCatalogTest);
             TestHarness.Run("StagingReview applies staged edits and promotes into the resolved trusted group", StagingReviewEditAndPromotionTest);
             TestHarness.Run("StatusLog appends and clears messages", StatusLogTest);
+            TestHarness.Run("ToolsViewModel imports loaded .a12 vocabulary into mutable graph", VocabularyImportTest);
+            TestHarness.Run("ToolsViewModel cross-links GCIDE words into the loaded vocabulary", GcideCrossLinkTest);
         }
 
         private static void TopicSelectionTest()
@@ -231,12 +235,19 @@ namespace OPEN_LRD.Desktop.Tests
 
                 vm.StreamCheckpointsCommand.ExecuteAsync().GetAwaiter().GetResult();
                 TestHarness.Assert(vm.DiagnosticsSummary.Contains("Partitions: 16"), "Diagnostics should report 16 partitions.");
+                TestHarness.Assert(vm.OperationStatus.Contains("Exported checkpoint", StringComparison.Ordinal),
+                    "Checkpoint export should report its completion status.");
+                TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Checkpoint export should finish at 100%.");
 
                 vm.OpenDiskStoreCommand.ExecuteAsync().GetAwaiter().GetResult();
                 TestHarness.AssertEqual("Disk-Paged Read-Only", vm.StorageMode, "OpenDiskStore should transition to Disk-Paged Read-Only.");
+                TestHarness.Assert(vm.OperationStatus.Contains("Opened disk-paged store", StringComparison.Ordinal),
+                    "Opening a paged store should report its completion status.");
 
                 vm.MaterializeCommand.ExecuteAsync().GetAwaiter().GetResult();
                 TestHarness.AssertEqual("In-Memory Mutable", vm.StorageMode, "Materialize should transition back to In-Memory Mutable.");
+                TestHarness.Assert(vm.OperationStatus.Contains("Materialized", StringComparison.Ordinal),
+                    "Materializing a paged store should report its completion status.");
 
                 vm.ReplaceExisting = false;
                 vm.IncomingLayoutWins = true;
@@ -333,6 +344,79 @@ namespace OPEN_LRD.Desktop.Tests
 
             vm.ClearLogCommand.Execute(null);
             TestHarness.AssertEqual(string.Empty, vm.LogText, "Log text should be empty after clear.");
+        }
+
+        private static void VocabularyImportTest()
+        {
+            var engine = new MockCoreEngineService { IsInitialized = true, IsModelLoaded = true };
+            var dialog = new MockDialogService();
+            var vm = new ToolsViewModel(engine, dialog, new ImmediateDispatcherService());
+            TestHarness.Assert(vm.ImportVocabularyCommand.CanExecute(null),
+                "Tools import should be enabled when a model and mutable core are available.");
+
+            A12VocabImportResult expected = new A12VocabImportResult(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                tokenCount: 20, tokensAdded: 18, tokensReused: 2, mergeCount: 9,
+                linksAdded: 18, linksSkipped: 0, tokenWordIds: new System.Collections.Generic.Dictionary<int, Guid>());
+            engine.OnImportLoadedModelVocabulary = (progress, cancellationToken) =>
+            {
+                progress?.Report(new A12VocabImportProgress(A12VocabImportPhase.Merges, 9, 9));
+                return Task.FromResult(expected);
+            };
+
+            vm.ImportVocabularyCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.Assert(vm.VocabularyImportStatus.Contains("20 tokens (18 added, 2 reused)", StringComparison.Ordinal),
+                "Tools import status should summarize token counts.");
+            TestHarness.Assert(vm.VocabularyImportStatus.Contains("9 merges (18 links added, 0 skipped)", StringComparison.Ordinal),
+                "Tools import status should summarize merge counts.");
+            TestHarness.AssertEqual(100.0, vm.VocabularyImportProgressPercent,
+                "Vocabulary import should finish at 100%.");
+            TestHarness.Assert(!vm.VocabularyImportIsIndeterminate,
+                "Vocabulary import should leave the progress indicator determinate after completion.");
+            TestHarness.Assert(vm.StatusLog.LogText.Contains("Imported 20 tokens", StringComparison.Ordinal),
+                "Tools import should append its result to the status log.");
+            TestHarness.Assert(dialog.Errors.Count == 0, "A successful import should not show an error.");
+
+            engine.StorageMode = "Disk-Paged Read-Only";
+            engine.RaiseStateChanged();
+            TestHarness.Assert(!vm.ImportVocabularyCommand.CanExecute(null),
+                "Tools import should be disabled for a read-only graph.");
+        }
+        private static void GcideCrossLinkTest()
+        {
+            var engine = new MockCoreEngineService { IsInitialized = true, IsModelLoaded = true };
+            var vm = new ToolsViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            TestHarness.Assert(vm.CrossLinkGcideCommand.CanExecute(null),
+                "Tools cross-link should be enabled when a model and mutable core are available.");
+
+            var expected = new GcideA12CrossLinkResult(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                Guid.NewGuid(), gcideWordCount: 120, indexedTokenCount: 200064,
+                exactMatches: 80, variantMatches: 30, subwordHeadwordCount: 10,
+                subwordLinks: 20, skippedLinks: 5);
+            engine.OnCrossLinkGcideVocabulary = (progress, cancellationToken) =>
+            {
+                progress?.Report(new GcideA12CrossLinkProgress(GcideA12CrossLinkPhase.LexicalLinks, 120, 120));
+                return Task.FromResult(expected);
+            };
+
+            vm.CrossLinkGcideCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.Assert(vm.CrossLinkStatus.Contains("120 GCIDE words", StringComparison.Ordinal),
+                "Cross-link status should summarize the GCIDE word count.");
+            TestHarness.Assert(vm.CrossLinkStatus.Contains("80 exact, 30 variant, 20 subword", StringComparison.Ordinal),
+                "Cross-link status should summarize exact, variant, and subword links.");
+            TestHarness.AssertEqual(100.0, vm.CrossLinkProgressPercent,
+                "GCIDE cross-link should finish at 100%.");
+            TestHarness.Assert(!vm.CrossLinkIsIndeterminate,
+                "GCIDE cross-link should leave the progress indicator determinate after completion.");
+            TestHarness.Assert(vm.StatusLog.LogText.Contains("Cross-linked 120 GCIDE words", StringComparison.Ordinal),
+                "Cross-link should append its result to the status log.");
+
+            engine.StorageMode = "Disk-Paged Read-Only";
+            engine.RaiseStateChanged();
+            TestHarness.Assert(!vm.CrossLinkGcideCommand.CanExecute(null),
+                "Cross-link should be disabled for a read-only graph.");
         }
     }
 }

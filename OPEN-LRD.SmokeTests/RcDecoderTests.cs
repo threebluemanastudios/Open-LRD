@@ -99,6 +99,7 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("RC loop: end-of-turn token finishes a turn without the token", RcLoopHonorsEndOfTurn());
             Program.Run("RC loop: contexts that exceed the model are rejected", RcLoopRejectsOverflow());
             Program.Run("RC context budget: exact fit runs, one over is rejected, default fits 16384", RcContextBudgetBoundary());
+            Program.Run("RC config: temperature 0 is accepted for greedy decoding", RcConfigAcceptsGreedy());
             Program.Run("RC loop: the same seed gives the same transcript", RcLoopIsDeterministic());
             Program.Run("RC answer extraction takes the last complete \\boxed{}", BoxedExtractionIsCorrect());
             Program.Run("RC output gate: a blocked turn ends the run with the trigger token", RcLoopBlocksOutput());
@@ -270,6 +271,18 @@ namespace OPEN_LRD.SmokeTests
                 RcDecoder decoder = new RcDecoder(small, new BpeTokenizer(Array.Empty<(int, int)>()), SmallConfig(1, reasoningLimit: 8, summaryLimit: 2), Prompts, TestGate);
                 Program.AssertThrows<InvalidOperationException>(() => decoder.Run(new string('P', 20) + "@", 5),
                     "A turn whose prompt plus limit exceeds the model context should be rejected.");
+            };
+        }
+
+        private static Action RcConfigAcceptsGreedy()
+        {
+            return () =>
+            {
+                RcConfig greedy = new RcConfig(1, 40, 40, null, temperature: 0.0, topP: 0.8);
+                Program.Assert(greedy.Temperature == 0.0, "Temperature 0 must be retained for greedy decoding.");
+                Program.AssertThrows<ArgumentOutOfRangeException>(
+                    () => new RcConfig(1, 40, 40, null, temperature: -0.1, topP: 0.8),
+                    "Negative temperature must still be rejected.");
             };
         }
 

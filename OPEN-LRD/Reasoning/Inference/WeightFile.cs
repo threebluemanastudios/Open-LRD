@@ -61,6 +61,54 @@ namespace OPEN_LRD.Reasoning.Inference
     }
 
     /// <summary>
+    /// Describes one tensor in a weight file's table without loading its payload. Produced by
+    /// <see cref="WeightFile.ReadHeaderAndVocab"/> so callers can inspect shapes and offsets with the 4.33 GB
+    /// tensor payload still on disk.
+    /// </summary>
+    public sealed class TensorSummary
+    {
+        /// <summary>Creates a tensor summary.</summary>
+        /// <param name="name">Tensor name from the file table (for example <c>blk.0.attn_q</c>).</param>
+        /// <param name="kind">Storage kind: <c>int8</c> (group-quantized) or <c>f32</c>.</param>
+        /// <param name="rows">Row count (0 when <paramref name="kind"/> is <c>f32</c>).</param>
+        /// <param name="cols">Column count (0 when <paramref name="kind"/> is <c>f32</c>).</param>
+        /// <param name="count">Scalar count (used by <c>f32</c> tensors; 0 for <c>int8</c>).</param>
+        /// <param name="offset">Byte offset of the payload in the file.</param>
+        /// <param name="bytes">Encoded payload size in bytes.</param>
+        public TensorSummary(string name, string kind, int rows, int cols, int count, long offset, long bytes)
+        {
+            Name = name ?? throw new ArgumentNullException(nameof(name));
+            Kind = kind ?? throw new ArgumentNullException(nameof(kind));
+            Rows = rows;
+            Cols = cols;
+            Count = count;
+            Offset = offset;
+            Bytes = bytes;
+        }
+
+        /// <summary>Tensor name from the file table.</summary>
+        public string Name { get; }
+
+        /// <summary>Storage kind: <c>int8</c> (group-quantized) or <c>f32</c>.</summary>
+        public string Kind { get; }
+
+        /// <summary>Row count for an <c>int8</c> tensor; 0 for <c>f32</c>.</summary>
+        public int Rows { get; }
+
+        /// <summary>Column count for an <c>int8</c> tensor; 0 for <c>f32</c>.</summary>
+        public int Cols { get; }
+
+        /// <summary>Scalar count for an <c>f32</c> tensor; 0 for <c>int8</c>.</summary>
+        public int Count { get; }
+
+        /// <summary>Byte offset of the payload in the file.</summary>
+        public long Offset { get; }
+
+        /// <summary>Encoded payload size in bytes.</summary>
+        public long Bytes { get; }
+    }
+
+    /// <summary>
     /// The A1.2 versioned weight format (plan C3). Layout, all little-endian:
     /// <code>
     /// magic      8 bytes  "LRDA12\0\0"
@@ -198,6 +246,87 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <exception cref="InvalidDataException">The file is corrupt, truncated, or does not match its own shape.</exception>
         public static WeightModel Read(string path, string? expectedSha256 = null)
         {
+            HeaderReadResult header = ParseHeader(path, expectedSha256);
+
+            // Read tensors in plan order.
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+            fs.Position = header.DataStart;
+            ModelConfig cfg = header.Config;
+            List<TensorPlan> plan = header.Plan;
+            var wq = new QMat[cfg.Layers];
+            var wk = new QMat[cfg.Layers];
+            var wv = new QMat[cfg.Layers];
+            var wo = new QMat[cfg.Layers];
+            var w1 = new QMat[cfg.Layers];
+            var w3 = new QMat[cfg.Layers];
+            var w2 = new QMat[cfg.Layers];
+            var norm1 = new float[cfg.Layers][];
+            var norm2 = new float[cfg.Layers][];
+            QMat? embedding = null;
+            float[]? normF = null;
+            int idx = 0;
+            for (int l = 0; l < cfg.Layers; l++)
+            {
+                wq[l] = ReadQMat(fs, plan[idx++]);
+                wk[l] = ReadQMat(fs, plan[idx++]);
+                wv[l] = ReadQMat(fs, plan[idx++]);
+                wo[l] = ReadQMat(fs, plan[idx++]);
+                w1[l] = ReadQMat(fs, plan[idx++]);
+                w3[l] = ReadQMat(fs, plan[idx++]);
+                w2[l] = ReadQMat(fs, plan[idx++]);
+                norm1[l] = ReadFloats(fs, plan[idx++]);
+                norm2[l] = ReadFloats(fs, plan[idx++]);
+            }
+            embedding = ReadQMat(fs, plan[idx++]);
+            normF = ReadFloats(fs, plan[idx++]);
+
+            DecoderWeights weights = new DecoderWeights(cfg, wq, wk, wv, wo, w1, w3, w2, embedding!, norm1, norm2, normF)
+            {
+                Rope = header.Rope,
+                RmsEpsilon = header.RmsEpsilon,
+                BaseSha256 = header.FileSha256,
+            };
+            return new WeightModel(weights, header.Vocab, header.Source, header.FileSha256);
+        }
+
+        /// <summary>
+        /// Reads and verifies only the header, vocabulary, provenance, and tensor table of a weight file, without
+        /// loading the tensor payload. This keeps the 4.33 GB of quantized weights on disk so callers (the vocabulary
+        /// importer, the weight inspector, and the visualizer) can inspect shapes and metadata cheaply.
+        /// </summary>
+        /// <param name="path">File to read.</param>
+        /// <param name="expectedSha256">If not null, the file's SHA-256 must equal this (lowercase or uppercase hex).</param>
+        /// <returns>
+        /// The model config, vocabulary, provenance, one summary per tensor in file order, and the file's SHA-256.
+        /// The returned vocabulary, source, and list are freshly allocated and owned by the caller.
+        /// </returns>
+        /// <exception cref="InvalidDataException">The file is corrupt, truncated, or does not match its own shape.</exception>
+        public static (ModelConfig Config, VocabData Vocab, WeightSource Source, IReadOnlyList<TensorSummary> Tensors, string FileSha256)
+            ReadHeaderAndVocab(string path, string? expectedSha256 = null)
+        {
+            HeaderReadResult header = ParseHeader(path, expectedSha256);
+            var tensors = new List<TensorSummary>(header.Plan.Count);
+            foreach (TensorPlan t in header.Plan)
+                tensors.Add(new TensorSummary(t.Name, t.Kind, t.Rows, t.Cols, t.Count, t.Offset, t.Bytes));
+            return (header.Config, header.Vocab, header.Source, tensors, header.FileSha256);
+        }
+
+        // Everything the reader learns from the header, after full verification. The tensor payload is not included.
+        private sealed class HeaderReadResult
+        {
+            public ModelConfig Config = null!;
+            public RopeSpec Rope = null!;
+            public float RmsEpsilon;
+            public List<TensorPlan> Plan = null!;
+            public long DataStart;
+            public VocabData Vocab = null!;
+            public WeightSource Source = null!;
+            public string FileSha256 = "";
+        }
+
+        // Verifies the checksum and parses and validates the header and tensor table. Shared by Read and ReadHeaderAndVocab.
+        private static HeaderReadResult ParseHeader(string path, string? expectedSha256)
+        {
             if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("The weight file is little-endian.");
             var info = new FileInfo(path);
             if (!info.Exists) throw new InvalidDataException("Weight file not found.");
@@ -281,46 +410,22 @@ namespace OPEN_LRD.Reasoning.Inference
                     throw new InvalidDataException($"Tensor {i} does not match the expected '{want.Name}'.");
                 if (got.Offset != expectOffset || got.Bytes != want.Bytes)
                     throw new InvalidDataException($"Tensor '{want.Name}' has a bad offset or size.");
+                want.Offset = got.Offset;
                 expectOffset += want.Bytes;
             }
             if (expectOffset != length - TrailerBytes) throw new InvalidDataException("Data section length does not match the tensor table.");
 
-            // Read tensors in plan order.
-            fs.Position = dataStart;
-            var wq = new QMat[cfg.Layers];
-            var wk = new QMat[cfg.Layers];
-            var wv = new QMat[cfg.Layers];
-            var wo = new QMat[cfg.Layers];
-            var w1 = new QMat[cfg.Layers];
-            var w3 = new QMat[cfg.Layers];
-            var w2 = new QMat[cfg.Layers];
-            var norm1 = new float[cfg.Layers][];
-            var norm2 = new float[cfg.Layers][];
-            QMat? embedding = null;
-            float[]? normF = null;
-            int idx = 0;
-            for (int l = 0; l < cfg.Layers; l++)
+            return new HeaderReadResult
             {
-                wq[l] = ReadQMat(fs, plan[idx++]);
-                wk[l] = ReadQMat(fs, plan[idx++]);
-                wv[l] = ReadQMat(fs, plan[idx++]);
-                wo[l] = ReadQMat(fs, plan[idx++]);
-                w1[l] = ReadQMat(fs, plan[idx++]);
-                w3[l] = ReadQMat(fs, plan[idx++]);
-                w2[l] = ReadQMat(fs, plan[idx++]);
-                norm1[l] = ReadFloats(fs, plan[idx++]);
-                norm2[l] = ReadFloats(fs, plan[idx++]);
-            }
-            embedding = ReadQMat(fs, plan[idx++]);
-            normF = ReadFloats(fs, plan[idx++]);
-
-            DecoderWeights weights = new DecoderWeights(cfg, wq, wk, wv, wo, w1, w3, w2, embedding!, norm1, norm2, normF)
-            {
+                Config = cfg,
                 Rope = rope,
                 RmsEpsilon = header.RmsEpsilon,
-                BaseSha256 = fileHash,
+                Plan = plan,
+                DataStart = dataStart,
+                Vocab = vocab,
+                Source = source,
+                FileSha256 = fileHash,
             };
-            return new WeightModel(weights, vocab, source, fileHash);
         }
 
         private static VocabData BuildVocab(VocabDto v, int vocabSize)

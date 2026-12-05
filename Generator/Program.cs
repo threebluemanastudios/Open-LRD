@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using OPEN_LRD.Reasoning;
 
 // RC corpus generator (plan D18, decisions in ReasoningLayer2.md).
 // Generated items have exact reference answers computed by the generator itself.
@@ -331,38 +332,5 @@ public static class Generators
         return ("physics_kinetic_energy",
             $"A {mass} kg object moves at {v} m/s. What is its kinetic energy in joules?",
             ke.ToString(CultureInfo.InvariantCulture));
-    }
-}
-
-// Numeric answer normalization with tolerance (decision 3).
-public static class Normalize
-{
-    public const double RelativeTolerance = 1e-6;
-
-    public static bool IsNumeric(string s) => TryValue(s, out _);
-
-    public static bool Matches(string candidate, string reference)
-    {
-        if (!TryValue(reference, out double want)) return false;
-        if (!TryValue(candidate, out double got)) return false;
-        return Math.Abs(got - want) <= RelativeTolerance * Math.Max(1.0, Math.Abs(want));
-    }
-
-    // Accepts plain decimals, thousands separators, currency and percent signs, and a/b fractions.
-    public static bool TryValue(string raw, out double value)
-    {
-        value = 0;
-        if (string.IsNullOrWhiteSpace(raw)) return false;
-        string s = raw.Trim().Replace(",", "").Replace("$", "").Replace("%", "").Trim();
-        int slash = s.IndexOf('/');
-        if (slash >= 0)
-        {
-            if (!double.TryParse(s[..slash], NumberStyles.Float, CultureInfo.InvariantCulture, out double num)) return false;
-            if (!double.TryParse(s[(slash + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out double den)) return false;
-            if (den == 0) return false;
-            value = num / den;
-            return true;
-        }
-        return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
     }
 }

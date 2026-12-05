@@ -12,12 +12,13 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
     /// ViewModel for Tab 4: Direct Single-Turn general prompts using the loaded .a12 model
     /// with batched prefill, OutputGate token checking, and live token streaming (without I_R/I_S RC templates).
     /// </summary>
-    public class DirectPromptViewModel : ObservableObject
+    public class DirectPromptViewModel : ObservableObject, IDisposable
     {
         private readonly ICoreEngineService engineService;
         private readonly IDialogService dialogService;
         private readonly IDispatcherService dispatcherService;
         private readonly SessionHistoryViewModel sessionHistory;
+        private readonly Action engineStateChangedHandler;
 
         private string promptText = "Hello! Briefly introduce yourself.";
         private string maxTokensText = "128";
@@ -144,7 +145,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             SendPromptCommand = new AsyncRelayCommand(SendPromptAsync, () => !IsBusy && !string.IsNullOrWhiteSpace(PromptText));
 
             ModelStatus = engineService.LoadedModelSummary;
-            this.engineService.StateChanged += () =>
+            engineStateChangedHandler = () =>
             {
                 dispatcherService.Invoke(() =>
                 {
@@ -152,6 +153,14 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
                     SendPromptCommand.RaiseCanExecuteChanged();
                 });
             };
+            this.engineService.StateChanged += engineStateChangedHandler;
+        }
+
+        /// <summary>Detaches service event handlers when the Workbench closes.</summary>
+        public void Dispose()
+        {
+            engineService.StateChanged -= engineStateChangedHandler;
+            GC.SuppressFinalize(this);
         }
 
         private async Task SendPromptAsync(CancellationToken cancellationToken)

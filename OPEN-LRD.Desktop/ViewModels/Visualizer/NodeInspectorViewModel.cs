@@ -78,7 +78,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
 
         /// <summary>Gets the trust state label (Trusted / Untrusted).</summary>
         public string TrustState => SelectedNode is not null
-            ? (SelectedNode.IsTrusted ? "Trusted" : "Untrusted (Staged)")
+            ? (SelectedNode.IsVirtual ? "Virtual Model Metadata" : (SelectedNode.IsTrusted ? "Trusted" : "Untrusted (Staged)"))
             : "None";
 
         /// <summary>Gets the selected node summary text.</summary>

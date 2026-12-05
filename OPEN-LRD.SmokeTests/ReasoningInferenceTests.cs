@@ -20,6 +20,7 @@ namespace OPEN_LRD.SmokeTests
             Run("Inference attention: fused int8 vs scalar and quality", TestAttentionInt8);
             Run("Inference KV cache round-trip", TestKvRoundTrip);
             Run("Inference sampler: determinism and top-p", TestSampler);
+            Run("Inference sampler: temperature 0 is greedy argmax", TestGreedySampler);
             Run("Inference sampler: distribution", TestSamplerDistribution);
             Run("Inference decoder: deterministic and kernel-consistent", TestDecoderDeterminism);
             Run("Inference decoder: sequential positions enforced", TestDecoderSequencing);
@@ -308,8 +309,23 @@ namespace OPEN_LRD.SmokeTests
 
             double u = new Sampler(9).NextDouble();
             Assert(u >= 0 && u < 1, "NextDouble in [0, 1)");
-            AssertThrows<ArgumentOutOfRangeException>(() => s.Sample(logits, temperature: 0.0), "zero temperature rejected");
+            AssertThrows<ArgumentOutOfRangeException>(() => s.Sample(logits, temperature: -1.0), "negative temperature rejected");
             AssertThrows<ArgumentOutOfRangeException>(() => s.Sample(logits, topP: 1.5), "top-p above 1 rejected");
+        }
+
+        private static void TestGreedySampler()
+        {
+            float[] logits = { 0.1f, 2.0f, -1.0f, 1.5f, 0.3f };
+            Sampler first = new Sampler(1), second = new Sampler(999);
+            for (int i = 0; i < 50; i++)
+            {
+                Assert(first.Sample(logits, temperature: 0.0, topP: 0.1) == 1, "temperature 0 must always return the argmax regardless of top-p");
+                Assert(second.Sample(logits, temperature: 0.0, topP: 1.0) == 1, "greedy sampling must be seed-independent");
+            }
+            float[] ties = { 0.5f, 0.5f, 0.5f };
+            Assert(new Sampler(3).Sample(ties, temperature: 0.0) == 0, "greedy ties must choose the lowest index");
+            float[] single = { -3.25f };
+            Assert(new Sampler(4).Sample(single, temperature: 0.0) == 0, "a single logit must be returned");
         }
 
         private static void TestSamplerDistribution()

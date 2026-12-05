@@ -685,8 +685,8 @@ test framework. It covers:
   FFT, N-body), and the inference runtime (kernels,
   attention, KV paging, prefix caching, batched decoding).
 
-The suite currently reports 336 passed, 0 failed. With
-`--scale-gate` it runs two more heavy checks (338 total):
+The suite currently reports 468 passed, 0 failed. With
+`--scale-gate` it runs two more heavy checks (470 total):
 the seeded 10k-node/100k-link calibration and a worst-case
 search benchmark with tie-heavy and parallel-edge graphs.
 
@@ -706,3 +706,12 @@ Run the suite with:
 dotnet run --project \
   OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 ```
+
+## License and attribution
+
+OPEN-LRD is licensed under the GNU General Public License v3 (`LICENSE.txt`).
+Third-party training and evaluation data remain under their own licenses (MIT and
+CC BY-SA 4.0); see `THIRD-PARTY-NOTICES.md` for sources, versions, and usage.
+Adapters trained on CC BY-SA data are kept local (gitignored) and are not distributed;
+share-alike obligations would apply only if distribution is reconsidered.
+GCIDE-derived dictionary content imported into the store remains GPL v3 or later.

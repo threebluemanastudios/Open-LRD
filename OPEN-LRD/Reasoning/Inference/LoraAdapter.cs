@@ -95,6 +95,21 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <summary>True when the projection has an adapter.</summary>
         public bool Has(int layer, Kind kind) => targets.ContainsKey((layer, kind));
 
+        // Read-only access to the factors for inspection (the inspector computes Frobenius norms). The arrays are
+        // shared, not copied, so callers must not mutate them.
+        internal bool TryGetTarget(int layer, Kind kind, out float[] a, out float[] b)
+        {
+            if (targets.TryGetValue((layer, kind), out var target))
+            {
+                a = target.A;
+                b = target.B;
+                return true;
+            }
+            a = Array.Empty<float>();
+            b = Array.Empty<float>();
+            return false;
+        }
+
         /// <summary>Adds the adapter output for one projection: output[r] += (alpha/rank) * sum_k B[r,k] * (A x)[k].</summary>
         /// <param name="layer">Layer index.</param>
         /// <param name="kind">Projection.</param>

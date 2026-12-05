@@ -18,6 +18,7 @@
     <InternalsVisibleTo Include="OPEN-LRD.SmokeTests" />
     <InternalsVisibleTo Include="OPEN-LRD.Desktop" />
     <InternalsVisibleTo Include="OPEN-LRD.Desktop.Tests" />
+    <InternalsVisibleTo Include="QualityGate" />
   </ItemGroup>
 
   <ItemGroup>

@@ -17,8 +17,10 @@ namespace OPEN_LRD.SmokeTests
             Run("A1.2 weight file: write and read back gives bit-identical logits and provenance", TestWeightRoundTrip);
             Run("A1.2 weight file: corrupt, truncated, and mismatched files are refused", TestWeightCorruption);
             Run("A1.2 weight file: header fields that do not match the shape are refused", TestWeightHeaderValidation);
+            Run("A1.2 header-only reader: matches a full read and rejects corrupt files", TestHeaderReader);
             Run("LongRoPE: unit factors and unit attention factor reproduce plain RoPE; factors change the output", TestLongRope);
             Run("Byte-level tokenizer: merges, specials, byte fallback, and round trips", TestTokenizer);
+            Run("Byte-level tokenizer: single-token decode handles printable, spaced, special, and raw byte tokens", TestDecodeSingleToken);
             Run("Phi-4 tokenizer matches 107 Hugging Face golden ID vectors (C4)", TestProductionTokenizerGoldens);
             Run("LoRA adapter (C11): zero adapter is exact, non-zero changes output, detach restores the base", TestAdapterEffects);
             Run("LoRA adapter (C11): bound to the base checksum, corrupt files and wrong shapes refused", TestAdapterBinding);
@@ -146,7 +148,7 @@ namespace OPEN_LRD.SmokeTests
                 WeightFile.Write(path, SmallWeights(43, cfg), SmallVocab(cfg.Vocab), new WeightSource("t", new string('c', 64), "MIT", "x"));
                 byte[] bytes = File.ReadAllBytes(path);
                 string json = System.Text.Encoding.UTF8.GetString(bytes, 16, (int)BitConverter.ToUInt32(bytes, 12));
-                string mangled = json.Replace("\"groupSize\":128", "\"groupSize\":64");
+                string mangled = json.Replace($"\"groupSize\":{QMat.GroupSize}", $"\"groupSize\":{QMat.GroupSize * 2}");
                 Assert(mangled != json, "test edit applied");
                 byte[] edited = BuildWithHeader(bytes, mangled);
                 File.WriteAllBytes(path, Rechecksum(edited));
@@ -162,6 +164,55 @@ namespace OPEN_LRD.SmokeTests
                 AssertThrows<InvalidDataException>(() => WeightFile.Read(path), "out-of-range epsilon refused");
             }
             finally { File.Delete(path); }
+        }
+
+        private static void TestHeaderReader()
+        {
+            ModelConfig cfg = SmallShape();
+            string path = TempPath("hdrread.a12");
+            try
+            {
+                var source = new WeightSource("test.gguf", new string('a', 64), "MIT", "unit test");
+                WeightFile.Write(path, SmallWeights(45, cfg), SmallVocab(cfg.Vocab), source);
+                WeightModel full = WeightFile.Read(path);
+                var (config, vocab, provenance, tensors, sha) = WeightFile.ReadHeaderAndVocab(path);
+                Assert(config.Hidden == cfg.Hidden && config.Layers == cfg.Layers && config.Vocab == cfg.Vocab, "header-only config matches the written shape");
+                Assert(vocab.Tokens.SequenceEqual(full.Vocab.Tokens), "header-only tokens match a full read");
+                Assert(vocab.Merges.Count == full.Vocab.Merges.Count, "header-only merges match a full read");
+                Assert(provenance.License == "MIT" && provenance.Sha256 == new string('a', 64), "header-only provenance matches");
+                Assert(sha == full.FileSha256, "header-only file checksum matches a full read");
+                Assert(tensors.Count == 9 * cfg.Layers + 2, "one summary per tensor");
+                Assert(tensors[0].Name == "blk.0.attn_q" && tensors[0].Rows == cfg.Hidden && tensors[0].Cols == cfg.Hidden, "first tensor summary matches the plan");
+                Assert(tensors[^1].Name == "output_norm" && tensors[^1].Kind == "f32" && tensors[^1].Count == cfg.Hidden, "final tensor summary matches the plan");
+                for (int i = 1; i < tensors.Count; i++)
+                    Assert(tensors[i].Offset == tensors[i - 1].Offset + tensors[i - 1].Bytes, $"tensor {i} offset is contiguous");
+                Assert(tensors[^1].Offset + tensors[^1].Bytes == new FileInfo(path).Length - 32, "tensor table spans the data section");
+                var pinned = WeightFile.ReadHeaderAndVocab(path, full.FileSha256);
+                Assert(pinned.FileSha256 == full.FileSha256, "expected checksum is accepted when it matches");
+                AssertThrows<InvalidDataException>(() => WeightFile.ReadHeaderAndVocab(path, new string('0', 64)), "wrong expected checksum refused");
+                AssertThrows<InvalidDataException>(() => WeightFile.ReadHeaderAndVocab(path + ".missing"), "missing file refused");
+
+                byte[] corrupted = File.ReadAllBytes(path);
+                corrupted[corrupted.Length / 2] ^= 0x01;
+                File.WriteAllBytes(path, corrupted);
+                AssertThrows<InvalidDataException>(() => WeightFile.ReadHeaderAndVocab(path), "corrupt checksum refused");
+            }
+            finally { File.Delete(path); }
+        }
+
+        private static void TestDecodeSingleToken()
+        {
+            VocabData v = SmallVocab(300);
+            var tk = new ByteLevelTokenizer(v);
+            int hello = tk.Encode("hello")[0];
+            Assert(tk.RawToken(hello) == "hello" && tk.DecodeSingleToken(hello) == "hello", "printable token round trips");
+            Assert(tk.RawToken(32) == ByteLevelTokenizer.ByteToken(32), "raw token keeps the byte-unicode key");
+            Assert(tk.DecodeSingleToken(32) == " ", "space byte token decodes to a space");
+            Assert(tk.DecodeSingleToken(v.Eos) == "<|endoftext|>", "special token decodes as text");
+            string hex = tk.DecodeSingleToken(0xE2);
+            Assert(hex.StartsWith("<0xE2", StringComparison.Ordinal) && hex.EndsWith(">", StringComparison.Ordinal), "partial UTF-8 byte token falls back to byte hex");
+            AssertThrows<ArgumentOutOfRangeException>(() => tk.DecodeSingleToken(v.Tokens.Count), "out-of-range id refused");
+            AssertThrows<ArgumentOutOfRangeException>(() => tk.RawToken(-1), "negative id refused");
         }
 
         // Rebuilds a file with a different header of the same framing. Offsets are not adjusted, so the table check

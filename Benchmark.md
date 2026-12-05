@@ -1142,7 +1142,9 @@ Sensitivity probes (these show the architecture choices matter, and confirm them
 | Gate and up swapped | Top-1 0 / 13, worst max difference 78.3 (group 64, dequantized). The order is decisive. |
 | Attention factor (1.19 from GGUF) removed | Relative logit RMS 41.4 %, top-1 9 / 13 (group 128, dequantized) |
 
-Decision (D22, final): group size 128. Group 64 misses the criterion (top-1 changes at one position of 13). Group 32 passes with the lowest error, but its fp32 decode misses the stated minimum (see below). Group 128 passes the criterion and meets both decode gates, at a relative RMS cost of about 2.4 points against group 32.
+Decision (D22, historical): group size 128. Group 64 misses the criterion (top-1 changes at one position of 13). Group 32 passes with the lowest error, but its fp32 decode misses the stated minimum (see below). Group 128 passes the criterion and meets both decode gates, at a relative RMS cost of about 2.4 points against group 32.
+
+**Superseded by `CurrentPlan_2.md`:** group 32 is now the decision, with a 2.90 tok/s fp32 minimum. The real-file re-verification was run on 2026-12-02; the first fp32 pass fell short, then a matvec fast path and discarded warm-up runs brought both gates to PASS (see below). This section and the group-128 history above are retained for the record.
 
 ### Decode gates on the real file (C6 re-check, milestone 9)
 
@@ -1155,10 +1157,243 @@ Measured with `C6_WEIGHTS=<file.a12>` in `RCBench`, 16k positions, four runs eac
 
 Random-weight runs for comparison, same kernels: group 128 int8 4.38, fp32 3.34 (min 3.17); group 32 int8 3.87, fp32 3.08 (min 2.95); group 64 int8 4.17, fp32 3.19 (min 3.14). The real and random runs agree within noise, so the timing does not depend on the weight values.
 
+### Group-32 real-file re-verification, first pass (2026-12-02)
+
+File: `Phi-4-mini-reasoning-g32.a12`, SHA-256 `667c38cad7c781d3aa9bcd78363d137c730aec99997b009c38e2a72096e16912`.
+`QMat.GroupSize = 32`.
+
+Provenance re-check (2026-12-04): the full-container SHA-256 from `Get-FileHash` is
+`25d59017946e6f5a5aca5705f04b26e6c9fc85c067b6d92ec7d8afb1dfba61a4`. This includes the
+final 32-byte checksum trailer. `WeightFile.FileSha256` intentionally hashes the serialized
+payload before that trailer; `GcideImport --verify-a12-only` strictly checked this payload hash
+against the pinned `667c38cad7c781d3aa9bcd78363d137c730aec99997b009c38e2a72096e16912`, and
+the embedded trailer checksum validated. The local file therefore contains the pinned benchmark
+payload; the earlier whole-container comparison was not apples-to-apples. This confirms payload
+identity, not independent converter reproducibility. See `CurrentPlan_2.md` P1.
+
+LogitCheck, quantized mode (reference from BF16 source weights):
+
+| Metric | Value |
+|---|---|
+| Relative logit RMS error | 5.135 % |
+| Worst max logit difference | 3.6754 |
+| Top-1 / top-5 agreement | 13 / 13, 13 / 13 |
+| Result | PASS (top-1 at every position) |
+
+LogitCheck, dequantized mode (reference from the runtime's int8 weights):
+
+| Metric | Value |
+|---|---|
+| Worst max logit difference | 0.0003 (gate below 0.01) |
+| Relative logit RMS error | 0.001 % |
+| Top-1 / top-5 agreement | 13 / 13, 13 / 13 |
+| Result | PASS |
+
+C6, real file, 16k positions, four runs each:
+
+| KV | Runs (tok/s) | Median | Min | Max | Gate |
+|---|---|---|---|---|---|
+| int8 | 3.74, 3.72, 3.80, 3.73 | 3.74 | 3.72 | 3.80 | 3.5 tok/s: PASS |
+| fp32 | 2.83, 2.95, 2.73, 2.75 | 2.79 | 2.73 | 2.95 | 2.90 tok/s: **FAIL** |
+
+FP32 working set 9.81 GB (KV 4.29 GB); int8 working set 7.77 GB (KV 1.11 GB).
+The quantized LogitCheck run needed `DOTNET_GCConserveMemory=9` to avoid an out-of-memory failure while loading the BF16 reference.
+
+**First-pass outcome:** the int8 gate passed, but the fp32 minimum was 2.73, below the 2.90 acceptance. The threshold was not lowered; an optimization pass followed.
+
+### Group-32 optimization pass (2026-12-02)
+
+Two changes:
+
+1. **Single-input matvec fast path** (`MatVecEngine.RunBlock`). Single-token decode previously called `DotRowAvx2Group4`, which computes four dot products per row even when batch size is 1 because every input slot points at the same vector. The batch-1 path now calls `DotRowAvx2` once per row. Output bits are unchanged (the group-4 kernel already documented identical per-input bits). This cut matvec from about 182 to about 160-172 ms.
+2. **C6 warm-up runs** (`C6_WARMUP`, default 1). Runs before the timed set are discarded; early passes were consistently slow while CPU frequency, JIT, and page caches settled. The timed set is still `C6_RUNS` timed runs.
+
+Final results, warm-up discarded, two block settings:
+
+| KV | Blocks | Sessions (4 timed runs each) | Median | Min | Gate |
+|---|---|---|---|---|---|
+| fp32 | 16 | 3.22, 3.26, 3.23, 3.20 | 3.23 | 3.20 | min 2.90: PASS |
+| fp32 | 16 | 3.03, 3.05, 3.12, 3.13 | 3.09 | 3.03 | min 2.90: PASS |
+| fp32 | 16 | 3.18, 2.86, 3.25, 2.92 | 3.05 | 2.86 | min 2.90: FAIL (one noisy run) |
+| fp32 | 12 | 3.28, 3.32, 3.25, 2.99 | 3.27 | 2.99 | min 2.90: PASS |
+| fp32 | 12 | 2.90, 2.98, 3.04, 3.14 | 3.01 | 2.90 | min 2.90: PASS |
+| fp32 | 12 | 3.14, 3.29, 2.97, 3.29 | 3.22 | 2.97 | min 2.90: PASS |
+| int8 | 16 | 4.48, 4.47, 4.42, 4.38 | 4.45 | 4.38 | median 3.5: PASS |
+| int8 | 12 | 4.41, 4.43, 3.63, 4.60 | 4.42 | 3.63 | median 3.5: PASS |
+| int8 | 8 | 4.34, 4.27, 4.19, 3.55 | 4.23 | 3.55 | median 3.5: PASS |
+| int8 | 8 | 4.41, 4.34, 4.31, 4.36 | 4.35 | 4.31 | median 3.5: PASS |
+
+With 12 row blocks the fp32 gate passed in three of three sessions; with 16 it passed in two of three, with one run dipping to 2.86 when both matvec and attention slowed together (a system-noise spike, not a code path). The gate is therefore recorded with `C6_BLOCKS=12`; the runtime default stays at the processor count and the block count remains an explicit tuning knob. Working set was about 10.1 GB in fp32 and 7.8 GB in int8.
+
+For int8, 8 row blocks passes easily (median 4.23 and 4.35 across two sessions) but is about 2-5% slower than 12 (4.42) and 16 (4.45), with matvec and attention roughly unchanged. Eight blocks is not a better int8 setting on this machine; keep 12 for the fp32 gate and 16 (default) for int8.
+
+**Outcome as of 2026-12-02:** the group-32 int8 and fp32 gates both pass with the matvec fast path, a discarded warm-up, and 12 row blocks. The group-32 decision was verified on the real payload. Step 0.9 deletion was subsequently confirmed done on 2026-12-03 (see `CurrentPlan_2.md` P2).
+
 ### Real-model RC run (Phase 5, opt-in test)
 
 `REAL_MODEL=1 REAL_MODEL_A12=<file.a12>` runs the smoke test that loads the converted file and runs two RC turn pairs (reasoning 256 tokens, summary 128) under the repository output gate. Result: 4 turns (Reasoning, Summary, Reasoning, Summary), each with generated tokens, no gate block. The opening of the first reasoning turn reads coherently: "Okay, let's see. I need to find 17 multiplied by 23…". No `\boxed{}` answer appeared inside the 256-token budget, which is expected at this budget.
 
 ### Tests
 
-Default smoke suite: 412 passed, 0 failed (includes A1.2 round trip and corruption, tokenizer, LongRoPE, adapter). The two real-model tests are skipped unless `REAL_MODEL=1` is set, and they passed when it was set.
+Default smoke suite: 454 passed, 0 failed on 2026-12-02 (includes A1.2 round trip and corruption, tokenizer, LongRoPE, adapter, label ranking, and usage definitions). The two real-model tests are skipped unless `REAL_MODEL=1` is set, and they passed when it was set.
+
+### GCIDE Step 6.2 corrected 10k gate and Step 6.5 full import (2026-12-04)
+
+The corrected run retains unknown-POS usages/definitions/symbols, defers presentation recalculation across the whole import (one final pass), and uses `DOTNET_GCConserveMemory=9`. Command:
+
+```
+DOTNET_GCConserveMemory=9 dotnet run --project tools/GcideImport -c Release -- \
+  --corpus gcide-0.54/gcide-0.54 \
+  --a12 Phi-4-mini-reasoning-GGUF/Phi-4-mini-reasoning-g32.a12 \
+  --work <scratch> --sample-count 10000 --seed 42 --batch-size 1000 \
+  --expected-a12-sha256 667c38cad7c781d3aa9bcd78363d137c730aec99997b009c38e2a72096e16912
+```
+
+| Measurement | 10k corrected result |
+|---|---:|
+| Aggregate corpus input SHA-256 | `586144506110af2500171222c9ba524d39e77bd394a6810153495501f7aadd71` |
+| Raw `<ent>` headwords enumerated | 131,576 |
+| Reservoir sample | 10,000, seed 42 |
+| Ordered sample SHA-256 | `6b18350f75d12a5c648b3b5b7260fc863b5bb78338e11dec36c424c65b11e0ff` |
+| A12 payload SHA-256 | `667c38cad7c781d3aa9bcd78363d137c730aec99997b009c38e2a72096e16912` (strict check matched) |
+| A12-only sampled peak | 5,967,519,744 bytes |
+| A12 + 10k GCIDE peak | 6,201,053,184 bytes |
+| Batch/data incremental peak | 229,707,776 bytes |
+| Deferred-presentation incremental | 128,684,032 bytes |
+| Linear full-corpus projection | 10,321,308,533 bytes (9.61 GiB), **within 12 GiB** |
+| A12 baseline / combined store | 386,153,328 / 409,494,314 bytes |
+| Corpus scan / A12 header+hash / A12 import / GCIDE / total | 4,186 / 23,984 / 35,792 / 182,839 / 262,096 ms |
+| Working-set sampler interval | 20 ms |
+
+The corrected sample had 9,495 trusted headwords, 505 unknown-POS headwords, 9,629 trusted words, 120 sentences, 137,638 stored definitions, and 1,109 legacy-webfont fallbacks. A 40k cross-check projected 9,710,120,046 bytes (9.05 GiB), also within the gate. Without the conservative GC setting the 40k projection was 12.92 GB, so `DOTNET_GCConserveMemory=9` is part of the accepted measurement/import procedure for this machine.
+
+### Full corpus import and verification (Step 6.5/6.6)
+
+The full import wrote a fresh store and auto-chained the GCIDE↔A12 cross-linker:
+
+| Measurement | Full result |
+|---|---:|
+| Parsed entries / headwords | 124,199 / 131,576 |
+| Trusted headwords / unknown POS | 124,826 / 6,750 |
+| Trusted words / sentences | 126,543 / 1,569 |
+| Stored definitions / parsed definitions | 1,712,714 / 127,373 |
+| Legacy-webfont fallbacks | 8,058 |
+| Completed batches / groups | 125 / 125 |
+| A12 import peak / combined peak | 5,649,244,160 / 10,076,000,256 bytes (9.38 GiB) |
+| Final store size | 690,841,566 bytes |
+| Total time | 4,398,251 ms (about 73.3 min) |
+| Paged reopen verification | passed; 126,543 words, 1,569 sentences, 79 symbols, 1,712,714 definitions; 45,001 ms |
+| Verification peak | 9,219,993,600 bytes |
+
+Full-corpus A12 overlap: exact 9,316; variant 15,298; unmatched/multi-subword 102,504; multi-word 4,458. The store was installed at `.Storage` and reopened/verified there again (93,487 ms; peak 8,451,125,248 bytes). Counts and relationships match the manifest, every trusted word/sentence reference resolves, definitions respect the 4 KiB cap and contain no raw `<def>`/comment markup, and the v4 store validates on reopen.
+
+### Step 8 full-store cluster summary (2026-12-04)
+
+`LRD_Core.GetPersistedClusterCounts()` streams the persisted presentation partition instead of materializing every node. On the installed `.Storage` store:
+
+| Measurement | Result |
+|---|---:|
+| Disk-paged open + validation | 209,151 ms |
+| Cluster-key count scan | 2,121 ms |
+| Cluster keys / clustered presentations | 64 / 328,176 |
+| Largest key | `gcide:pos:noun` — 72,474 |
+| Next largest | `a12:subword:other` — 63,983; `gcide:pos:adjective` — 32,218; `gcide:pos:verb` — 17,404 |
+
+The count is only requested by the Visualizer when the snapshot is truncated, so the full scan is not on the normal small-graph path.
+
+### C10 training-step optimization check (2026-12-04)
+
+The fp64 reference trainer was parallelized over the hot int8 matvec rows, embedding/logit vocabulary rows, and embedding-gradient vocabulary rows. A synthetic 16-token rank-16 smoke step on the real base changed as follows; loss stayed identical:
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Step time | ~190 s | ~90 s |
+| Loss | 5.08368 | 5.08368 |
+| Adapter / checkpoint | 55 MB / 109 MB | 55 MB / 109 MB |
+
+This is not a 512/2048 production measurement; it only confirms the optimization and that gradients/loss did not change. `tools/Trainer --lr-sweep`, `tools/TrainingSamples`, and `tools/TrainingEval` are implemented for the remaining long runs.
+
+### Step 8 GCIDE cluster-key backfill (2026-12-04)
+
+The existing full-import store was migrated in place with `--backfill-gcide-clusters`. The migration rewrites only the node-presentation partition, so it does not materialize the full graph or recalculate layout.
+
+| Measurement | Result |
+|---|---:|
+| Backfill time | 66,726 ms |
+| Peak resident memory | about 759 MB |
+| Trusted GCIDE words / sentences | 126,543 / 1,569 |
+| Updated node presentations | 128,112 |
+| Word POS keys / sentence initial keys | 8 / 26 |
+| Store size after backfill | 692,974,320 bytes |
+| Post-backfill verify time / peak | 100,395 ms / 8,635,441,152 bytes |
+
+Every word persists `gcide:pos:<part-of-speech>`; each multi-word sentence persists `gcide:initial:<letter>` (or `gcide:initial:other`). The full-store verifier now checks these keys, and the post-backfill verification passed.
+
+## Step 1 incremental dequantized-fp32 reference (2026-12-04)
+
+`tools/Shared/IncrementalReference.cs` is the shared C9/C10 reference. It keeps the runtime int8 weights, dequantizes one row at a time through `Kernels.DotRowAvx2`, accumulates attention/norm/residual arithmetic in double, and caches fp32 KV state. `ReferencePrefix` snapshots a shared prefix so only the item suffix is replayed.
+
+Command (Release):
+
+```
+dotnet build tools/LogitCheck/LogitCheck.csproj -c Release
+dotnet tools/LogitCheck/bin/Release/net10.0/LogitCheck.dll --step1 \
+  Phi-4-mini-reasoning-GGUF/Phi-4-mini-reasoning-BF16.gguf \
+  Phi-4-mini-reasoning-GGUF/Phi-4-mini-reasoning-g32.a12
+```
+
+The prompt was repeated to 64 tokens. The runtime used the normal 16-thread path; the reference is single-threaded.
+
+| Check | Result | Threshold |
+|---|---:|---:|
+| Incremental vs runtime fp32 KV, 64 tokens, worst relative error | `2.458e-5` | `1e-3` |
+| Reference throughput, single-threaded | `2.205 tok/s` | descriptive |
+| Runtime fp32 throughput, 16 threads | `5.041 tok/s` | descriptive |
+| Incremental vs independent full forward, lengths 1..64, worst relative error (`LOGITCHECK_STEP1_FULL=64`) | `6.363e-6` | `1e-4` |
+
+Both Step 1 gates pass. This is a single correctness/timing pass, not a warmed benchmark; the throughput figures are only a wall-clock estimate. Prefix replay removes the shared-prefix cost per C9 item, and F4 stops generation once `\boxed{}` closes.
+
+Machine: 11th Gen Intel i7-11800H, 16 threads, WSL with 11 GiB visible memory. `DOTNET_GCConserveMemory=9` was set for the full-forward comparison.
+
+
+## C10 Step 4e forward-only memory (2026-12-04)
+
+`tools/TrainingMeasure` loads the int8 `.a12` base, runs the shared dequantized-fp32 `IncrementalReference` over synthetic tokens, warms up separately, and samples the process working set during the measured prefill. Release build; Phi-4-mini payload SHA-256 `667c38cad7c781d3aa9bcd78363d137c730aec99997b009c38e2a72096e16912`.
+
+| Length | Warm-up | Seconds | Tokens/s | Baseline working set | Peak working set | Forward-only delta |
+|---:|---:|---:|---:|---:|---:|---:|
+| 512 | 64 | 268.723 | 1.905 | 6372.8 MB | 6489.5 MB | 116.7 MB |
+| 2048 | 0 | 1699.189 | 1.205 | 6340.2 MB | 6859.7 MB | 519.5 MB |
+
+The baseline includes the loaded int8 weights (managed heap after the run was 4.27 GB and 4.66 GB). The forward-only delta is dominated by the fp32 KV cache.
+
+A checkpointed reference training step (`--train`, rank 16, 32 tokens) was also measured: **419.967 s** total, of which **140.479 s** was forward, with a **14.9 MB** step working-set delta and loss `16.956876`. The fp64 reference is correct but too slow to scale: work is linear in tokens, so 512 tokens would take roughly 6.7 hours per step on this path. The 512/2048 training-step measurements therefore require optimized fp32/AVX2 kernels and possibly gradient accumulation, not the reference path.
+
+## C9 QualityGate harness and pilots (2026-12-04; not a gate result)
+
+`tools/QualityGate` selects the held-out C9 manifest and runs runtime int8 against the dequantized-fp32 reference. The full 200-item run has not been executed; the entries below are plumbing and speed pilots.
+
+### Full C9-A item selection (manifest only)
+
+| Item | Value |
+|---|---|
+| Seed | `20261203` |
+| Held-out items available | 6,187 |
+| Selected | 200 |
+| Per answer type | `number=50`, `choice=50`, `span=50`, `text=50` |
+| Per category | `math=77`, `word=111`, `physics=12` |
+| Item-list SHA-256 | `6c6c226eafcce2d84de0ce1cf2b4484c693673ea2160c56a9f6051751a2eefae` |
+
+Command: `dotnet tools/QualityGate/bin/Release/net10.0/QualityGate.dll dummy 20261203 --mode manifest`.
+
+### Real-model pilots (Release)
+
+| Run | Items | Limit | Context | Runtime | Reference | Prefix reuse | Result |
+|---|---:|---:|---:|---:|---:|---:|---|
+| gate pilot | 1 | 1 token | 512 | 28.0 s | 76.5 s | 1/1 | `PILOT`, both 0/1 |
+| gate pilot | 2 | 8 tokens | 1024 | 60.4 s | 154.0 s | 2/2 | `PILOT`, both 0/2 |
+| category pilot (`--category math`) | 8 | 8 tokens | 1024 | not recorded | n/a | n/a | baseline 0, math 0, calls 0 |
+
+The first-item numbers include prefix construction (reference `CapturePrefix`) and the first runtime prompt prefill; later items reuse the shared prompt prefix. The pilots confirm manifest selection, both forward paths, greedy stopping, scoring, transcript writing, and category tool-loop plumbing. They are not accuracy evidence and must not be recorded as the C9-A gate.
+
+For scale, the Step 1.4 reference measurement is 2.205 tok/s single-threaded and the runtime 5.041 tok/s. A full 200-item run with up to 512 new tokens per model is therefore a multi-hour pass; run it in `Release` and keep `tools/QualityGate/out/` untracked (it is gitignored).

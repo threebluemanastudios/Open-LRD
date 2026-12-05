@@ -25,11 +25,12 @@ namespace OPEN_LRD.SmokeTests
 
         private static void PartOfSpeechOrdinals()
         {
-            int[] expected = { 11, 12, 13, 14, 15, 16 };
+            int[] expected = { 11, 12, 13, 14, 15, 16, 17 };
             PartOfSpeech[] values = { PartOfSpeech.Whitespace, PartOfSpeech.Image, PartOfSpeech.Audio,
-                PartOfSpeech.Video, PartOfSpeech.Model, PartOfSpeech.Punctuation };
+                PartOfSpeech.Video, PartOfSpeech.Model, PartOfSpeech.Punctuation, PartOfSpeech.Text };
             Program.Assert(values.Select(value => (int)value).SequenceEqual(expected), "Appended POS ordinals changed.");
-            Program.Assert((int)PartOfSpeech.Unknown == 10 && Enum.GetValues<PartOfSpeech>().Length == 17,
+            Program.Assert((int)PartOfSpeech.Unknown == 10 && (int)PartOfSpeech.Text == 17 &&
+                           Enum.GetValues<PartOfSpeech>().Length == 18,
                 "Existing POS values must remain compatible.");
         }
 

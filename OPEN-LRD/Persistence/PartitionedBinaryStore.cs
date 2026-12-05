@@ -69,7 +69,7 @@ namespace OPEN_LRD.Persistence
         private const int IndexEntryLength = KeyLength + 8 + 4;
         private const int IndexChunkEntries = 4096;
         private const int MaximumRecordPayloadLength = 64 * 1024 * 1024;
-        private const int MaximumRecordsPerPartition = 5_000_000;
+        private const int MaximumRecordsPerPartition = 10_000_000;
         private const int MaximumCachedRecordsPerPartition = 4_096;
         private const int DataMagic = 0x44524C4F; // OLRD, little-endian
         private const int IndexMagic = 0x49524C4F;
@@ -87,7 +87,17 @@ namespace OPEN_LRD.Persistence
         {
             this.directoryPath = directoryPath;
             this.maxCachedRecords = Math.Max(0, maxCachedRecords);
-            OpenAndValidate();
+            try
+            {
+                OpenAndValidate();
+            }
+            catch
+            {
+                // A failed validation must not leak the partition readers it already opened: on Windows the open
+                // data streams keep the files locked and the caller cannot delete or replace the directory.
+                Dispose();
+                throw;
+            }
         }
 
         internal static PartitionedBinaryStore Create(string directoryPath,

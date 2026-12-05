@@ -14,6 +14,8 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="Reference.cs" />
+    <Compile Include="IncrementalCheck.cs" />
+    <Compile Include="../Shared/IncrementalReference.cs" />
     <Compile Include="../ModelInspector/Inspection/*.cs" />
     <Compile Include="../../OPEN-LRD/Reasoning/Inference/*.cs" />
     <Compile Include="../../OPEN-LRD/Foundations/SeededRandom.cs" />

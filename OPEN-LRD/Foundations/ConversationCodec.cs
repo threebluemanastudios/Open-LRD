@@ -123,6 +123,65 @@ namespace OPEN_LRD.Foundations
         }
 
         /// <summary>
+        /// Stages free text as trusted symbols, words, and one sentence (in that order) using
+        /// <see cref="PartOfSpeech.Text"/> and returns the trusted sentence ID. Reuses existing trusted identities,
+        /// so repeated or overlapping text is idempotent. All new boxes commit atomically through a reasoning batch.
+        /// </summary>
+        /// <param name="text">Text to promote.</param>
+        /// <param name="senseId">Shared sense for every staged symbol, word, and sentence.</param>
+        /// <param name="usageId">Shared usage for every staged word.</param>
+        /// <returns>The trusted sentence ID.</returns>
+        internal static Guid StageTrustedText(string text, Guid senseId, Guid usageId)
+        {
+            ArgumentNullException.ThrowIfNull(text);
+            if (string.IsNullOrWhiteSpace(text))
+                throw new ArgumentException("Text cannot be empty or whitespace.", nameof(text));
+            LRD_Core core = LRD_Core.Instance;
+            using LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch();
+
+            var symbolByChar = new Dictionary<char, Guid>();
+            var wordByToken = new Dictionary<string, Guid>(StringComparer.Ordinal);
+            List<Guid> sentenceWords = new List<Guid>();
+            foreach (string token in Tokenize(text))
+            {
+                if (!wordByToken.TryGetValue(token, out Guid wordId))
+                {
+                    var symbolIds = new List<Guid>(token.Length);
+                    foreach (char symbolChar in token)
+                    {
+                        if (!symbolByChar.TryGetValue(symbolChar, out Guid symbolId))
+                        {
+                            SymbolBox candidate = core.GetNewSymbolBox(symbolChar, senseId);
+                            symbolId = candidate.GetSymbolID();
+                            if (core.GetTrustedSymbolBox(symbolId) == null)
+                                batch.StageSymbol(candidate);
+                            symbolByChar.Add(symbolChar, symbolId);
+                        }
+                        symbolIds.Add(symbolId);
+                    }
+
+                    WordBox word = core.GetNewWordBox(symbolIds, senseId, usageId, PartOfSpeech.Text);
+                    wordId = word.GetWordID();
+                    if (core.GetTrustedWordBox(wordId) == null)
+                        batch.StageWord(word);
+                    wordByToken.Add(token, wordId);
+                }
+                sentenceWords.Add(wordId);
+            }
+
+            SentenceBox sentence = core.GetNewSentenceBox(sentenceWords, senseId);
+            Guid sentenceId = sentence.GetSentenceID();
+            if (core.GetTrustedSentenceBox(sentenceId) == null)
+                batch.StageSentence(sentence);
+            if (core.GetTrustedSenseBox(senseId) == null)
+                batch.StageSense(new SenseBox(senseId));
+            if (core.GetTrustedUsageBox(usageId) == null)
+                batch.StageUsage(new UsageBox(usageId));
+            batch.Commit();
+            return sentenceId;
+        }
+
+        /// <summary>
         /// Test seam: invoked with "symbol", "word", or "sentence" immediately before each new untrusted box is
         /// staged. A throw simulates a failure part-way through staging. Null in production.
         /// </summary>

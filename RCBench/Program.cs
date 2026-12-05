@@ -88,12 +88,14 @@ if (Environment.GetEnvironmentVariable("BW_BENCH") == "1")
 }
 
 // C6 gate (plan C6, D14): 16k decode on the real Phi-4-mini-reasoning shape, random weights of that shape.
-// Env: C6_GATE=1, C6_KV=int8|fp32, C6_RUNS (default 4), C6_STEPS (default 16). Prints one line per run.
+// Env: C6_GATE=1, C6_KV=int8|fp32, C6_RUNS (default 4), C6_WARMUP (default 1), C6_STEPS (default 16).
+// Warm-up runs are discarded. The gate is int8 median >= 3.5 tok/s or fp32 minimum >= 2.90 tok/s.
 if (Environment.GetEnvironmentVariable("C6_GATE") == "1")
 {
     ModelConfig p4 = ModelConfig.Phi4Mini;
     KvMode gateKv = Environment.GetEnvironmentVariable("C6_KV") == "fp32" ? KvMode.Fp32 : KvMode.Int8;
     int runs = int.Parse(Environment.GetEnvironmentVariable("C6_RUNS") ?? "4");
+    int warmupRuns = int.Parse(Environment.GetEnvironmentVariable("C6_WARMUP") ?? "1");
     int steps = int.Parse(Environment.GetEnvironmentVariable("C6_STEPS") ?? "16");
     int startPos = p4.MaxSeq - steps - 1024;   // decode positions stay inside the 16384 window
     Console.WriteLine("== C6 gate: Phi-4-mini-reasoning shape, 16k decode ==");
@@ -116,7 +118,9 @@ if (Environment.GetEnvironmentVariable("C6_GATE") == "1")
     gdec.Reset();
     gdec.PrimeCacheForBenchmark(startPos, grng);
     for (int s0 = 0; s0 < steps; s0++) gdec.Forward(1, startPos + s0);
-    for (int run = 0; run < runs; run++)
+    // Runs before run 0 are discarded warm-ups: the first timed-length passes are consistently slow while the CPU
+    // frequency, JIT, and page caches settle. C6_WARMUP controls how many to discard.
+    for (int run = -warmupRuns; run < runs; run++)
     {
         gdec.Reset();
         gdec.PrimeCacheForBenchmark(startPos, grng);
@@ -127,15 +131,22 @@ if (Environment.GetEnvironmentVariable("C6_GATE") == "1")
         t.Stop();
         double n = steps - 2, hz = Stopwatch.Frequency;
         double tps = n / t.Elapsed.TotalSeconds;
-        rates.Add(tps);
         double attnMs = (gdec.AttentionTicks - a0) / hz / n * 1e3;
         double mvMs = (gdec.MatVecTicks - m0) / hz / n * 1e3;
         double fwdMs = (gdec.ForwardTicks - f0) / hz / n * 1e3;
+        if (run < 0)
+        {
+            Console.WriteLine($"warmup {run + warmupRuns + 1}: pos {startPos}..{startPos + steps - 1}, {tps:F2} tok/s (discarded)");
+            continue;
+        }
+        rates.Add(tps);
         Console.WriteLine($"run {run + 1}: pos {startPos}..{startPos + steps - 1}, {tps:F2} tok/s ({t.Elapsed.TotalSeconds / n * 1e3:F1} ms/token); matvec {mvMs:F1} ms, attention {attnMs:F1} ms, other {fwdMs - attnMs - mvMs:F1} ms");
     }
     rates.Sort();
     double median = rates.Count % 2 == 1 ? rates[rates.Count / 2] : (rates[rates.Count / 2 - 1] + rates[rates.Count / 2]) / 2;
-    Console.WriteLine($"median {median:F2} tok/s, min {rates[0]:F2}, max {rates[^1]:F2}; gate 3.5 tok/s: {(median >= 3.5 ? "PASS" : "FAIL")}");
+    bool gatePass = gateKv == KvMode.Int8 ? median >= 3.5 : rates[0] >= 2.90;
+    string gateLabel = gateKv == KvMode.Int8 ? "median 3.5 tok/s" : "min 2.90 tok/s";
+    Console.WriteLine($"median {median:F2} tok/s, min {rates[0]:F2}, max {rates[^1]:F2}; gate {gateLabel}: {(gatePass ? "PASS" : "FAIL")}");
     Console.WriteLine($"KV bytes {gdec.Cache.Bytes / 1e9:F2} GB; working set {Environment.WorkingSet / 1e9:F2} GB; GC gen2 {GC.CollectionCount(2)}");
     return;
 }

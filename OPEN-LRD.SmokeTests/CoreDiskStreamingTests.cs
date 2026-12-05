@@ -34,11 +34,85 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Provenance-bearing link trailing bytes follow the v3 and legacy read policy", LinkProvenanceTrailingBytesFollowReadPolicy());
             Program.Run("Provenance-bearing FunctionBox trailing bytes follow the v3 and legacy read policy", FunctionProvenanceTrailingBytesFollowReadPolicy());
             Program.Run("Format v4 auxiliary partitions round-trip conversations, RC sessions, and link costs", AuxiliaryPartitionsRoundTrip());
+            Program.Run("Outcome feedback weights and penalties survive a small-store checkpoint reload (Step 3.6)", OutcomeFeedbackCheckpointRoundTrip());
             Program.Run("Dangling LinkCosts records are skipped with a warning on load and merge", DanglingLinkCostsSkippedWithWarning());
             Program.Run("LinkCosts merge honors BaseWins and IncomingWins", LinkCostMergePreference());
             Program.Run("Merge rejects conflicting conversation content and accepts identical content", ConversationConflictRejectedOnMerge());
             Program.Run("Format 3 fixture loads with penalties reset once, then persists the upgrade", FormatThreeLoadResetsPenaltiesOnce());
             Program.Run("Merge imports auxiliary partitions and rejects conflicting session content", AuxiliaryPartitionsMerge());
+        }
+
+        private static Action OutcomeFeedbackCheckpointRoundTrip()
+        {
+            return () =>
+            {
+                string directory = UniqueTempDirectory("open-lrd-feedback-checkpoint");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    Guid sourceSenseId = Guid.NewGuid();
+                    Guid targetSenseId = Guid.NewGuid();
+                    Program.Assert(core.AddTrustedSense(new SenseBox(sourceSenseId)) &&
+                                   core.AddTrustedSense(new SenseBox(targetSenseId)),
+                        "Feedback persistence endpoints should be trusted before adding the assertion.");
+                    Guid sourceNodeId = core.GetTrustedNodeByTarget(NodeTargetKind.Sense, sourceSenseId)!.GetNodeID();
+                    Guid targetNodeId = core.GetTrustedNodeByTarget(NodeTargetKind.Sense, targetSenseId)!.GetNodeID();
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        batch.AddReasoningLink(sourceNodeId, targetNodeId, NodeRelationType.Custom, 0.8,
+                            "step:synthetic", "step-3.6-smoke");
+                        batch.Commit();
+                    }
+
+                    LinkLearningOptions options = new(
+                        costWeight: 1.0,
+                        maxCost: 10.0,
+                        penaltyThreshold: 0.5,
+                        penaltyStep: 0.2,
+                        penaltyDecay: 0.5,
+                        maxHops: 4,
+                        maxRelaxations: 1000);
+                    LinkFeedbackResult feedback = core.ApplyOutcomeFeedback(
+                        sourceNodeId, targetNodeId, observedOutcome: 0.0, learningRate: 0.05, options);
+                    Program.Assert(feedback.Applied && feedback.Search.Best is not null,
+                        "The small-store feedback pass should update the selected trusted path.");
+                    Guid assertionId = feedback.Search.Best!.AssertionIds.Single();
+                    double weightBefore = core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning,
+                            "step-3.6-smoke", minimumConfidence: 0.0, limit: null)
+                        .Single(link => link.Provenance.AssertionId == assertionId).Weight;
+                    LinkCost costBefore = core.GetLinkCost(assertionId) ??
+                                          throw new InvalidOperationException("Feedback should create a persisted LinkCost.");
+                    Program.Assert(weightBefore < 0.8 && Math.Abs(costBefore.Penalty - 0.2) < 1e-12,
+                        "The feedback pass should alter the selected weight and apply the configured penalty before checkpointing.");
+                    double scoreBefore = core.FindBestLinkPath(sourceNodeId, targetNodeId, options).Score;
+                    core.StreamTrustedDictionariesToDisk(directory);
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(directory, replaceExisting: true, preloadAllIntoMemory: true);
+
+                    double weightAfter = core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning,
+                            "step-3.6-smoke", minimumConfidence: 0.0, limit: null)
+                        .Single(link => link.Provenance.AssertionId == assertionId).Weight;
+                    LinkCost costAfter = core.GetLinkCost(assertionId) ??
+                                         throw new InvalidOperationException("Reload should restore the LinkCost.");
+                    double scoreAfter = core.FindBestLinkPath(sourceNodeId, targetNodeId, options).Score;
+
+                    Program.Assert(BitConverter.DoubleToInt64Bits(weightAfter) == BitConverter.DoubleToInt64Bits(weightBefore),
+                        "The feedback-adjusted link weight should be bit-identical after save/reload.");
+                    Program.Assert(costAfter.Equals(costBefore),
+                        "The feedback base cost and penalty should be exactly equal after save/reload.");
+                    Program.Assert(BitConverter.DoubleToInt64Bits(scoreAfter) == BitConverter.DoubleToInt64Bits(scoreBefore),
+                        "The selected feedback path score should be bit-identical after save/reload.");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    DeleteIfExists(directory);
+                }
+            };
         }
 
         private static Action AuxiliaryPartitionsMerge()
@@ -1004,6 +1078,10 @@ namespace OPEN_LRD.SmokeTests
                     }
                     finally
                     {
+                        // Detach the reopened store before deleting its directory, or its file handles keep the
+                        // partitions locked on Windows.
+                        core.ResetCore();
+                        core.InitializeCore();
                         DeleteIfExists(mergedDirectory);
                     }
                 }

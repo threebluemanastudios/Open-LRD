@@ -136,13 +136,18 @@ namespace OPEN_LRD.Desktop.Services
 
             if (ToolsWindowFactory is not null)
             {
-                toolsWindow = ToolsWindowFactory();
-                if (Application.Current?.MainWindow is not null && Application.Current.MainWindow != toolsWindow && Application.Current.MainWindow.IsLoaded)
+                Window window = ToolsWindowFactory();
+                toolsWindow = window;
+                if (Application.Current?.MainWindow is not null && Application.Current.MainWindow != window && Application.Current.MainWindow.IsLoaded)
                 {
-                    toolsWindow.Owner = Application.Current.MainWindow;
+                    window.Owner = Application.Current.MainWindow;
                 }
-                toolsWindow.Closed += (_, _) => toolsWindow = null;
-                toolsWindow.Show();
+                window.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(toolsWindow, window)) toolsWindow = null;
+                    (window.DataContext as IDisposable)?.Dispose();
+                };
+                window.Show();
             }
         }
 
@@ -161,13 +166,18 @@ namespace OPEN_LRD.Desktop.Services
 
             if (WorkbenchWindowFactory is not null)
             {
-                workbenchWindow = WorkbenchWindowFactory();
-                if (Application.Current?.MainWindow is not null && Application.Current.MainWindow != workbenchWindow && Application.Current.MainWindow.IsLoaded)
+                Window window = WorkbenchWindowFactory();
+                workbenchWindow = window;
+                if (Application.Current?.MainWindow is not null && Application.Current.MainWindow != window && Application.Current.MainWindow.IsLoaded)
                 {
-                    workbenchWindow.Owner = Application.Current.MainWindow;
+                    window.Owner = Application.Current.MainWindow;
                 }
-                workbenchWindow.Closed += (_, _) => workbenchWindow = null;
-                workbenchWindow.Show();
+                window.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(workbenchWindow, window)) workbenchWindow = null;
+                    (window.DataContext as IDisposable)?.Dispose();
+                };
+                window.Show();
             }
         }
 
@@ -186,13 +196,18 @@ namespace OPEN_LRD.Desktop.Services
 
             if (VisualizerWindowFactory is not null)
             {
-                visualizerWindow = VisualizerWindowFactory();
-                if (Application.Current?.MainWindow is not null && Application.Current.MainWindow != visualizerWindow && Application.Current.MainWindow.IsLoaded)
+                Window window = VisualizerWindowFactory();
+                visualizerWindow = window;
+                if (Application.Current?.MainWindow is not null && Application.Current.MainWindow != window && Application.Current.MainWindow.IsLoaded)
                 {
-                    visualizerWindow.Owner = Application.Current.MainWindow;
+                    window.Owner = Application.Current.MainWindow;
                 }
-                visualizerWindow.Closed += (_, _) => visualizerWindow = null;
-                visualizerWindow.Show();
+                window.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(visualizerWindow, window)) visualizerWindow = null;
+                    (window.DataContext as IDisposable)?.Dispose();
+                };
+                window.Show();
             }
         }
 

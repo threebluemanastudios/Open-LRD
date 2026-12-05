@@ -40,6 +40,8 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Link path search matches exhaustive simple-path enumeration", LinkPathSearchMatchesExhaustiveEnumeration());
             Program.Run("Reasoning Cache final answers stage untrusted only and reject bad input", RcAnswerStagesUntrustedOnly());
             Program.Run("Link path search honors the hop limit, tie cap, and assertion-once rule", LinkPathSearchEdgeCases());
+            Program.Run("Label ranking in path search (Step 2b)", LabelRankingInPathSearch());
+            Program.Run("Imported vocabulary and lexical labels are excluded from path search by default", ImportedLabelsAreExcludedFromPathSearch());
             Program.Run("Paged link and by-target queries return deterministic pages", PagedLinkAndTargetQueriesAreDeterministic());
             Program.Run("Link removal keeps the skills graph synchronized", LinkRemovalKeepsSkillsGraphSynchronized());
             Program.Run("Feedback penalty cap, positive learning rate, and self-path", FeedbackPenaltyCapPositiveRateAndSelfPath());
@@ -1558,6 +1560,199 @@ namespace OPEN_LRD.SmokeTests
                 LinkPathSearchResult pair = core.FindBestLinkPath(symmetricFrom, symmetricTo, new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 5, 1000));
                 Program.Assert(pair.Best != null && pair.Best.Hops == 1 && pair.Ties.Count == 1,
                     "A symmetric pair should yield exactly one one-hop path, not a path that reuses its assertion.");
+            };
+        }
+
+        private static Action LabelRankingInPathSearch()
+        {
+            return () =>
+            {
+                LRD_Core core = LRD_Core.Instance;
+                ResetCore();
+                List<Guid> nodes = AddSearchSenses(core, 8);
+                const double weight = 0.9;
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    batch.AddReasoningLink(nodes[0], nodes[1], NodeRelationType.Custom, weight, "step: first", "rank");
+                    batch.AddReasoningLink(nodes[1], nodes[2], NodeRelationType.Custom, weight, "step: second", "rank");
+                    batch.AddReasoningLink(nodes[0], nodes[3], NodeRelationType.Custom, weight, "plain-a", "rank");
+                    batch.AddReasoningLink(nodes[3], nodes[2], NodeRelationType.Custom, weight, "plain-b", "rank");
+                    batch.Commit();
+                }
+
+                Dictionary<string, double> ranking = new Dictionary<string, double>
+                {
+                    ["step"] = LinkLearningOptions.MaximumLabelBonus
+                };
+                LinkLearningOptions off = new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 2, 1000);
+                LinkLearningOptions on = new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 2, 1000, ranking);
+                LinkPathSearchResult offResult = core.FindBestLinkPath(nodes[0], nodes[2], off);
+                LinkPathSearchResult onResult = core.FindBestLinkPath(nodes[0], nodes[2], on);
+                Program.Assert(offResult.Ties.Count == 2, "With ranking off, the labeled and unlabeled two-hop paths should tie.");
+                Program.Assert(onResult.Best != null && onResult.Best.Labels != null &&
+                    onResult.Best.Labels.All(label => LinkLearningMath.LabelKey(label) == "step"),
+                    "With ranking on, the labeled two-hop path should win.");
+                Program.Assert(onResult.Score > offResult.Score,
+                    "The labeled path score should exceed the unlabeled score because of its bonus.");
+                Program.Assert(onResult.Best!.SearchCosts != null && onResult.Best.SearchCosts.All(cost => cost >= 0.0),
+                    "Ranked search edge costs must never be negative.");
+
+                // A bonus larger than the edge cost clamps the edge to zero instead of going negative.
+                Guid clampSource = nodes[4];
+                Guid clampTarget = nodes[5];
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    batch.AddReasoningLink(clampSource, clampTarget, NodeRelationType.Custom, 1.0, "step: zero", "clamp");
+                    batch.Commit();
+                }
+                LinkPathSearchResult clamped = core.FindBestLinkPath(clampSource, clampTarget, on);
+                Program.Assert(clamped.Best != null && clamped.Best.SearchCosts != null &&
+                    clamped.Best.SearchCosts.Count == 1 && clamped.Best.SearchCosts[0] == 0.0,
+                    "A bonus larger than the edge cost should clamp the search cost to zero.");
+                Program.Assert(clamped.Score == 0.0, "The clamped single-edge path should score zero.");
+
+                // Exhaustive comparison with ranking on.
+                Random rng = new Random(29);
+                const double lambda = 0.7;
+                int checks = 0;
+                for (int iteration = 0; iteration < 20; iteration++)
+                {
+                    List<Guid> graphNodes = AddSearchSenses(core, 5);
+                    string author = "rank-brute-" + iteration;
+                    using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                    {
+                        for (int from = 0; from < graphNodes.Count; from++)
+                        for (int to = 0; to < graphNodes.Count; to++)
+                        {
+                            if (from == to || rng.NextDouble() > 0.5) continue;
+                            double edgeWeight = rng.Next(5) == 0 ? 1.0 : 0.2 + 0.8 * rng.NextDouble();
+                            string label = rng.Next(2) == 0 ? "step: edge" : "plain";
+                            batch.AddReasoningLink(graphNodes[from], graphNodes[to], NodeRelationType.Custom, edgeWeight, label, author);
+                        }
+                        batch.Commit();
+                    }
+
+                    List<NodeLink> links = core.GetAllTrustedLinks(NodeRelationType.Custom, NodeLinkOrigin.Reasoning, author, 0.0, null);
+                    Dictionary<Guid, List<NodeLink>> adjacency = links.GroupBy(link => link.SourceNodeId)
+                        .ToDictionary(group => group.Key, group => group.ToList());
+                    for (int pair = 0; pair < 4; pair++)
+                    {
+                        Guid source = graphNodes[pair];
+                        Guid target = graphNodes[(pair + 2) % graphNodes.Count];
+                        foreach (int maxHops in new[] { 2, 3 })
+                        {
+                            LinkLearningOptions ranked = new LinkLearningOptions(lambda, 10.0, 0.5, 0.2, 0.5, maxHops, 10_000_000, ranking);
+                            LinkPathSearchResult yen = core.FindBestLinkPath(source, target, ranked);
+
+                            List<LinkPathCandidate> brute = new List<LinkPathCandidate>();
+                            List<(Guid Assertion, double Weight, double Cost, double SearchCost, string? Label)> stack =
+                                new List<(Guid, double, double, double, string?)>();
+                            void Enumerate(Guid node, HashSet<Guid> visited)
+                            {
+                                if (!adjacency.TryGetValue(node, out List<NodeLink>? outgoing)) return;
+                                foreach (NodeLink link in outgoing)
+                                {
+                                    if (!(link.Weight > 0.0) || visited.Contains(link.TargetNodeId)) continue;
+                                    double cost = Math.Min(core.GetLinkCost(link.Provenance.AssertionId)?.Base ?? 0.0, 10.0);
+                                    double bonus = LinkLearningMath.LabelKey(link.Label) is string key && ranking.TryGetValue(key, out double value)
+                                        ? value : 0.0;
+                                    double searchCost = -Math.Log(link.Weight) + lambda * cost - bonus;
+                                    if (bonus > 0.0) searchCost = Math.Max(0.0, searchCost);
+                                    stack.Add((link.Provenance.AssertionId, link.Weight, cost, searchCost, link.Label));
+                                    if (link.TargetNodeId == target)
+                                    {
+                                        brute.Add(new LinkPathCandidate(
+                                            stack.Select(entry => entry.Assertion).ToList(),
+                                            stack.Select(entry => entry.Weight).ToList(),
+                                            stack.Select(entry => entry.Cost).ToList(),
+                                            stack.Select(entry => entry.SearchCost).ToList(),
+                                            stack.Select(entry => entry.Label).ToList()));
+                                    }
+                                    else if (stack.Count < maxHops)
+                                    {
+                                        visited.Add(link.TargetNodeId);
+                                        Enumerate(link.TargetNodeId, visited);
+                                        visited.Remove(link.TargetNodeId);
+                                    }
+                                    stack.RemoveAt(stack.Count - 1);
+                                }
+                            }
+                            Enumerate(source, new HashSet<Guid> { source });
+                            LinkPathSearchResult reference = LinkPathSelection.Select(brute, lambda, 16);
+
+                            checks++;
+                            Program.Assert((reference.Best == null) == (yen.Best == null),
+                                "Ranked Yen and exhaustive search should agree on whether a path exists.");
+                            if (reference.Best == null) continue;
+                            Program.Assert(Math.Abs(reference.Score - yen.Score) < 1e-9,
+                                "Ranked Yen and exhaustive search should find the same best score.");
+                            Program.Assert(reference.Truncated == yen.Truncated,
+                                "Ranked Yen and exhaustive search should agree on tie truncation.");
+                            if (!reference.Truncated)
+                            {
+                                Program.Assert(reference.Ties.Select(t => string.Join(",", t.AssertionIds))
+                                    .SequenceEqual(yen.Ties.Select(t => string.Join(",", t.AssertionIds))),
+                                    "Ranked Yen and exhaustive search should report the same ties in the same order.");
+                            }
+                        }
+                    }
+                }
+                Program.Assert(checks >= 100, "The randomized ranked comparison should cover many searches.");
+            };
+        }
+
+        private static Action ImportedLabelsAreExcludedFromPathSearch()
+        {
+            return () =>
+            {
+                LRD_Core core = LRD_Core.Instance;
+                ResetCore();
+                List<Guid> nodes = AddSearchSenses(core, 4);
+                using (LRD_Core.ReasoningWriteBatch batch = core.BeginReasoningWriteBatch())
+                {
+                    batch.AddReasoningLink(nodes[0], nodes[1], NodeRelationType.Custom, 0.99, "bpe_merge:0", "C2");
+                    batch.AddReasoningLink(nodes[1], nodes[2], NodeRelationType.Custom, 0.99, "lexicon_match:exact", "C2");
+                    batch.AddReasoningLink(nodes[2], nodes[3], NodeRelationType.Custom, 0.99, "tokenizes_to:0", "C2");
+                    batch.AddReasoningLink(nodes[0], nodes[3], NodeRelationType.Custom, 0.99, "bpe_merge:direct", "C2");
+                    batch.AddReasoningLink(nodes[0], nodes[3], NodeRelationType.Custom, 0.99, "lexicon_match:direct", "C2");
+                    batch.AddReasoningLink(nodes[0], nodes[3], NodeRelationType.Custom, 0.99, "tokenizes_to:direct", "C2");
+                    batch.AddReasoningLink(nodes[0], nodes[3], NodeRelationType.Custom, 0.2, "ordinary", "C2");
+                    batch.Commit();
+                }
+
+                LinkLearningOptions defaults = new LinkLearningOptions(0.0, 10.0, 0.5, 0.2, 0.5, 3, 10_000);
+                LinkPathSearchResult excluded = core.FindBestLinkPath(nodes[0], nodes[3], defaults);
+                Program.Assert(excluded.Best != null && excluded.Best.Hops == 1 &&
+                               excluded.Best.Labels!.SequenceEqual(new string?[] { "ordinary" }),
+                    "Default search should ignore every BPE, lexical-match, and tokenization edge.");
+
+                LinkLearningOptions includeImported = new LinkLearningOptions(
+                    0.0, 10.0, 0.5, 0.2, 0.5, 3, 10_000, excludedLabelPrefixes: Array.Empty<string>());
+                LinkPathSearchResult included = core.FindBestLinkPath(nodes[0], nodes[3], includeImported);
+                Program.Assert(included.Best != null && included.Best.Hops == 1 &&
+                               included.Best.Labels!.Single() is string includedLabel &&
+                               new[] { "bpe_merge:", "lexicon_match:", "tokenizes_to:" }
+                                   .Any(prefix => includedLabel.StartsWith(prefix, StringComparison.Ordinal)),
+                    "An explicit empty exclusion list should opt into direct paths through imported labels.");
+
+                LinkPathCandidate ordinaryCandidate = new LinkPathCandidate(
+                    new[] { Guid.NewGuid() }, new[] { 0.2 }, new[] { 0.0 }, searchCosts: null,
+                    labels: new string?[] { "ordinary" });
+                LinkPathCandidate[] excludedCandidates = new[] { "bpe_merge:0", "lexicon_match:exact", "tokenizes_to:0" }
+                    .Select(label => new LinkPathCandidate(
+                        new[] { Guid.NewGuid() }, new[] { 0.99 }, new[] { 0.0 }, searchCosts: null,
+                        labels: new string?[] { label }))
+                    .ToArray();
+                Program.Assert(excludedCandidates.All(candidate =>
+                        double.IsNegativeInfinity(LinkPathSelection.Score(candidate, 0.0))),
+                    "The pure default score should mark all imported-label candidates ineligible.");
+                Program.Assert(excludedCandidates.All(candidate =>
+                        LinkPathSelection.Score(candidate, 0.0, includeImported.ExcludedLabelPrefixes) < 0.0),
+                    "An explicit empty exclusion list should score imported-label candidates normally.");
+                LinkPathSearchResult selected = LinkPathSelection.Select(
+                    excludedCandidates.Append(ordinaryCandidate).ToArray(), 0.0, LRD_Core.TieCap);
+                Program.Assert(selected.Best == ordinaryCandidate,
+                    "Pure selection should not select a candidate with a default-excluded label.");
             };
         }
 

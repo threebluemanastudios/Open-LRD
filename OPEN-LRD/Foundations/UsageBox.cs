@@ -7,9 +7,13 @@ namespace OPEN_LRD.Foundations
     /// <summary>Stores usage sentence memberships; trusted memberships are append-only.</summary>
     internal class UsageBox
     {
+        /// <summary>Maximum UTF-8 byte length of one stored definition.</summary>
+        public const int MaximumDefinitionBytes = 4096;
+
         private Guid UsageID;
         private List<Guid>? _sentences;
         private HashSet<Guid> _sentenceSet;
+        private List<string> _definitions;
         private bool _isTrusted;
         private bool _isReadOnly;
 
@@ -19,6 +23,7 @@ namespace OPEN_LRD.Foundations
             UsageID = LRD_Core.Instance.GenerateUntrustedId(NodeTargetKind.Usage);
             _sentences = new List<Guid>();
             _sentenceSet = new HashSet<Guid>();
+            _definitions = new List<string>();
         }
 
         /// <summary>Initializes a new untrusted usage box with an explicit identifier.</summary>
@@ -34,6 +39,7 @@ namespace OPEN_LRD.Foundations
             UsageID = usageId;
             _sentences = new List<Guid>();
             _sentenceSet = new HashSet<Guid>();
+            _definitions = new List<string>();
         }
 
         /// <summary>Initializes a new untrusted usage box with an explicit identifier and initial sentence memberships.</summary>
@@ -52,6 +58,7 @@ namespace OPEN_LRD.Foundations
             UsageID = usageId;
             _sentences = new List<Guid>(sentences);
             _sentenceSet = new HashSet<Guid>(sentences);
+            _definitions = new List<string>();
         }
 
         /// <summary>Returns the unique identifier of this usage box.</summary>
@@ -73,6 +80,44 @@ namespace OPEN_LRD.Foundations
         public int GetSentenceCount()
         {
             return GraphSynchronization.Execute(() => _sentences?.Count ?? 0);
+        }
+
+        /// <summary>Returns the number of stored definitions.</summary>
+        public int GetDefinitionCount() => GraphSynchronization.Execute(() => _definitions.Count);
+
+        /// <summary>Returns an isolated snapshot of the stored definitions in insertion order.</summary>
+        public List<string> GetDefinitions() => GraphSynchronization.Execute(() => new List<string>(_definitions));
+
+        /// <summary>Appends a definition while this usage box is untrusted. Exact duplicates are ignored.</summary>
+        /// <param name="definition">Definition text, at most <see cref="MaximumDefinitionBytes"/> UTF-8 bytes.</param>
+        /// <returns><see langword="true"/> if added; <see langword="false"/> if already present.</returns>
+        public bool AddDefinition(string definition)
+        {
+            ValidateDefinition(definition, nameof(definition));
+            return GraphSynchronization.Execute(() =>
+            {
+                EnsureUntrustedMutable();
+                if (_definitions.Contains(definition)) return false;
+                _definitions.Add(definition);
+                return true;
+            });
+        }
+
+        internal void AddDefinitionFromCore(string definition)
+        {
+            ValidateDefinition(definition, nameof(definition));
+            GraphSynchronization.Execute(() =>
+            {
+                if (_isReadOnly) throw new InvalidOperationException("Disk-paged boxes are read-only; materialize the disk store before mutation.");
+                _definitions.Add(definition);
+            });
+        }
+
+        private static void ValidateDefinition(string definition, string parameterName)
+        {
+            ArgumentNullException.ThrowIfNull(definition);
+            if (Encoding.UTF8.GetByteCount(definition) > MaximumDefinitionBytes)
+                throw new ArgumentException($"A definition must be at most {MaximumDefinitionBytes} UTF-8 bytes.", parameterName);
         }
 
         /// <summary>Returns whether the specified sentence identifier is a member of this usage box.</summary>

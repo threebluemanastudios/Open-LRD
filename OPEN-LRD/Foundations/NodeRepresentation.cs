@@ -9,6 +9,7 @@ namespace OPEN_LRD.Foundations
         private uint color;
         private double size;
         private string? textLabel;
+        private string? clusterKey;
         private Vector3 position;
         private bool isReadOnly;
 
@@ -18,7 +19,8 @@ namespace OPEN_LRD.Foundations
             double size = 1.0,
             string? textLabel = null,
             Vector3? position = null,
-            bool textLabelCustomized = false)
+            bool textLabelCustomized = false,
+            string? clusterKey = null)
         {
             ValidateNodeId(nodeId, nameof(nodeId));
             ValidateSize(size, nameof(size));
@@ -26,6 +28,7 @@ namespace OPEN_LRD.Foundations
             this.color = color;
             this.size = size;
             this.textLabel = NormalizeOptionalText(textLabel);
+            this.clusterKey = NormalizeClusterKey(clusterKey);
             this.position = position ?? Vector3.Zero;
             _ = textLabelCustomized;
         }
@@ -56,6 +59,18 @@ namespace OPEN_LRD.Foundations
         }
 
         internal string? GetTextLabel() => GraphSynchronization.Execute(() => textLabel);
+
+        internal string? GetClusterKey() => GraphSynchronization.Execute(() => clusterKey);
+
+        internal void SetClusterKey(string? value)
+        {
+            string? normalized = NormalizeClusterKey(value);
+            GraphSynchronization.Execute(() =>
+            {
+                EnsureWritable();
+                clusterKey = normalized;
+            });
+        }
 
         internal void SetTextLabel(string? value)
         {
@@ -128,6 +143,17 @@ namespace OPEN_LRD.Foundations
         private static string? NormalizeOptionalText(string? value)
         {
             return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        }
+
+        private static string? NormalizeClusterKey(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return null;
+            string normalized = value.Trim();
+            if (normalized.Length > 512)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), "Node cluster keys cannot exceed 512 characters.");
+            }
+            return normalized;
         }
     }
 }

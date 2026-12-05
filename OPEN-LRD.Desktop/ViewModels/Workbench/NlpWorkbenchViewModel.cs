@@ -11,7 +11,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
     /// (1) Graph &amp; LinkLearning Explorer, (2) ExpressionParser &amp; MathFunctionDispatcher Skills,
     /// (3) Strict RcDecoder Multi-Turn Reasoning, and (4) Direct Single-Turn General Prompts.
     /// </summary>
-    public class NlpWorkbenchViewModel : ObservableObject
+    public class NlpWorkbenchViewModel : ObservableObject, IDisposable
     {
         private readonly ICoreEngineService engineService;
         private readonly IDialogService dialogService;
@@ -196,6 +196,14 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
 
             AskCommand = new AsyncRelayCommand(AskAsync, () => !string.IsNullOrWhiteSpace(QueryText) && !IsBusy);
             ClearCommand = new RelayCommand(ClearAll);
+        }
+
+        /// <summary>Disposes stateful child view models when the Workbench closes.</summary>
+        public void Dispose()
+        {
+            RcReasoning.Dispose();
+            DirectPrompt.Dispose();
+            GC.SuppressFinalize(this);
         }
 
         private async Task AskAsync(CancellationToken cancellationToken)

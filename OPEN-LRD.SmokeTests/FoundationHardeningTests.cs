@@ -35,6 +35,8 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Staged batch commit rejects default-sense symbols and sentences", BatchCommitRejectsDefaultSense());
             Program.Run("Conversation codec tokenization and file ingestion", ConversationCodecTokenizationAndFileIngestion());
             Program.Run("Extended function scalar checkpoint payloads round-trip", ExtendedFunctionScalarPersistence());
+            Program.Run("Usage definitions round-trip and versioned trailing field (Step 6.1)", UsageDefinitionsRoundTrip());
+            Program.Run("Usage definitions survive a store save and reopen (Step 6.1)", UsageDefinitionsStoreRoundTrip());
         }
 
         private static Action ValueValidationAndConstructors()
@@ -1201,6 +1203,86 @@ namespace OPEN_LRD.SmokeTests
                 Program.Assert(new ConstantExpression(1.2345678901234567).ToString() ==
                                1.2345678901234567.ToString("R", System.Globalization.CultureInfo.InvariantCulture),
                     "Expression constants should use round-trip invariant formatting.");
+            };
+        }
+
+        private static Action UsageDefinitionsStoreRoundTrip()
+        {
+            return () =>
+            {
+                string directory = Path.Combine(Path.GetTempPath(), "usage-defs-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    LRD_Core core = LRD_Core.Instance;
+                    core.ResetCore();
+                    core.InitializeCore();
+                    Guid usageId = Guid.NewGuid();
+                    UsageBox usage = new UsageBox(usageId);
+                    Program.Assert(usage.AddDefinition("stored definition"), "Stored definition should be added.");
+                    Program.Assert(core.AddTrustedUsage(usage), "Usage with definitions should be trusted.");
+                    core.StreamTrustedDictionariesToDisk(directory);
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.StreamTrustedDictionariesFromDisk(directory, true, false, 1);
+                    UsageBox? loaded = core.GetTrustedUsageBox(usageId);
+                    Program.Assert(loaded != null && loaded.GetDefinitions().SequenceEqual(new[] { "stored definition" }),
+                        "Usage definitions should survive a store save and reopen.");
+                }
+                finally
+                {
+                    LRD_Core.Instance.ResetCore();
+                    LRD_Core.Instance.InitializeCore();
+                    if (Directory.Exists(directory)) Directory.Delete(directory, true);
+                }
+            };
+        }
+
+        private static Action UsageDefinitionsRoundTrip()
+        {
+            return () =>
+            {
+                string multiByte = "caf\u00e9 \U0001F600 \u6c49\u5b57";
+                UsageBox box = new UsageBox(Guid.NewGuid());
+                Program.Assert(box.AddDefinition("first definition"), "First definition should be added.");
+                Program.Assert(box.AddDefinition(multiByte), "Multi-byte definition should be added.");
+                Program.Assert(!box.AddDefinition("first definition"), "An exact duplicate definition should be ignored.");
+
+                byte[] payload = FoundationBinarySerializer.SerializeUsage(box);
+                UsageBox round = FoundationBinarySerializer.DeserializeUsage(payload);
+                Program.Assert(round.GetDefinitionCount() == 2, "Both definitions should survive the round trip.");
+                Program.Assert(round.GetDefinitions().SequenceEqual(new[] { "first definition", multiByte }),
+                    "Definitions should preserve order and text.");
+
+                UsageBox capped = new UsageBox(Guid.NewGuid());
+                Program.Assert(capped.GetDefinitionCount() == 0, "A new usage should start with no definitions.");
+                string atCap = new string('a', UsageBox.MaximumDefinitionBytes);
+                Program.Assert(capped.AddDefinition(atCap), "A definition exactly at the byte cap should be accepted.");
+                Program.AssertThrows<ArgumentException>(() => capped.AddDefinition(new string('a', UsageBox.MaximumDefinitionBytes + 1)),
+                    "A definition over the byte cap should be refused.");
+                // A multi-byte string over the cap is measured in UTF-8 bytes, not characters.
+                string multiByteOverCap = new string('\u00e9', UsageBox.MaximumDefinitionBytes / 2 + 1);
+                Program.AssertThrows<ArgumentException>(() => capped.AddDefinition(multiByteOverCap),
+                    "The byte cap must count UTF-8 bytes for multi-byte text.");
+
+                byte[] emptyPayload = FoundationBinarySerializer.SerializeUsage(new UsageBox(Guid.NewGuid()));
+                byte[] oldFormat = emptyPayload[..^8];
+                UsageBox oldBox = FoundationBinarySerializer.DeserializeUsage(oldFormat);
+                Program.Assert(oldBox.GetDefinitionCount() == 0, "An old record with no trailing field should load an empty list.");
+
+                byte[] truncated = emptyPayload[..^3];
+                Program.AssertThrows<InvalidDataException>(() => FoundationBinarySerializer.DeserializeUsage(truncated),
+                    "A truncated trailing field should be rejected.");
+
+                byte[] unknownVersion = (byte[])emptyPayload.Clone();
+                BitConverter.GetBytes(2u).CopyTo(unknownVersion, unknownVersion.Length - 8);
+                Program.AssertThrows<InvalidDataException>(() => FoundationBinarySerializer.DeserializeUsage(unknownVersion),
+                    "An unknown usage definition version should be rejected.");
+
+                byte[] oversizedCount = (byte[])emptyPayload.Clone();
+                BitConverter.GetBytes(100u).CopyTo(oversizedCount, oversizedCount.Length - 4);
+                Program.AssertThrows<InvalidDataException>(() => FoundationBinarySerializer.DeserializeUsage(oversizedCount),
+                    "A definition count larger than the payload should be rejected.");
             };
         }
     }

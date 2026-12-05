@@ -68,6 +68,7 @@ namespace OPEN_LRD.SmokeTests
                 string.Equals(Environment.GetEnvironmentVariable("OPEN_LRD_RUN_SCALE_GATE"), "1", StringComparison.OrdinalIgnoreCase);
 
             CoreIdentityTests.RunAll();
+            StageTrustedTextTests.RunAll();
             GraphSynchronizationStressTests.RunAll();
             CoreNodeGraphTests.RunAll(runScaleGate);
             NodeDerivationTests.RunAll();
@@ -113,8 +114,18 @@ namespace OPEN_LRD.SmokeTests
             PrefixCacheLeakTests.RunAll();
             WeightFileBoundsTests.RunAll();
             WeightFileTests.RunAll();
+            ModelWeightInspectorTests.RunAll();
+            A12VocabImporterTests.RunAll();
+            A12ImportFacadeTests.RunAll();
+            GcideA12CrossLinkerTests.RunAll();
             RealModelTests.RunAll();
             ReasoningInferenceTests.RunAll();
+            IncrementalReferenceTests.RunAll();
+            C10GradientTests.RunAll();
+            C10OptimizerTests.RunAll();
+            C9Tests.RunAll();
+            PromptTemplatesTests.RunAll();
+            NormalizeTests.RunAll();
             PromptRenderingTests.RunAll();
             RcDecoderTests.RunAll();
             RepetitionGuardTests.RunAll();

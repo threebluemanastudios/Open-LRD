@@ -9,7 +9,7 @@ using ModelInspector.Inspection;
 
 // Converts a BF16 GGUF (Phi-4-mini-reasoning, phi3 architecture) to the A1.2 runtime format.
 // Usage: ModelConverter <source.gguf> <output.a12>
-// Quantization: per row, groups of QMat.GroupSize columns (128, chosen by C5), scale = max|w| / 127, int8 rounded to nearest (D22).
+// Quantization: per row, groups of QMat.GroupSize columns (32, chosen by C5/D22), scale = max|w| / 127, int8 rounded to nearest.
 // Fused tensors are split: attn_qkv rows = Q | K | V; ffn_up rows = gate | up (HF Phi3 chunk order).
 
 return Run(args);

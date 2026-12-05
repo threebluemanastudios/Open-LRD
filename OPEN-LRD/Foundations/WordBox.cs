@@ -67,6 +67,8 @@ namespace OPEN_LRD.Foundations
         Model = 15,
         /// <summary>Represents sentence punctuation.</summary>
         Punctuation = 16,
+        /// <summary>Represents promoted free text (for example a C12 problem or answer).</summary>
+        Text = 17,
     }
     internal class WordBox
     {

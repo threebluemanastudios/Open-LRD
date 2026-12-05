@@ -33,6 +33,13 @@ namespace OPEN_LRD.Reasoning
     /// <summary>Parameters for path search and outcome feedback. Required; there are no hidden defaults.</summary>
     public sealed class LinkLearningOptions
     {
+        internal static readonly IReadOnlyList<string> DefaultExcludedLabelPrefixes = Array.AsReadOnly(new[]
+        {
+            "bpe_merge:",
+            "lexicon_match:",
+            "tokenizes_to:"
+        });
+
         /// <summary>Creates validated options.</summary>
         /// <param name="costWeight">Lambda: score of a path is sum(log w) - lambda * sum(cost). Finite, non-negative.</param>
         /// <param name="maxCost">Cap on effective cost min(base + penalty, maxCost). Finite, positive.</param>
@@ -41,8 +48,11 @@ namespace OPEN_LRD.Reasoning
         /// <param name="penaltyDecay">Multiplier applied to penalties on a high outcome. In [0, 1].</param>
         /// <param name="maxHops">Maximum number of links in a path. At least 1.</param>
         /// <param name="maxRelaxations">Budget of edge relaxations per search. Search throws rather than return a partial answer. At least 1.</param>
+        /// <param name="labelRanking">Optional label-key to bonus table. Empty or null disables label ranking. Each bonus must be in (0, ln 2].</param>
+        /// <param name="excludedLabelPrefixes">Optional prefixes excluded from path search and scoring. Null uses the default import-label exclusions; an empty list disables exclusions.</param>
         public LinkLearningOptions(double costWeight, double maxCost, double penaltyThreshold, double penaltyStep,
-            double penaltyDecay, int maxHops, long maxRelaxations)
+            double penaltyDecay, int maxHops, long maxRelaxations, IReadOnlyDictionary<string, double>? labelRanking = null,
+            IReadOnlyList<string>? excludedLabelPrefixes = null)
         {
             if (!double.IsFinite(costWeight) || costWeight < 0.0) throw new ArgumentOutOfRangeException(nameof(costWeight));
             if (!double.IsFinite(maxCost) || maxCost <= 0.0) throw new ArgumentOutOfRangeException(nameof(maxCost));
@@ -58,6 +68,42 @@ namespace OPEN_LRD.Reasoning
             PenaltyDecay = penaltyDecay;
             MaxHops = maxHops;
             MaxRelaxations = maxRelaxations;
+            LabelRanking = CopyLabelRanking(labelRanking);
+            ExcludedLabelPrefixes = CopyExcludedLabelPrefixes(excludedLabelPrefixes);
+        }
+
+        /// <summary>Largest allowed label bonus: ln 2, so a labeled edge counts as at most twice its weight.</summary>
+        public static double MaximumLabelBonus => Math.Log(2.0);
+
+        private static IReadOnlyDictionary<string, double> CopyLabelRanking(IReadOnlyDictionary<string, double>? ranking)
+        {
+            Dictionary<string, double> copy = new Dictionary<string, double>(StringComparer.Ordinal);
+            if (ranking != null)
+            {
+                foreach (KeyValuePair<string, double> entry in ranking)
+                {
+                    if (string.IsNullOrWhiteSpace(entry.Key))
+                        throw new ArgumentException("Label ranking keys cannot be null, empty, or whitespace.", nameof(ranking));
+                    if (!double.IsFinite(entry.Value) || entry.Value <= 0.0 || entry.Value > MaximumLabelBonus)
+                        throw new ArgumentOutOfRangeException(nameof(ranking), "Label bonuses must be finite and in (0, ln 2].");
+                    copy[entry.Key] = entry.Value;
+                }
+            }
+            return new ReadOnlyDictionary<string, double>(copy);
+        }
+
+        private static IReadOnlyList<string> CopyExcludedLabelPrefixes(IReadOnlyList<string>? prefixes)
+        {
+            if (prefixes == null) return DefaultExcludedLabelPrefixes;
+            string[] copy = new string[prefixes.Count];
+            for (int index = 0; index < prefixes.Count; index++)
+            {
+                string? prefix = prefixes[index];
+                if (string.IsNullOrWhiteSpace(prefix))
+                    throw new ArgumentException("Excluded label prefixes cannot be null, empty, or whitespace.", nameof(prefixes));
+                copy[index] = prefix;
+            }
+            return Array.AsReadOnly(copy);
         }
 
         /// <summary>Lambda in the path score.</summary>
@@ -74,6 +120,24 @@ namespace OPEN_LRD.Reasoning
         public int MaxHops { get; }
         /// <summary>Edge relaxation budget per search.</summary>
         public long MaxRelaxations { get; }
+        /// <summary>Optional label-key to bonus table. Empty means label ranking is off.</summary>
+        public IReadOnlyDictionary<string, double> LabelRanking { get; }
+        /// <summary>True when a non-empty label ranking table is configured.</summary>
+        public bool LabelRankingEnabled => LabelRanking.Count > 0;
+        /// <summary>Label prefixes ignored by path search and path scoring. Empty opts into every label.</summary>
+        public IReadOnlyList<string> ExcludedLabelPrefixes { get; }
+
+        internal bool ExcludesLabel(string? label) => IsLabelExcluded(label, ExcludedLabelPrefixes);
+
+        internal static bool IsLabelExcluded(string? label, IReadOnlyList<string>? prefixes)
+        {
+            if (label == null || prefixes == null) return false;
+            for (int index = 0; index < prefixes.Count; index++)
+            {
+                if (label.StartsWith(prefixes[index], StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
     }
 
     /// <summary>One simple path from source to target, with its aggregate values.</summary>
@@ -81,12 +145,25 @@ namespace OPEN_LRD.Reasoning
     {
         /// <summary>Creates a candidate. Assertion IDs and weights are in path order.</summary>
         public LinkPathCandidate(IReadOnlyList<Guid> assertionIds, IReadOnlyList<double> weights, IReadOnlyList<double> costs)
+            : this(assertionIds, weights, costs, null, null)
+        {
+        }
+
+        /// <summary>Creates a candidate, optionally carrying the exact search edge costs and edge labels.</summary>
+        public LinkPathCandidate(IReadOnlyList<Guid> assertionIds, IReadOnlyList<double> weights, IReadOnlyList<double> costs,
+            IReadOnlyList<double>? searchCosts, IReadOnlyList<string?>? labels)
         {
             if (assertionIds.Count == 0 || assertionIds.Count != weights.Count || assertionIds.Count != costs.Count)
                 throw new ArgumentException("A path needs one assertion, weight, and cost per link.");
+            if (searchCosts != null && searchCosts.Count != assertionIds.Count)
+                throw new ArgumentException("A search-cost list needs one entry per link.", nameof(searchCosts));
+            if (labels != null && labels.Count != assertionIds.Count)
+                throw new ArgumentException("A label list needs one entry per link.", nameof(labels));
             AssertionIds = assertionIds.ToArray();
             Weights = weights.ToArray();
             Costs = costs.ToArray();
+            SearchCosts = searchCosts?.ToArray();
+            Labels = labels?.ToArray();
             LogConfidence = Weights.Sum(Math.Log);
             Cost = Costs.Sum();
         }
@@ -97,6 +174,10 @@ namespace OPEN_LRD.Reasoning
         public IReadOnlyList<double> Weights { get; }
         /// <summary>Effective per-link costs in path order.</summary>
         public IReadOnlyList<double> Costs { get; }
+        /// <summary>Exact search edge costs in path order, including label bonuses; null when ranking is off.</summary>
+        public IReadOnlyList<double>? SearchCosts { get; }
+        /// <summary>Link labels in path order; null when the candidate was built without labels.</summary>
+        public IReadOnlyList<string?>? Labels { get; }
         /// <summary>Sum of log weights, which is the log of path confidence.</summary>
         public double LogConfidence { get; }
         /// <summary>Sum of effective costs.</summary>
@@ -175,15 +256,26 @@ namespace OPEN_LRD.Reasoning
         /// <see cref="TieTolerance"/> of the best are ties. Ties sort by fewest hops, then by lexicographic
         /// assertion IDs; the first one is Best. At most <paramref name="tieCap"/> ties are returned.
         /// </summary>
-        public static LinkPathSearchResult Select(IReadOnlyList<LinkPathCandidate> candidates, double costWeight, int tieCap)
+        /// <param name="candidates">Candidate paths to compare.</param>
+        /// <param name="costWeight">Cost multiplier used when candidates do not carry search costs.</param>
+        /// <param name="tieCap">Maximum number of tied candidates to return.</param>
+        /// <param name="excludedLabelPrefixes">Prefixes whose candidates are ineligible; null applies the standard import-label exclusions.</param>
+        public static LinkPathSearchResult Select(IReadOnlyList<LinkPathCandidate> candidates, double costWeight, int tieCap,
+            IReadOnlyList<string>? excludedLabelPrefixes = null)
         {
             ArgumentNullException.ThrowIfNull(candidates);
             if (tieCap < 1) throw new ArgumentOutOfRangeException(nameof(tieCap));
             if (candidates.Count == 0) return new LinkPathSearchResult(null, Array.Empty<LinkPathCandidate>(), false, double.NegativeInfinity);
 
-            double best = candidates.Max(c => Score(c, costWeight));
-            List<LinkPathCandidate> ties = candidates
-                .Where(c => Score(c, costWeight) >= best - TieTolerance)
+            List<LinkPathCandidate> eligible = candidates
+                .Where(candidate => !HasExcludedLabel(candidate, excludedLabelPrefixes))
+                .ToList();
+            if (eligible.Count == 0)
+                return new LinkPathSearchResult(null, Array.Empty<LinkPathCandidate>(), false, double.NegativeInfinity);
+
+            double best = eligible.Max(c => Score(c, costWeight, excludedLabelPrefixes));
+            List<LinkPathCandidate> ties = eligible
+                .Where(c => Score(c, costWeight, excludedLabelPrefixes) >= best - TieTolerance)
                 .ToList();
             ties.Sort(CompareTieBreak);
             bool truncated = ties.Count > tieCap;
@@ -191,9 +283,39 @@ namespace OPEN_LRD.Reasoning
             return new LinkPathSearchResult(capped[0], capped, truncated, best);
         }
 
-        /// <summary>Score of one path: sum(log w) - lambda * sum(cost).</summary>
-        public static double Score(LinkPathCandidate candidate, double costWeight) =>
-            candidate.LogConfidence - costWeight * candidate.Cost;
+        /// <summary>
+        /// Score of one path. With label ranking the candidate carries the exact search edge costs, so the score is the
+        /// negated sum of those costs and includes the bonus and clamp. Without ranking it is sum(log w) - lambda * sum(cost).
+        /// A candidate containing an excluded label receives negative infinity.
+        /// </summary>
+        /// <param name="candidate">Path candidate to score.</param>
+        /// <param name="costWeight">Cost multiplier when exact search costs are not available.</param>
+        /// <param name="excludedLabelPrefixes">Prefixes excluded from scoring; null applies the standard import-label exclusions.</param>
+        public static double Score(LinkPathCandidate candidate, double costWeight,
+            IReadOnlyList<string>? excludedLabelPrefixes = null)
+        {
+            ArgumentNullException.ThrowIfNull(candidate);
+            if (HasExcludedLabel(candidate, excludedLabelPrefixes)) return double.NegativeInfinity;
+            if (candidate.SearchCosts != null)
+            {
+                double total = 0.0;
+                foreach (double cost in candidate.SearchCosts) total -= cost;
+                return total;
+            }
+            return candidate.LogConfidence - costWeight * candidate.Cost;
+        }
+
+        private static bool HasExcludedLabel(LinkPathCandidate candidate, IReadOnlyList<string>? excludedLabelPrefixes)
+        {
+            // A null list means the standard import-label exclusions; an explicit empty list opts in to all labels.
+            IReadOnlyList<string> prefixes = excludedLabelPrefixes ?? LinkLearningOptions.DefaultExcludedLabelPrefixes;
+            if (candidate.Labels == null || prefixes.Count == 0) return false;
+            foreach (string? label in candidate.Labels)
+            {
+                if (LinkLearningOptions.IsLabelExcluded(label, prefixes)) return true;
+            }
+            return false;
+        }
 
         private static int CompareTieBreak(LinkPathCandidate left, LinkPathCandidate right)
         {
@@ -281,6 +403,20 @@ namespace OPEN_LRD.Reasoning
                 gradients[i] = residual * others * w * (1.0 - w);
             }
             return gradients;
+        }
+
+        /// <summary>
+        /// Label-ranking key: the text before the first ':', or the whole label when there is no ':'. Null, empty, and
+        /// whitespace labels have no key and therefore get no bonus.
+        /// </summary>
+        /// <param name="label">Link label, or null.</param>
+        /// <returns>The trimmed key, or null when the label has no key.</returns>
+        public static string? LabelKey(string? label)
+        {
+            if (string.IsNullOrWhiteSpace(label)) return null;
+            int colon = label.IndexOf(':');
+            string key = (colon >= 0 ? label.Substring(0, colon) : label).Trim();
+            return key.Length == 0 ? null : key;
         }
 
         /// <summary>Logistic function sigmoid(z) = 1 / (1 + exp(-z)).</summary>
