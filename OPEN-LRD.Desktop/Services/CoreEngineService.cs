@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -51,6 +53,34 @@ namespace OPEN_LRD.Desktop.Services
                 : text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
 
         private const string ExpectedToolAllowlistSha256 = "b33264d7a63b2db6f22208d4b7149554866e637a4b7fa3c4d5d8893539711fb3";
+        private const long MaterializeMemoryReserveBytes = 2L * 1024 * 1024 * 1024;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MemoryStatusEx
+        {
+            public uint Length;
+            public uint MemoryLoad;
+            public ulong TotalPhys;
+            public ulong AvailPhys;
+            public ulong TotalPageFile;
+            public ulong AvailPageFile;
+            public ulong TotalVirtual;
+            public ulong AvailVirtual;
+            public ulong AvailExtendedVirtual;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx buffer);
+
+        private sealed class InlineProgress<T> : IProgress<T>
+        {
+            private readonly Action<T> report;
+
+            internal InlineProgress(Action<T> report) => this.report = report;
+
+            public void Report(T value) => report(value);
+        }
 
         private static LRD_Core Core => LRD_Core.Instance;
 
@@ -322,13 +352,125 @@ namespace OPEN_LRD.Desktop.Services
         }
 
         /// <inheritdoc/>
-        public Task MaterializeDiskStoreAsync(CancellationToken cancellationToken = default)
+        public Task<DiskStoreMaterializeEstimateDto> GetMaterializeEstimateAsync(CancellationToken cancellationToken = default)
         {
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Core.MaterializeDiskStore();
+                DiskStoreMaterializeEstimate estimate = Core.EstimateMaterialize();
+                long currentWorkingSet = Process.GetCurrentProcess().WorkingSet64;
+                long memoryLimitBytes = ResolveMaterializeMemoryLimitBytes(currentWorkingSet);
+                long estimatedProcessPeak = estimate.EstimatedPeakBytes > long.MaxValue - currentWorkingSet
+                    ? long.MaxValue
+                    : currentWorkingSet + estimate.EstimatedPeakBytes;
+                bool fitsBudget = memoryLimitBytes <= 0 || estimatedProcessPeak <= memoryLimitBytes;
+                return new DiskStoreMaterializeEstimateDto(
+                    estimate.FormatVersion,
+                    estimate.TotalRecords,
+                    estimate.TotalDataBytes,
+                    estimate.EstimatedPeakBytes,
+                    estimatedProcessPeak,
+                    memoryLimitBytes,
+                    fitsBudget,
+                    estimate.HasPersistedPresentations);
             }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task MaterializeDiskStoreAsync(
+            CancellationToken cancellationToken = default,
+            IProgress<DiskStoreMaterializeProgressDto>? progress = null)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                long currentWorkingSet = Process.GetCurrentProcess().WorkingSet64;
+                long memoryLimitBytes = ResolveMaterializeMemoryLimitBytes(currentWorkingSet);
+                DiskStoreMaterializeEstimate estimate = Core.EstimateMaterialize();
+                string storePath = Core.GetDiskStoreDiagnostics()?.StorePath ?? "(attached store)";
+                StoreOperationLogger.Write(
+                    $"materialize: start store='{storePath}' records={estimate.TotalRecords:N0} " +
+                    $"storeBytes={estimate.TotalDataBytes:N0} estimatedAdditional={estimate.EstimatedPeakBytes:N0} " +
+                    $"workingSet={currentWorkingSet:N0} memoryLimit={memoryLimitBytes:N0} " +
+                    $"persistedPresentations={estimate.HasPersistedPresentations}");
+                Stopwatch timer = Stopwatch.StartNew();
+                string? lastPhase = null;
+                InlineProgress<DiskStoreMaterializeProgress> coreProgress = new(coreProgress =>
+                {
+                    if (!string.Equals(lastPhase, coreProgress.Phase, StringComparison.Ordinal))
+                    {
+                        lastPhase = coreProgress.Phase;
+                        StoreOperationLogger.Write(
+                            $"materialize: phase='{coreProgress.Phase}' completed={coreProgress.CompletedRecords:N0} " +
+                            $"total={coreProgress.TotalRecords:N0} workingSet={coreProgress.WorkingSetBytes:N0}");
+                    }
+                    try
+                    {
+                        progress?.Report(new DiskStoreMaterializeProgressDto(
+                            coreProgress.Phase, coreProgress.CompletedRecords, coreProgress.TotalRecords));
+                    }
+                    catch
+                    {
+                    }
+                });
+                DiskStoreMaterializeOptions options = new()
+                {
+                    CancellationToken = cancellationToken,
+                    MemoryLimitBytes = memoryLimitBytes > 0 ? memoryLimitBytes : null,
+                    Progress = coreProgress
+                };
+                try
+                {
+                    Core.MaterializeDiskStore(options);
+                    timer.Stop();
+                    StoreOperationLogger.Write(
+                        $"materialize: complete elapsedMs={timer.ElapsedMilliseconds} " +
+                        $"workingSet={Process.GetCurrentProcess().WorkingSet64:N0}");
+                }
+                catch (OperationCanceledException)
+                {
+                    timer.Stop();
+                    StoreOperationLogger.Write(
+                        $"materialize: canceled elapsedMs={timer.ElapsedMilliseconds} " +
+                        $"workingSet={Process.GetCurrentProcess().WorkingSet64:N0}");
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    timer.Stop();
+                    StoreOperationLogger.Write(
+                        $"materialize: failed elapsedMs={timer.ElapsedMilliseconds} " +
+                        $"workingSet={Process.GetCurrentProcess().WorkingSet64:N0} " +
+                        $"error={exception.GetType().Name}: {exception.Message}");
+                    throw;
+                }
+            }, cancellationToken);
+        }
+
+        private static long ResolveMaterializeMemoryLimitBytes(long currentWorkingSet)
+        {
+            string? overrideValue = Environment.GetEnvironmentVariable("OPEN_LRD_MATERIALIZE_MEMORY_LIMIT_MB");
+            if (!string.IsNullOrWhiteSpace(overrideValue) &&
+                long.TryParse(overrideValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out long megabytes) &&
+                megabytes > 0)
+            {
+                return megabytes > long.MaxValue / (1024 * 1024) ? long.MaxValue : megabytes * 1024 * 1024;
+            }
+
+            if (!OperatingSystem.IsWindows()) return 0;
+            MemoryStatusEx status = new() { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
+            if (!GlobalMemoryStatusEx(ref status)) return 0;
+
+            long available = status.AvailPhys > long.MaxValue ? long.MaxValue : (long)status.AvailPhys;
+            long total = status.TotalPhys > long.MaxValue ? long.MaxValue : (long)status.TotalPhys;
+            long headroom = Math.Max(0, available - MaterializeMemoryReserveBytes);
+            long totalCap = total > 0 ? (long)((double)total * 0.75) : 0;
+            long cappedHeadroom = Math.Max(0, totalCap - currentWorkingSet);
+            long additionalBudget = Math.Min(headroom, cappedHeadroom);
+            if (additionalBudget <= 0) return Math.Max(1, currentWorkingSet);
+            return currentWorkingSet <= long.MaxValue - additionalBudget
+                ? currentWorkingSet + additionalBudget
+                : long.MaxValue;
         }
 
         /// <inheritdoc/>

@@ -78,8 +78,13 @@ namespace OPEN_LRD.Desktop.Services
         /// <summary>Opens an existing partitioned binary store in paged read-only mode.</summary>
         Task OpenDiskStoreAsync(string directoryPath, CancellationToken cancellationToken = default);
 
+        /// <summary>Estimates the additional memory needed to materialize the attached disk-paged store.</summary>
+        Task<DiskStoreMaterializeEstimateDto> GetMaterializeEstimateAsync(CancellationToken cancellationToken = default);
+
         /// <summary>Materializes paged records from the attached store into mutable in-memory dictionaries.</summary>
-        Task MaterializeDiskStoreAsync(CancellationToken cancellationToken = default);
+        Task MaterializeDiskStoreAsync(
+            CancellationToken cancellationToken = default,
+            IProgress<DiskStoreMaterializeProgressDto>? progress = null);
 
         /// <summary>Flushes changes to the attached disk store.</summary>
         Task FlushDiskStoreAsync(CancellationToken cancellationToken = default);

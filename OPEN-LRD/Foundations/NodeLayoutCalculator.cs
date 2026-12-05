@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace OPEN_LRD.Foundations
 {
@@ -110,15 +111,18 @@ namespace OPEN_LRD.Foundations
             IReadOnlyDictionary<Guid, NodeDerivationSnapshot> snapshots,
             IReadOnlyDictionary<Guid, double> sizes,
             IReadOnlyCollection<NodeTargetKind> splitKinds,
-            NodeLayoutOptions options)
+            NodeLayoutOptions options,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(snapshots);
             ArgumentNullException.ThrowIfNull(sizes);
             ArgumentNullException.ThrowIfNull(splitKinds);
             ArgumentNullException.ThrowIfNull(options);
+            cancellationToken.ThrowIfCancellationRequested();
 
             // Sorted once; every pass below iterates this array instead of re-sorting the snapshot dictionary.
             KeyValuePair<Guid, NodeDerivationSnapshot>[] ordered = SortByKey(snapshots);
+            cancellationToken.ThrowIfCancellationRequested();
 
             Dictionary<Guid, string> nodeBuckets = new Dictionary<Guid, string>(ordered.Length);
             Dictionary<string, int> nodeCounts = new Dictionary<string, int>();
@@ -135,6 +139,7 @@ namespace OPEN_LRD.Foundations
                 nodeCounts.TryGetValue(key, out int count);
                 nodeCounts[key] = count + 1;
             }
+            cancellationToken.ThrowIfCancellationRequested();
 
             // Counts distinct (bucket, assertion) pairs for internal links. The result does not depend on the
             // order links are visited, so no per-node sort is needed.
@@ -151,6 +156,7 @@ namespace OPEN_LRD.Foundations
                     internalLinkCounts[sourceBucket] = count + 1;
                 }
             }
+            cancellationToken.ThrowIfCancellationRequested();
 
             List<NodeLayoutBucket> buckets = new List<NodeLayoutBucket>();
             List<LayoutGroup> groups = new List<LayoutGroup>();
@@ -194,6 +200,7 @@ namespace OPEN_LRD.Foundations
 
             foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in ordered)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 NodeDerivationSnapshot snapshot = entry.Value;
                 NodeLayoutBucket bucket = bucketByKey[nodeBuckets[entry.Key]];
                 double size = sizes.TryGetValue(entry.Key, out double value) ? Math.Max(0.1, value) : 1.0;
@@ -202,13 +209,13 @@ namespace OPEN_LRD.Foundations
                 positions[entry.Key] = ClampToSphere(bucket.Center + offset, bucket.Center, bucket.Radius * PositionFill - size);
             }
 
-            ApplyNeighborPasses(ordered, positions, bucketByKey, nodeBuckets, options, sizes);
+            ApplyNeighborPasses(ordered, positions, bucketByKey, nodeBuckets, options, sizes, cancellationToken);
             if (ordered.Length <= MaxNodesForQuadraticRefinement)
             {
-                ApplySpacingPasses(ordered, positions, bucketByKey, nodeBuckets, sizes);
-                ApplyLinkClearancePasses(ordered, positions, bucketByKey, nodeBuckets, options, sizes);
+                ApplySpacingPasses(ordered, positions, bucketByKey, nodeBuckets, sizes, cancellationToken);
+                ApplyLinkClearancePasses(ordered, positions, bucketByKey, nodeBuckets, options, sizes, cancellationToken);
             }
-            ApplyFinalClamp(ordered, positions, bucketByKey, nodeBuckets, sizes);
+            ApplyFinalClamp(ordered, positions, bucketByKey, nodeBuckets, sizes, cancellationToken);
 
             return new NodeLayoutResult(positions, buckets, nodeBuckets, CoreAnchor);
         }
@@ -321,15 +328,18 @@ namespace OPEN_LRD.Foundations
             IReadOnlyDictionary<string, NodeLayoutBucket> buckets,
             IReadOnlyDictionary<Guid, string> nodeBuckets,
             NodeLayoutOptions options,
-            IReadOnlyDictionary<Guid, double> sizes)
+            IReadOnlyDictionary<Guid, double> sizes,
+            CancellationToken cancellationToken)
         {
             Dictionary<Guid, Vector3> previous = new Dictionary<Guid, Vector3>(positions.Count);
             for (int pass = 0; pass < 2; pass++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 previous.Clear();
                 foreach (KeyValuePair<Guid, Vector3> position in positions) previous[position.Key] = position.Value;
                 foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in ordered)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     NodeDerivationSnapshot snapshot = entry.Value;
                     Vector3 weightedSum = Vector3.Zero;
                     double weightTotal = 0.0;
@@ -355,7 +365,8 @@ namespace OPEN_LRD.Foundations
             Dictionary<Guid, Vector3> positions,
             IReadOnlyDictionary<string, NodeLayoutBucket> buckets,
             IReadOnlyDictionary<Guid, string> nodeBuckets,
-            IReadOnlyDictionary<Guid, double> sizes)
+            IReadOnlyDictionary<Guid, double> sizes,
+            CancellationToken cancellationToken)
         {
             // Bucket membership and sizes do not change between passes, so both are resolved once.
             List<(string Key, NodeLayoutBucket Bucket, Guid[] Ids, double[] Sizes)> groups = new();
@@ -372,10 +383,12 @@ namespace OPEN_LRD.Foundations
 
             for (int pass = 0; pass < 4; pass++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 foreach ((string key, NodeLayoutBucket bucket, Guid[] ids, double[] idSizes) in groups)
                 {
                     for (int i = 0; i < ids.Length; i++)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         for (int j = i + 1; j < ids.Length; j++)
                         {
                             Guid firstId = ids[i];
@@ -406,12 +419,14 @@ namespace OPEN_LRD.Foundations
             IReadOnlyDictionary<string, NodeLayoutBucket> buckets,
             IReadOnlyDictionary<Guid, string> nodeBuckets,
             NodeLayoutOptions options,
-            IReadOnlyDictionary<Guid, double> sizes)
+            IReadOnlyDictionary<Guid, double> sizes,
+            CancellationToken cancellationToken)
         {
             Dictionary<(Guid AssertionId, Guid First, Guid Second), NodeDerivationLink> uniqueLinks =
                 new Dictionary<(Guid, Guid, Guid), NodeDerivationLink>();
             foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in ordered)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 foreach (NodeDerivationLink link in entry.Value.Links)
                 {
                     Guid first = entry.Key < link.OtherNodeId ? entry.Key : link.OtherNodeId;
@@ -426,8 +441,10 @@ namespace OPEN_LRD.Foundations
 
             for (int pass = 0; pass < 2; pass++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 foreach (KeyValuePair<(Guid AssertionId, Guid First, Guid Second), NodeDerivationLink> item in orderedLinks)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (!positions.TryGetValue(item.Key.First, out Vector3 start) ||
                         !positions.TryGetValue(item.Key.Second, out Vector3 end))
                     {
@@ -459,10 +476,12 @@ namespace OPEN_LRD.Foundations
             Dictionary<Guid, Vector3> positions,
             IReadOnlyDictionary<string, NodeLayoutBucket> buckets,
             IReadOnlyDictionary<Guid, string> nodeBuckets,
-            IReadOnlyDictionary<Guid, double> sizes)
+            IReadOnlyDictionary<Guid, double> sizes,
+            CancellationToken cancellationToken)
         {
             foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in ordered)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 NodeLayoutBucket bucket = buckets[nodeBuckets[entry.Key]];
                 double size = sizes.TryGetValue(entry.Key, out double value) ? Math.Max(0.1, value) : 1.0;
                 positions[entry.Key] = ClampToSphere(positions[entry.Key], bucket.Center,

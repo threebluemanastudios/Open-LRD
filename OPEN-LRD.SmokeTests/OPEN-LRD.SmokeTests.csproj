@@ -37,6 +37,7 @@
     <Compile Include="../OPEN-LRD/Foundations/FunctionBox.cs" />
     <Compile Include="../OPEN-LRD/Tools/Tool_1.cs" />
     <Compile Include="../OPEN-LRD/Persistence/PartitionedBinaryStore.cs" />
+    <Compile Include="../OPEN-LRD/Persistence/DiskStoreMaterializeOptions.cs" />
     <Compile Include="../OPEN-LRD/Persistence/CheckpointExportException.cs" />
     <Compile Include="../OPEN-LRD/Persistence/FoundationBinarySerializer.cs" />
     <Compile Include="../OPEN-LRD/Skills/SymbolicCalculus.cs" />

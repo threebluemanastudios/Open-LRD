@@ -20,6 +20,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Run("DirectIngestion validates empty and over-length text and clears cleanly", DirectIngestionValidationTest);
             TestHarness.Run("DirectIngestion executes dry run and real staging", DirectIngestionExecutionTest);
             TestHarness.Run("CheckpointViewModel handles export, import/merge, paged mode, and diagnostics", CheckpointTest);
+            TestHarness.Run("CheckpointViewModel blocks over-budget materialize and reports cancellation", CheckpointMaterializeBudgetAndCancellationTest);
             TestHarness.Run("StagingReview filters staged items and exposes all POS values and token suggestions", StagingReviewBrowserTest);
             TestHarness.Run("StagingReview calculates metrics and creates trusted SenseBox and UsageBox catalogs", StagingReviewCatalogTest);
             TestHarness.Run("StagingReview applies staged edits and promotes into the resolved trusted group", StagingReviewEditAndPromotionTest);
@@ -257,6 +258,39 @@ namespace OPEN_LRD.Desktop.Tests
             {
                 Directory.Delete(tempDir, true);
             }
+        }
+
+        private static void CheckpointMaterializeBudgetAndCancellationTest()
+        {
+            var engine = new MockCoreEngineService
+            {
+                IsInitialized = true,
+                StorageMode = "Disk-Paged Read-Only",
+                MaterializeEstimate = new DiskStoreMaterializeEstimateDto(
+                    4, 500, 660_000_000, 15_000_000_000, 16_000_000_000, 8_000_000_000, false, true)
+            };
+            var dialog = new MockDialogService();
+            var vm = new CheckpointViewModel(engine, dialog, new ImmediateDispatcherService());
+
+            vm.MaterializeCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.Assert(dialog.Errors.Count == 1, "An over-budget materialize should show one error dialog.");
+            TestHarness.Assert(vm.OperationStatus.Contains("blocked", StringComparison.OrdinalIgnoreCase),
+                "An over-budget materialize should report that it was blocked.");
+            TestHarness.AssertEqual("Disk-Paged Read-Only", vm.StorageMode,
+                "A blocked materialize must leave the store paged.");
+
+            engine.MaterializeEstimate = new DiskStoreMaterializeEstimateDto(
+                4, 500, 660_000_000, 1_500_000_000, 2_000_000_000, 8_000_000_000, true, true);
+            engine.OnMaterialize = (ct, progress) =>
+            {
+                progress?.Report(new DiskStoreMaterializeProgressDto("Loading senses", 1, 1));
+                throw new OperationCanceledException(ct);
+            };
+            vm.MaterializeCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.Assert(vm.OperationStatus.Contains("canceled", StringComparison.OrdinalIgnoreCase),
+                "A canceled materialize should report cancellation.");
+            TestHarness.AssertEqual("Disk-Paged Read-Only", vm.StorageMode,
+                "A canceled materialize must leave the store paged.");
         }
 
         private static void StagingReviewBrowserTest()

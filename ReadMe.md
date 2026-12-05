@@ -465,7 +465,12 @@ validate the output, and then replace the destination.
 - `OpenDiskStore(...)` validates and pages records on
   demand with bounded LRU caches.
 - `MaterializeDiskStore()` loads paged records into
-  mutable in-memory dictionaries.
+  mutable in-memory dictionaries. It estimates the
+  additional working set first, honors an absolute process
+  memory budget, supports cooperative cancellation, and
+  reports per-partition progress. A store whose complete
+  persisted `NodePresentations` partition validates reuses
+  those presentations instead of recalculating them.
 - `FlushTrustedDiskStore()`, `CompactTrustedDiskStore()`,
   and `ValidateDiskStore()` manage attached stores.
 - Imports can replace current state or merge into it.

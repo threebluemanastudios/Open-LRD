@@ -64,6 +64,23 @@ namespace OPEN_LRD.Desktop.Models
         string? StorePath = null,
         IReadOnlyList<PartitionDiagnosticRowDto>? Partitions = null);
 
+    /// <summary>Estimated cost of materializing the attached disk-paged store.</summary>
+    public sealed record DiskStoreMaterializeEstimateDto(
+        int FormatVersion,
+        long TotalRecords,
+        long TotalStoreBytes,
+        long EstimatedAdditionalBytes,
+        long EstimatedProcessPeakBytes,
+        long MemoryLimitBytes,
+        bool FitsBudget,
+        bool HasPersistedPresentations);
+
+    /// <summary>Progress for a disk-paged store materialize operation.</summary>
+    public sealed record DiskStoreMaterializeProgressDto(
+        string Phase,
+        int CompletedRecords,
+        int TotalRecords);
+
     /// <summary>Summary row for a graph node in search and explorer views.</summary>
     public sealed record NodeSummaryDto(
         Guid NodeId,

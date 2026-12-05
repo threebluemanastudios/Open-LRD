@@ -1,6 +1,7 @@
 ﻿using System.Collections;
 using System.Collections.ObjectModel;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Threading;
@@ -57,6 +58,49 @@ namespace OPEN_LRD
             public Guid AssertionId { get; }
             public double Weight { get; }
             public LinkCost? Cost { get; }
+        }
+
+        private sealed class MaterializeGuard
+        {
+            private const int CheckInterval = 4096;
+            private readonly CancellationToken cancellationToken;
+            private readonly IProgress<DiskStoreMaterializeProgress>? progress;
+            private readonly Process process = Process.GetCurrentProcess();
+
+            internal MaterializeGuard(DiskStoreMaterializeOptions options, long memoryLimitBytes)
+            {
+                cancellationToken = options.CancellationToken;
+                progress = options.Progress;
+                MemoryLimitBytes = memoryLimitBytes;
+            }
+
+            internal long MemoryLimitBytes { get; }
+            internal CancellationToken CancellationToken => cancellationToken;
+
+            internal void Step(string phase, int completedRecords, int totalRecords, bool force = false, bool checkMemory = true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!force && completedRecords % CheckInterval != 0) return;
+                long workingSet = process.WorkingSet64;
+                if (checkMemory && MemoryLimitBytes > 0 && workingSet > MemoryLimitBytes)
+                {
+                    throw new InsufficientMemoryException(
+                        $"Materializing the disk store exceeded the {FormatBytes(MemoryLimitBytes)} memory budget " +
+                        $"during '{phase}' (working set {FormatBytes(workingSet)}). Close other memory-heavy applications " +
+                        "or keep the store disk-paged.");
+                }
+                Report(phase, completedRecords, totalRecords, workingSet);
+            }
+
+            internal void Report(string phase, int completedRecords, int totalRecords)
+            {
+                Report(phase, completedRecords, totalRecords, process.WorkingSet64);
+            }
+
+            private void Report(string phase, int completedRecords, int totalRecords, long workingSet)
+            {
+                progress?.Report(new DiskStoreMaterializeProgress(phase, completedRecords, totalRecords, workingSet));
+            }
         }
 
         /// <summary>
@@ -1429,13 +1473,17 @@ namespace OPEN_LRD
             });
         }
 
-        private void RecalculateAllNodePresentationsInternal()
+        private void RecalculateAllNodePresentationsInternal(MaterializeGuard? guard = null)
         {
             if (_nodePresentationRecalculationSuspendCount > 0) return;
-            Dictionary<Guid, NodeDerivationSnapshot> snapshots = BuildNodeDerivationSnapshots();
-            Dictionary<Guid, double> sizes = DeriveNodeSizes(snapshots);
+            guard?.Step("Building node snapshots", 0, 0, force: true);
+            Dictionary<Guid, NodeDerivationSnapshot> snapshots = BuildNodeDerivationSnapshots(guard);
+            guard?.Step("Deriving node sizes", 0, snapshots.Count, force: true);
+            Dictionary<Guid, double> sizes = DeriveNodeSizes(snapshots, guard);
+            guard?.Step("Calculating node layout", 0, snapshots.Count, force: true);
             NodeLayoutResult layout = NodeLayoutCalculator.Calculate(snapshots, sizes,
-                SplitNodePresentationKinds, _nodeLayoutOptions);
+                SplitNodePresentationKinds, _nodeLayoutOptions, guard?.CancellationToken ?? default);
+            int applied = 0;
             foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in snapshots.OrderBy(pair => pair.Key))
             {
                 if (layout.Positions.TryGetValue(entry.Key, out Vector3 position))
@@ -1443,17 +1491,20 @@ namespace OPEN_LRD
                     // sizes[] was produced by NodePresentationCalculator.CalculateSize for the same snapshot.
                     ApplyNodePresentationDerivation(entry.Value, position, sizes[entry.Key]);
                 }
+                guard?.Step("Applying node presentations", ++applied, snapshots.Count);
             }
         }
 
 
-        private Dictionary<Guid, double> DeriveNodeSizes(
-            IReadOnlyDictionary<Guid, NodeDerivationSnapshot> snapshots)
+        private static Dictionary<Guid, double> DeriveNodeSizes(
+            IReadOnlyDictionary<Guid, NodeDerivationSnapshot> snapshots, MaterializeGuard? guard = null)
         {
-            Dictionary<Guid, double> sizes = new Dictionary<Guid, double>();
+            Dictionary<Guid, double> sizes = new Dictionary<Guid, double>(snapshots.Count);
+            int completed = 0;
             foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in snapshots)
             {
                 sizes[entry.Key] = NodePresentationCalculator.CalculateSize(entry.Value);
+                guard?.Step("Deriving node sizes", ++completed, snapshots.Count);
             }
             return sizes;
         }
@@ -1472,12 +1523,14 @@ namespace OPEN_LRD
             return true;
         }
 
-        private Dictionary<Guid, NodeDerivationSnapshot> BuildNodeDerivationSnapshots()
+        private Dictionary<Guid, NodeDerivationSnapshot> BuildNodeDerivationSnapshots(MaterializeGuard? guard = null)
         {
+            int total = TrustedNodeByIdentityIndex.Count + UntrustedNodeDictionary.Count;
             Dictionary<Guid, NodeDerivationSnapshot> snapshots =
-                new Dictionary<Guid, NodeDerivationSnapshot>(TrustedNodeByIdentityIndex.Count + UntrustedNodeDictionary.Count);
+                new Dictionary<Guid, NodeDerivationSnapshot>(total);
             // One scratch map is reused for every node; BuildNodeDerivationLinks clears it per call.
             Dictionary<Guid, NodeDerivationLink> scratch = new Dictionary<Guid, NodeDerivationLink>();
+            int completed = 0;
             foreach (Node node in EnumerateTrustedNodesInternal().Concat(UntrustedNodeDictionary.Values))
             {
                 Guid nodeId = node.GetNodeID();
@@ -1503,6 +1556,7 @@ namespace OPEN_LRD
                     summary,
                     SortDerivationLinks(links),
                     neighbors);
+                guard?.Step("Building node snapshots", ++completed, total);
             }
             return snapshots;
         }
@@ -4628,17 +4682,91 @@ namespace OPEN_LRD
         }
 
         /// <summary>Materializes a read-only disk-paged checkpoint into writable in-memory trusted registries.</summary>
-        public void MaterializeDiskStore() => MaterializeDiskStore(recalculatePresentations: true);
+        public void MaterializeDiskStore() => MaterializeDiskStore(recalculatePresentations: true, DiskStoreMaterializeOptions.Default);
+
+        /// <summary>Materializes the attached read-only store with optional cancellation, memory, and progress controls.</summary>
+        /// <param name="options">Materialize controls. Must not be null.</param>
+        internal void MaterializeDiskStore(DiskStoreMaterializeOptions options)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            MaterializeDiskStore(recalculatePresentations: true, options);
+        }
 
         /// <param name="recalculatePresentations">
         /// When false, presentations are left unrecalculated. Only for callers that recalculate presentations
         /// themselves after the materialized state is complete (the merge path).
         /// </param>
-        private void MaterializeDiskStore(bool recalculatePresentations)
+        private void MaterializeDiskStore(bool recalculatePresentations) =>
+            MaterializeDiskStore(recalculatePresentations, DiskStoreMaterializeOptions.Default);
+
+        /// <summary>Estimates the additional memory needed to materialize the attached store.</summary>
+        /// <returns>Record, byte, and peak-memory estimates for the attached store.</returns>
+        /// <exception cref="InvalidOperationException">Thrown when no read-only store is attached.</exception>
+        internal DiskStoreMaterializeEstimate EstimateMaterialize()
+        {
+            return GraphSynchronization.Execute(() =>
+            {
+                if (_diskStore == null) throw new InvalidOperationException("No disk store is attached.");
+                int nodeCount = _diskStore.GetRecordCount(DiskPartition.Nodes);
+                bool hasPersistedPresentations = _diskStore.HasPartition(DiskPartition.NodePresentations) &&
+                    _diskStore.GetRecordCount(DiskPartition.NodePresentations) == nodeCount;
+                long totalRecords = 0;
+                long totalDataBytes = 0;
+                double estimatedBytes = 0.0;
+                foreach (DiskPartitionDiagnostics partition in _diskStore.GetPartitionDiagnostics())
+                {
+                    totalRecords += partition.RecordCount;
+                    totalDataBytes += partition.DataBytes;
+                    long perRecordBytes = partition.Partition switch
+                    {
+                        DiskPartition.Links => 512,
+                        DiskPartition.Nodes => 384,
+                        DiskPartition.NodePresentations => 384,
+                        DiskPartition.Usages => 640,
+                        DiskPartition.Words => 640,
+                        DiskPartition.Sentences => 512,
+                        _ => 384
+                    };
+                    estimatedBytes += partition.RecordCount * (double)perRecordBytes +
+                        partition.DataBytes * 2.0 + partition.IndexBytes;
+                }
+                double multiplier = hasPersistedPresentations ? 1.35 : 1.75;
+                double peak = estimatedBytes * multiplier + 256.0 * 1024 * 1024;
+                long peakBytes = peak >= long.MaxValue ? long.MaxValue : (long)peak;
+                return new DiskStoreMaterializeEstimate(_diskStore.FormatVersion, totalRecords, totalDataBytes,
+                    peakBytes, hasPersistedPresentations);
+            });
+        }
+
+        private void MaterializeDiskStore(bool recalculatePresentations, DiskStoreMaterializeOptions options)
         {
             GraphSynchronization.Execute(() =>
             {
                 if (!_diskPagedReadOnly || _diskStore == null) return;
+                options.CancellationToken.ThrowIfCancellationRequested();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+                DiskStoreMaterializeEstimate estimate = EstimateMaterialize();
+                long memoryLimitBytes = options.MemoryLimitBytes is > 0
+                    ? options.MemoryLimitBytes.Value
+                    : DefaultMaterializeMemoryLimitBytes();
+                MaterializeGuard guard = new MaterializeGuard(options, memoryLimitBytes);
+                if (guard.MemoryLimitBytes > 0)
+                {
+                    long baseline = Process.GetCurrentProcess().WorkingSet64;
+                    long availableForLoad = Math.Max(0, guard.MemoryLimitBytes - baseline);
+                    if (estimate.EstimatedPeakBytes > availableForLoad)
+                    {
+                        throw new InsufficientMemoryException(
+                            $"Materializing this store is estimated to need {FormatBytes(estimate.EstimatedPeakBytes)} " +
+                            $"but only {FormatBytes(availableForLoad)} is available under the {FormatBytes(guard.MemoryLimitBytes)} " +
+                            "memory budget. Close other memory-heavy applications or keep the store disk-paged.");
+                    }
+                }
+
+                guard.Report("Preparing materialize", 0, 0);
                 PartitionedBinaryStore sourceStore = _diskStore;
                 LRD_Core staged = new LRD_Core
                 {
@@ -4651,59 +4779,83 @@ namespace OPEN_LRD
                     // once before node objects existed and once after. Only the final pass over complete state is kept.
                     _nodePresentationRecalculationSuspendCount = 1
                 };
-                staged.BuildPagedIndexesAndGraph(sourceStore);
-                staged.LoadMaterializedObjects(sourceStore);
-                if (recalculatePresentations)
+                staged.BuildPagedIndexesAndGraph(sourceStore, guard);
+                staged.LoadMaterializedObjects(sourceStore, guard);
+                bool skipRecalculation = estimate.HasPersistedPresentations && !options.ForcePresentationRecalculation;
+                if (recalculatePresentations && !skipRecalculation)
                 {
                     staged._nodePresentationRecalculationSuspendCount = 0;
-                    staged.RecalculateAllNodePresentationsInternal();
+                    staged.RecalculateAllNodePresentationsInternal(guard);
                 }
+                else
+                {
+                    staged._nodePresentationRecalculationSuspendCount = 0;
+                }
+                options.CancellationToken.ThrowIfCancellationRequested();
+                guard.Report("Installing materialized state", 1, 1);
                 staged._diskStore = null;
                 staged._diskPagedReadOnly = false;
                 InstallTrustedStateFrom(staged);
             });
         }
 
-        private void LoadMaterializedObjects(PartitionedBinaryStore store)
+        private static long DefaultMaterializeMemoryLimitBytes()
         {
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Symbols))
-                TrustedSymbolDictionary.Add(record.Key, FoundationBinarySerializer.DeserializeSymbol(record.Payload, store.IsLegacyFormat));
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Usages))
+            long available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+            return available > 0 ? (long)(available * 0.75) : 0;
+        }
+
+        private static string FormatBytes(long bytes)
+        {
+            const double Kb = 1024.0;
+            const double Mb = Kb * 1024.0;
+            const double Gb = Mb * 1024.0;
+            if (bytes >= Gb) return $"{bytes / Gb:F1} GB";
+            if (bytes >= Mb) return $"{bytes / Mb:F1} MB";
+            if (bytes >= Kb) return $"{bytes / Kb:F1} KB";
+            return $"{bytes} bytes";
+        }
+
+        private void LoadMaterializedObjects(PartitionedBinaryStore store, MaterializeGuard? guard = null)
+        {
+            LoadMaterializedPartition(store, DiskPartition.Symbols, guard, record =>
+                TrustedSymbolDictionary.Add(record.Key, FoundationBinarySerializer.DeserializeSymbol(record.Payload, store.IsLegacyFormat)));
+            LoadMaterializedPartition(store, DiskPartition.Usages, guard, record =>
             {
                 UsageBox box = FoundationBinarySerializer.DeserializeUsage(record.Payload);
                 box.MarkTrusted();
                 TrustedUsageDictionary.Add(record.Key, box);
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Senses))
+            });
+            LoadMaterializedPartition(store, DiskPartition.Senses, guard, record =>
             {
                 SenseBox box = FoundationBinarySerializer.DeserializeSense(record.Payload);
                 box.MarkTrusted();
                 TrustedSenseDictionary.Add(record.Key, box);
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Words))
-                TrustedWordDictionary.Add(record.Key, FoundationBinarySerializer.DeserializeWord(record.Payload));
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Sentences))
-                TrustedSentenceDictionary.Add(record.Key, FoundationBinarySerializer.DeserializeSentence(record.Payload));
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Groups))
+            });
+            LoadMaterializedPartition(store, DiskPartition.Words, guard, record =>
+                TrustedWordDictionary.Add(record.Key, FoundationBinarySerializer.DeserializeWord(record.Payload)));
+            LoadMaterializedPartition(store, DiskPartition.Sentences, guard, record =>
+                TrustedSentenceDictionary.Add(record.Key, FoundationBinarySerializer.DeserializeSentence(record.Payload)));
+            LoadMaterializedPartition(store, DiskPartition.Groups, guard, record =>
             {
                 GroupBox box = FoundationBinarySerializer.DeserializeGroup(record.Payload);
                 box.FreezeIdentity();
                 TrustedGroupDictionary.Add(record.Key, box);
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Sources))
+            });
+            LoadMaterializedPartition(store, DiskPartition.Sources, guard, record =>
             {
                 SourceBox box = FoundationBinarySerializer.DeserializeSource(record.Payload);
                 box.FreezeIdentity();
                 SourceDictionary.Add(record.Key, box);
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Functions))
+            });
+            LoadMaterializedPartition(store, DiskPartition.Functions, guard, record =>
             {
                 FunctionBox box = FoundationBinarySerializer.DeserializeFunction(record.Payload, store.IsLegacyFormat);
                 box.MarkTrusted();
                 TrustedFunctionDictionary.Add(record.Key, box);
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Nodes))
-                TrustedNodeDictionary[record.Key] = FoundationBinarySerializer.DeserializeNode(record.Payload, false);
+            });
+            LoadMaterializedPartition(store, DiskPartition.Nodes, guard, record =>
+                TrustedNodeDictionary[record.Key] = FoundationBinarySerializer.DeserializeNode(record.Payload, false));
             foreach (NodeRepresentation representation in NodePresentation.Values)
             {
                 representation.MarkWritable();
@@ -4713,7 +4865,28 @@ namespace OPEN_LRD
                 Guid nodeId = entry.Key;
                 entry.Value.SetReferenceCountsChangedHandler(() => HandleNodeReferenceChange(nodeId));
             }
-            RecalculateAllNodePresentationsInternal();
+            RecalculateAllNodePresentationsInternal(guard);
+        }
+
+        private static void LoadMaterializedPartition(PartitionedBinaryStore store, DiskPartition partition,
+            MaterializeGuard? guard, Action<DiskRecord> loadRecord)
+        {
+            ForEachPagedRecord(store, partition, guard, "Loading", loadRecord);
+        }
+
+        private static void ForEachPagedRecord(PartitionedBinaryStore store, DiskPartition partition,
+            MaterializeGuard? guard, string verb, Action<DiskRecord> action)
+        {
+            int total = store.GetRecordCount(partition);
+            string phase = $"{verb} {partition.ToString().ToLowerInvariant()}";
+            guard?.Step(phase, 0, total, force: true);
+            int completed = 0;
+            foreach (DiskRecord record in store.ReadAll(partition))
+            {
+                action(record);
+                guard?.Step(phase, ++completed, total);
+            }
+            guard?.Step(phase, completed, total, force: true);
         }
 
         /// <summary>Closes and detaches the active disk store, optionally materializing paged records into memory first.</summary>
@@ -4883,36 +5056,36 @@ namespace OPEN_LRD
                 FoundationBinarySerializer.SerializeLinkCost(entry.Value)));
 
         /// <summary>Loads conversations, Reasoning Cache sessions, and link costs. Runs after links are indexed.</summary>
-        private void LoadAuxiliaryRecords(PartitionedBinaryStore store)
+        private void LoadAuxiliaryRecords(PartitionedBinaryStore store, MaterializeGuard? guard = null)
         {
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.TextConversations))
+            ForEachPagedRecord(store, DiskPartition.TextConversations, guard, "Loading", record =>
             {
                 (Guid conversationId, Dictionary<UInt128, string> entries) = FoundationBinarySerializer.DeserializeTextConversation(record.Payload);
                 if (conversationId != record.Key) throw new InvalidDataException("Text conversation key does not match its record.");
                 TextConversationDictionary.Add(conversationId, new ConversationText(conversationId, entries, true));
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.SymbolicConversations))
+            });
+            ForEachPagedRecord(store, DiskPartition.SymbolicConversations, guard, "Loading", record =>
             {
                 (Guid conversationId, Dictionary<UInt128, List<Guid>> entries) = FoundationBinarySerializer.DeserializeSymbolicConversation(record.Payload);
                 if (conversationId != record.Key) throw new InvalidDataException("Symbolic conversation key does not match its record.");
                 SymbolicConversationDictionary.Add(conversationId, new ConversationSymbolic(conversationId, entries, true));
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.RcSessions))
+            });
+            ForEachPagedRecord(store, DiskPartition.RcSessions, guard, "Loading", record =>
             {
                 RcSession session = FoundationBinarySerializer.DeserializeRcSession(record.Payload);
                 if (session.SessionId != record.Key || !RcSessions.Add(session))
                     throw new InvalidDataException("Reasoning Cache session key is invalid or duplicated.");
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.LinkCosts))
+            });
+            ForEachPagedRecord(store, DiskPartition.LinkCosts, guard, "Loading", record =>
             {
                 LinkCost cost = FoundationBinarySerializer.DeserializeLinkCost(record.Payload);
                 if (!LinksByAssertionId.ContainsKey(record.Key))
                 {
                     RecordStoreWarning($"Skipped LinkCosts record for unknown assertion '{record.Key}' on load.");
-                    continue;
+                    return;
                 }
                 LinkCosts.Add(record.Key, cost);
-            }
+            });
         }
 
         /// <summary>Adds a Reasoning Cache session. Returns false if one with the same ID already exists.</summary>
@@ -5987,19 +6160,19 @@ namespace OPEN_LRD
             }
         }
 
-        private void BuildPagedIndexesAndGraph(PartitionedBinaryStore store)
+        private void BuildPagedIndexesAndGraph(PartitionedBinaryStore store, MaterializeGuard? guard = null)
         {
             _initialized = true;
             LoadNodeLayoutSettings(store);
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Symbols))
+            ForEachPagedRecord(store, DiskPartition.Symbols, guard, "Indexing", record =>
             {
                 SymbolBox box = FoundationBinarySerializer.DeserializeSymbol(record.Payload, store.IsLegacyFormat);
                 SymbolIdentityKey key = box.GetIdentityKey();
                 TrustedSymbolIdentityIndex.Add(key, record.Key);
                 AddIndex(TrustedSymbolCharIndex, key.SymbolChar, record.Key);
                 AddIndex(SymbolsBySenseIndex, key.SenseId, record.Key);
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Words))
+            });
+            ForEachPagedRecord(store, DiskPartition.Words, guard, "Indexing", record =>
             {
                 WordBox box = FoundationBinarySerializer.DeserializeWord(record.Payload);
                 WordIdentityKey key = box.GetIdentityKey();
@@ -6007,26 +6180,26 @@ namespace OPEN_LRD
                 AddIndex(WordsBySenseIndex, key.SenseId, record.Key);
                 AddIndex(WordsByUsageIndex, key.UsageId, record.Key);
                 foreach (Guid symbolId in box.GetSymbols() ?? new List<Guid>()) AddIndex(WordsBySymbolIndex, symbolId, record.Key);
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Sentences))
+            });
+            ForEachPagedRecord(store, DiskPartition.Sentences, guard, "Indexing", record =>
             {
                 SentenceBox box = FoundationBinarySerializer.DeserializeSentence(record.Payload);
                 SentenceIdentityKey key = box.GetIdentityKey();
                 TrustedSentenceIdentityIndex.Add(key, record.Key);
                 AddIndex(SentencesBySenseIndex, key.SenseId, record.Key);
                 foreach (Guid wordId in box.GetWords() ?? new List<Guid>()) AddIndex(SentencesByWordIndex, wordId, record.Key);
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Groups))
+            });
+            ForEachPagedRecord(store, DiskPartition.Groups, guard, "Indexing", record =>
             {
                 GroupBox box = FoundationBinarySerializer.DeserializeGroup(record.Payload);
                 foreach (Guid sentenceId in box.GetSentenceIDs() ?? new List<Guid>()) AddIndex(GroupsBySentenceIndex, sentenceId, record.Key);
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Sources))
+            });
+            ForEachPagedRecord(store, DiskPartition.Sources, guard, "Indexing", record =>
             {
                 SourceBox box = FoundationBinarySerializer.DeserializeSource(record.Payload);
                 foreach (Guid groupId in box.GetGroupingIDs() ?? new List<Guid>()) AddIndex(SourcesByGroupIndex, groupId, record.Key);
-            }
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Nodes))
+            });
+            ForEachPagedRecord(store, DiskPartition.Nodes, guard, "Indexing", record =>
             {
                 Node node = FoundationBinarySerializer.DeserializeNode(record.Payload, true);
                 NodeIdentityKey identityKey = node.GetIdentityKey();
@@ -6039,32 +6212,32 @@ namespace OPEN_LRD
                     throw new InvalidDataException("Node partition contains duplicate canonical nodes for a target.");
                 }
                 TrustedSkillsGraph.AddNode(record.Key);
-            }
-            LoadNodePresentationRecords(store);
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.Links))
+            });
+            LoadNodePresentationRecords(store, guard);
+            ForEachPagedRecord(store, DiskPartition.Links, guard, "Indexing", record =>
             {
                 NodeLink link = FoundationBinarySerializer.DeserializeLink(record.Payload, store.IsLegacyFormat);
                 AddTrustedLinkInternal(link, true, false);
-            }
-            LoadAuxiliaryRecords(store);
-            RecalculateAllNodePresentationsInternal();
+            });
+            LoadAuxiliaryRecords(store, guard);
+            RecalculateAllNodePresentationsInternal(guard);
             foreach (NodeRepresentation representation in NodePresentation.Values)
             {
                 representation.MarkReadOnly();
             }
         }
 
-        private void LoadNodePresentationRecords(PartitionedBinaryStore store)
+        private void LoadNodePresentationRecords(PartitionedBinaryStore store, MaterializeGuard? guard = null)
         {
             HashSet<Guid> trustedNodeIds = TrustedNodeByIdentityIndex.Values.ToHashSet();
             if (!store.HasPartition(DiskPartition.NodePresentations))
             {
-                foreach (DiskRecord record in store.ReadAll(DiskPartition.Nodes))
+                ForEachPagedRecord(store, DiskPartition.Nodes, guard, "Creating presentations for", record =>
                 {
                     Node node = FoundationBinarySerializer.DeserializeNode(record.Payload, true);
                     NodeRepresentation representation = CreateDefaultNodeRepresentation(node, isTrusted: true);
                     AddNodeRepresentation(AllocateNodePresentationId(), representation);
-                }
+                });
                 return;
             }
             if (store.GetRecordCount(DiskPartition.NodePresentations) != trustedNodeIds.Count)
@@ -6072,7 +6245,7 @@ namespace OPEN_LRD
                 throw new InvalidDataException("NodePresentation partition must contain exactly one record per trusted Node.");
             }
 
-            foreach (DiskRecord record in store.ReadAll(DiskPartition.NodePresentations))
+            ForEachPagedRecord(store, DiskPartition.NodePresentations, guard, "Loading", record =>
             {
                 (UInt128 presentationId, NodeRepresentation representation) =
                     FoundationBinarySerializer.DeserializeNodeRepresentation(record.Payload);
@@ -6088,7 +6261,7 @@ namespace OPEN_LRD
                 {
                     throw new InvalidDataException("NodePresentation partition contains a duplicate presentation key or Node ID.", exception);
                 }
-            }
+            });
             if (NodePresentationKeyByNodeId.Count != trustedNodeIds.Count)
             {
                 throw new InvalidDataException("NodePresentation partition does not contain exactly one presentation per trusted Node.");

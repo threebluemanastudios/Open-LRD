@@ -27,6 +27,8 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Index partitions are hashed as written and reject tampering", IndexPartitionsHashAsWrittenAndRejectTampering());
             Program.Run("Format v4 index is key-sorted; v3 record-order indexes load; unsorted v4 and duplicate v3 keys are rejected", SortedIndexFormatIsEnforced());
             Program.Run("Materialized node presentations match the in-memory core and are a recalculation fixed point", MaterializedPresentationsMatchInMemoryCore());
+            Program.Run("Materialize cancellation leaves the paged store attached and resumable", MaterializeCancellationLeavesPagedStoreResumable());
+            Program.Run("Materialize rejects an over-budget load without changing core state", MaterializeRejectsOverBudgetLoad());
             Program.Run("Merged presentations are a recalculation fixed point and reopen identically", MergedPresentationsAreRecalculationFixedPoint());
             Program.Run("Compaction rewrites the attached store", CompactRewritesAttachedStore());
             Program.Run("Failed store rewrites preserve the original v3 and legacy stores", FailedRewritePreservesOriginalStores());
@@ -1006,6 +1008,9 @@ namespace OPEN_LRD.SmokeTests
                     core.ResetCore();
                     core.InitializeCore();
                     core.OpenDiskStore(directory, 0);
+                    DiskStoreMaterializeEstimate estimate = core.EstimateMaterialize();
+                    Program.Assert(estimate.HasPersistedPresentations && estimate.EstimatedPeakBytes > 0,
+                        "The materialize estimate should report persisted presentations and a positive peak.");
                     core.MaterializeDiskStore();
                     string materialized = PresentationFingerprint(core, senseIds);
 
@@ -1032,6 +1037,105 @@ namespace OPEN_LRD.SmokeTests
                     DeleteIfExists(directory);
                 }
             };
+        }
+
+        private static Action MaterializeCancellationLeavesPagedStoreResumable()
+        {
+            return () =>
+            {
+                string directory = UniqueTempDirectory("open-lrd-materialize-cancel");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    List<Guid> senseIds = AddSenses(core, 8);
+                    core.StreamTrustedDictionariesToDisk(directory);
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.OpenDiskStore(directory, 0);
+                    using CancellationTokenSource cancellation = new();
+                    MaterializeCancelProgress progress = new(cancellation);
+                    DiskStoreMaterializeOptions options = new()
+                    {
+                        CancellationToken = cancellation.Token,
+                        Progress = progress
+                    };
+                    Program.AssertThrows<OperationCanceledException>(
+                        () => core.MaterializeDiskStore(options),
+                        "Materialize should honor cancellation reported during a load phase.");
+                    Program.Assert(core.IsDiskPagedReadOnly, "A canceled materialize must leave the store paged and read-only.");
+                    Program.Assert(senseIds.All(id => core.GetTrustedSenseBox(id) != null),
+                        "A canceled materialize must leave the paged store readable.");
+
+                    core.MaterializeDiskStore();
+                    Program.Assert(!core.IsDiskPagedReadOnly, "A materialize retry should succeed after cancellation.");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    DeleteIfExists(directory);
+                }
+            };
+        }
+
+        private static Action MaterializeRejectsOverBudgetLoad()
+        {
+            return () =>
+            {
+                string directory = UniqueTempDirectory("open-lrd-materialize-budget");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    List<Guid> senseIds = AddSenses(core, 8);
+                    core.StreamTrustedDictionariesToDisk(directory);
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    core.OpenDiskStore(directory, 0);
+                    DiskStoreMaterializeOptions options = new() { MemoryLimitBytes = 1 };
+                    Program.AssertThrows<InsufficientMemoryException>(
+                        () => core.MaterializeDiskStore(options),
+                        "Materialize should reject a store whose estimate exceeds the memory budget.");
+                    Program.Assert(core.IsDiskPagedReadOnly, "A rejected materialize must leave the store paged and read-only.");
+                    Program.Assert(senseIds.All(id => core.GetTrustedSenseBox(id) != null),
+                        "A rejected materialize must leave the paged store readable.");
+
+                    core.MaterializeDiskStore();
+                    Program.Assert(!core.IsDiskPagedReadOnly, "A normal materialize should succeed after budget rejection.");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    DeleteIfExists(directory);
+                }
+            };
+        }
+
+        private sealed class MaterializeCancelProgress : IProgress<DiskStoreMaterializeProgress>
+        {
+            private readonly CancellationTokenSource cancellation;
+            private int canceled;
+
+            internal MaterializeCancelProgress(CancellationTokenSource cancellation) => this.cancellation = cancellation;
+
+            public void Report(DiskStoreMaterializeProgress value)
+            {
+                if (Interlocked.Exchange(ref canceled, 1) != 0) return;
+                if (value.Phase.StartsWith("Loading", StringComparison.Ordinal) && value.CompletedRecords == 0)
+                {
+                    cancellation.Cancel();
+                }
+                else
+                {
+                    Interlocked.Exchange(ref canceled, 0);
+                }
+            }
         }
 
         private static Action MergedPresentationsAreRecalculationFixedPoint()

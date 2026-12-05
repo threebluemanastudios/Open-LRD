@@ -26,15 +26,28 @@ namespace OPEN_LRD.Desktop
 
             AppDomain.CurrentDomain.UnhandledException += (s, args) =>
             {
+                if (args.ExceptionObject is OutOfMemoryException)
+                {
+                    StoreOperationLogger.Write("fatal: unhandled OutOfMemoryException");
+                    return;
+                }
                 string msg = args.ExceptionObject?.ToString() ?? "Unknown domain error";
                 try { File.WriteAllText("crash.log", msg); } catch { }
+                StoreOperationLogger.Write($"fatal: {msg}");
                 MessageBox.Show(msg, "Application Error", MessageBoxButton.OK, MessageBoxImage.Error);
             };
 
             DispatcherUnhandledException += (s, args) =>
             {
+                if (args.Exception is OutOfMemoryException)
+                {
+                    StoreOperationLogger.Write("fatal: unhandled dispatcher OutOfMemoryException");
+                    args.Handled = true;
+                    return;
+                }
                 string msg = args.Exception?.ToString() ?? "Unknown dispatcher error";
                 try { File.WriteAllText("crash.log", msg); } catch { }
+                StoreOperationLogger.Write($"dispatcher: {msg}");
                 MessageBox.Show(msg, "UI Dispatcher Error", MessageBoxButton.OK, MessageBoxImage.Error);
                 args.Handled = true;
             };

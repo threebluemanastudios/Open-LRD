@@ -35,6 +35,10 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
         public List<string> MutableStoreWarnings { get; } = new();
         public IReadOnlyList<string> StoreWarnings => MutableStoreWarnings;
 
+        public DiskStoreMaterializeEstimateDto MaterializeEstimate { get; set; } = new(
+            4, 500, 660_000_000, 1_500_000_000, 2_000_000_000, 8_000_000_000, true, true);
+        public Func<CancellationToken, IProgress<DiskStoreMaterializeProgressDto>?, Task>? OnMaterialize { get; set; }
+
         public Func<bool, CancellationToken, Task>? OnInitializeCore { get; set; }
         public Func<CancellationToken, Task>? OnResetCore { get; set; }
         public Func<string, ImportOptionsDto, IProgress<ImportProgressDto>?, CancellationToken, Task<ImportProgressDto>>? OnIngestFileText { get; set; }
@@ -162,8 +166,17 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
             return Task.CompletedTask;
         }
 
-        public Task MaterializeDiskStoreAsync(CancellationToken cancellationToken = default)
+        public Task<DiskStoreMaterializeEstimateDto> GetMaterializeEstimateAsync(CancellationToken cancellationToken = default)
         {
+            return Task.FromResult(MaterializeEstimate);
+        }
+
+        public Task MaterializeDiskStoreAsync(
+            CancellationToken cancellationToken = default,
+            IProgress<DiskStoreMaterializeProgressDto>? progress = null)
+        {
+            if (OnMaterialize is not null) return OnMaterialize(cancellationToken, progress);
+            progress?.Report(new DiskStoreMaterializeProgressDto("Loading senses", 1, 1));
             StorageMode = "In-Memory Mutable";
             return Task.CompletedTask;
         }

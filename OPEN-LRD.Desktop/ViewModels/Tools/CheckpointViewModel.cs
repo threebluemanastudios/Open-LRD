@@ -153,11 +153,11 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             StreamCheckpointsCommand = new AsyncRelayCommand(StreamCheckpointsAsync, () => !string.IsNullOrWhiteSpace(CheckpointDirectory) && !IsBusy);
             ImportCheckpointCommand = new AsyncRelayCommand(ImportCheckpointAsync, () => !string.IsNullOrWhiteSpace(CheckpointDirectory) && !IsBusy);
             OpenDiskStoreCommand = new AsyncRelayCommand(OpenDiskStoreAsync, () => !string.IsNullOrWhiteSpace(CheckpointDirectory) && !IsBusy);
-            MaterializeCommand = new AsyncRelayCommand(() => RunStoreActionAsync(engineService.MaterializeDiskStoreAsync, "Materializing paged store...", "Materialized paged disk store into mutable memory."), () => !IsBusy);
-            FlushCommand = new AsyncRelayCommand(() => RunStoreActionAsync(engineService.FlushDiskStoreAsync, "Flushing trusted state...", "Flushed trusted state to attached disk store."), () => !IsBusy);
-            CompactCommand = new AsyncRelayCommand(() => RunStoreActionAsync(engineService.CompactDiskStoreAsync, "Compacting disk store...", "Compacted attached disk store."), () => !IsBusy);
-            ValidateCommand = new AsyncRelayCommand(() => RunStoreActionAsync(engineService.ValidateDiskStoreAsync, "Validating disk store...", "Validated disk store checksums and manifest."), () => !IsBusy);
-            UpgradeLegacyCommand = new AsyncRelayCommand(() => RunStoreActionAsync(engineService.UpgradeLegacyStoreAsync, "Upgrading legacy v1 store...", "Upgraded legacy v1 store."), () => !IsBusy);
+            MaterializeCommand = new AsyncRelayCommand(MaterializeStoreAsync, () => !IsBusy);
+            FlushCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(engineService.FlushDiskStoreAsync, "Flushing trusted state...", "Flushed trusted state to attached disk store.", ct), () => !IsBusy);
+            CompactCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(engineService.CompactDiskStoreAsync, "Compacting disk store...", "Compacted attached disk store.", ct), () => !IsBusy);
+            ValidateCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(engineService.ValidateDiskStoreAsync, "Validating disk store...", "Validated disk store checksums and manifest.", ct), () => !IsBusy);
+            UpgradeLegacyCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(engineService.UpgradeLegacyStoreAsync, "Upgrading legacy v1 store...", "Upgraded legacy v1 store.", ct), () => !IsBusy);
             RefreshDiagnosticsCommand = new AsyncRelayCommand(RefreshDiagnosticsAsync, () => !IsBusy);
 
             StorageMode = engineService.StorageMode;
@@ -281,16 +281,99 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             }
         }
 
-        private async Task RunStoreActionAsync(Func<CancellationToken, Task> action, string operationLabel, string logSuccess)
+        private async Task MaterializeStoreAsync(CancellationToken cancellationToken)
+        {
+            IsBusy = true;
+            StartOperation("Estimating materialize...");
+            try
+            {
+                DiskStoreMaterializeEstimateDto estimate =
+                    await engineService.GetMaterializeEstimateAsync(cancellationToken);
+                string sizeText = FormatBytes(estimate.EstimatedProcessPeakBytes);
+                string budgetText = estimate.MemoryLimitBytes > 0 ? FormatBytes(estimate.MemoryLimitBytes) : "unbounded";
+                if (!estimate.FitsBudget)
+                {
+                    FailOperation("Materialize blocked: estimated peak exceeds the safe memory budget.");
+                    dialogService.ShowError(
+                        $"Materializing this store is estimated to need {sizeText} of process memory, " +
+                        $"which exceeds the {budgetText} safe budget.\n\n" +
+                        "Close WSL or other memory-heavy applications, or keep the store disk-paged.");
+                    OnLogOutput?.Invoke("Materialize blocked by the memory budget.");
+                    return;
+                }
+
+                const long confirmationThreshold = 2L * 1024 * 1024 * 1024;
+                if (estimate.EstimatedProcessPeakBytes >= confirmationThreshold &&
+                    !dialogService.ShowConfirmation(
+                        $"Materializing this store is estimated to use up to {sizeText} of process memory " +
+                        $"(safe budget {budgetText}).\n\n" +
+                        "The operation can be canceled from the store toolbar. Continue?",
+                        "Materialize Store"))
+                {
+                    FailOperation("Materialize canceled before loading.");
+                    return;
+                }
+
+                StartOperation("Materializing paged store...");
+                IsOperationIndeterminate = false;
+                InlineProgress<DiskStoreMaterializeProgressDto> progress = new(update =>
+                {
+                    dispatcherService.Invoke(() =>
+                    {
+                        OperationProgressPercent = update.TotalRecords > 0
+                            ? Math.Clamp(update.CompletedRecords * 100.0 / update.TotalRecords, 0, 100)
+                            : 0;
+                        OperationStatus = update.TotalRecords > 0
+                            ? $"{update.Phase}: {update.CompletedRecords:N0}/{update.TotalRecords:N0}"
+                            : update.Phase;
+                    });
+                });
+                await engineService.MaterializeDiskStoreAsync(cancellationToken, progress);
+                await RefreshDiagnosticsAsync(cancellationToken);
+                CompleteOperation("Materialized paged disk store into mutable memory.");
+                OnLogOutput?.Invoke("Materialized paged disk store into mutable memory.");
+            }
+            catch (OperationCanceledException)
+            {
+                FailOperation("Materialize canceled. Store remains disk-paged read-only.");
+                OnLogOutput?.Invoke("Materialize canceled; paged store retained.");
+                await RefreshDiagnosticsAsync(CancellationToken.None);
+            }
+            catch (InsufficientMemoryException exception)
+            {
+                FailOperation("Materialize stopped: insufficient memory.");
+                dialogService.ShowError(exception.Message);
+                OnLogOutput?.Invoke($"Materialize stopped: {exception.Message}");
+                await RefreshDiagnosticsAsync(CancellationToken.None);
+            }
+            catch (Exception exception)
+            {
+                FailOperation($"Store operation failed: {exception.Message}");
+                dialogService.ShowError($"Store operation failed: {exception.Message}");
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private async Task RunStoreActionAsync(Func<CancellationToken, Task> action, string operationLabel,
+            string logSuccess, CancellationToken cancellationToken)
         {
             IsBusy = true;
             StartOperation(operationLabel);
             try
             {
-                await action(CancellationToken.None);
-                await RefreshDiagnosticsAsync(CancellationToken.None);
+                await action(cancellationToken);
+                await RefreshDiagnosticsAsync(cancellationToken);
                 CompleteOperation(logSuccess);
                 OnLogOutput?.Invoke(logSuccess);
+            }
+            catch (OperationCanceledException)
+            {
+                FailOperation("Store operation canceled.");
+                OnLogOutput?.Invoke("Store operation canceled.");
+                await RefreshDiagnosticsAsync(CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -301,6 +384,17 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             {
                 IsBusy = false;
             }
+        }
+
+        private static string FormatBytes(long bytes)
+        {
+            const double Kb = 1024.0;
+            const double Mb = Kb * 1024.0;
+            const double Gb = Mb * 1024.0;
+            if (bytes >= Gb) return $"{bytes / Gb:F1} GB";
+            if (bytes >= Mb) return $"{bytes / Mb:F1} MB";
+            if (bytes >= Kb) return $"{bytes / Kb:F1} KB";
+            return $"{bytes} bytes";
         }
 
         private void StartOperation(string status)
@@ -348,6 +442,15 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             {
                 DiagnosticsSummary = "Diagnostics unavailable.";
             }
+        }
+
+        private sealed class InlineProgress<T> : IProgress<T>
+        {
+            private readonly Action<T> report;
+
+            internal InlineProgress(Action<T> report) => this.report = report;
+
+            public void Report(T value) => report(value);
         }
     }
 }

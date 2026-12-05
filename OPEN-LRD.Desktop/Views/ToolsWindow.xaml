@@ -448,6 +448,7 @@
                         <Button Command="{Binding ImportCheckpointCommand}" Content="Import Checkpoint" Margin="0,0,8,8" />
                         <Button Command="{Binding OpenDiskStoreCommand}" Content="Open Paged Store" Margin="0,0,8,8" />
                         <Button Command="{Binding MaterializeCommand}" Content="Materialize Store" Margin="0,0,8,8" />
+                        <Button Command="{Binding MaterializeCommand.CancelCommand}" Content="Cancel Materialize" Margin="0,0,8,8" />
                         <Button Command="{Binding FlushCommand}" Content="Flush" Margin="0,0,8,8" />
                         <Button Command="{Binding CompactCommand}" Content="Compact" Margin="0,0,8,8" />
                         <Button Command="{Binding ValidateCommand}" Content="Validate" Margin="0,0,8,8" />

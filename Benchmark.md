@@ -1397,3 +1397,20 @@ Command: `dotnet tools/QualityGate/bin/Release/net10.0/QualityGate.dll dummy 202
 The first-item numbers include prefix construction (reference `CapturePrefix`) and the first runtime prompt prefill; later items reuse the shared prompt prefix. The pilots confirm manifest selection, both forward paths, greedy stopping, scoring, transcript writing, and category tool-loop plumbing. They are not accuracy evidence and must not be recorded as the C9-A gate.
 
 For scale, the Step 1.4 reference measurement is 2.205 tok/s single-threaded and the runtime 5.041 tok/s. A full 200-item run with up to 512 new tokens per model is therefore a multi-hour pass; run it in `Release` and keep `tools/QualityGate/out/` untracked (it is gitignored).
+
+## Materialize safety and persisted-presentation reuse (2026-12-05)
+
+Incident context: a Release Desktop materialize preceded a Windows `0x10E (0x2D)` video-memory-manager bugcheck. The app-side remediation adds a memory estimate/budget, cancellation, progress, operation logging, and skips the final presentation recalculation when the store has a complete persisted `NodePresentations` partition. See `.plans/Remediation.md`.
+
+Command (Release, 2 iterations; no separate warm-up pass, so treat these as descriptive):
+
+`dotnet run -c Release --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj -- --store-bench 1000000 2`
+
+| iter | store open ms | core open ms | materialize ms | gen0 | gen1 | gen2 | alloc MB | GC pause ms |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 3058.0 | 23858.2 | 10034.7 | 235 | 101 | 3 | 3769.4 | 2530.1 |
+| 2 | 3102.5 | 23959.0 | 9515.9 | 220 | 97 | 3 | 3588.0 | 2449.1 |
+
+Median materialize is 10,034.7 ms and allocation is 3,588 to 3,769 MB, against the pre-remediation 19,291.5 ms and 7,873 MB. The core open path is unchanged at about 24 s because it still recalculates presentations for the paged-open mode.
+
+The materialize budget is an absolute process working-set limit. Desktop derives it from `GlobalMemoryStatusEx` (available physical memory minus a 2 GiB reserve, capped at 75% of total memory) and supports `OPEN_LRD_MATERIALIZE_MEMORY_LIMIT_MB` as an explicit override. A failed budget check or cancellation leaves the store attached and disk-paged; it does not install a partial state.
