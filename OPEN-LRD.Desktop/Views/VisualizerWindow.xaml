@@ -134,9 +134,16 @@
                         <ProgressBar Height="12"
                                      Margin="0,18,0,0"
                                      Minimum="0" Maximum="100"
-                                     IsIndeterminate="True"
+                                     IsIndeterminate="False"
+                                     Value="{Binding SnapshotProgressPercent, Mode=OneWay}"
                                      Foreground="#38BDF8"
                                      Background="#27272A" />
+                        <TextBlock Text="{Binding SnapshotProgressStatus}"
+                                   Foreground="#A1A1AA"
+                                   FontSize="12"
+                                   Margin="0,8,0,0"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap" />
                         <TextBlock Text="{Binding StatusMessage}"
                                    Foreground="#A1A1AA"
                                    FontSize="12"

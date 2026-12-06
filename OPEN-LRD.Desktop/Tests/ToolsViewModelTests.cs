@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
 using OPEN_LRD.Desktop.Tests.Mocks;
+using OPEN_LRD.Desktop.ViewModels;
 using OPEN_LRD.Desktop.ViewModels.Tools;
 using OPEN_LRD.Gcide_Importer;
 using OPEN_LRD.Model_Importer;
@@ -27,6 +28,25 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Run("StatusLog appends and clears messages", StatusLogTest);
             TestHarness.Run("ToolsViewModel imports loaded .a12 vocabulary into mutable graph", VocabularyImportTest);
             TestHarness.Run("ToolsViewModel cross-links GCIDE words into the loaded vocabulary", GcideCrossLinkTest);
+            TestHarness.Run("ToolsViewModel phase weights stay monotonic and finish at 100%", PhaseWeightMappingTest);
+        }
+
+        private static void PhaseWeightMappingTest()
+        {
+            TestHarness.AssertEqual(5.0, ProgressPhaseMapping.A12VocabImportPercent(A12VocabImportPhase.Provenance, 1, 1),
+                "Provenance should complete at 5%.");
+            TestHarness.AssertEqual(7.5, ProgressPhaseMapping.A12VocabImportPercent(A12VocabImportPhase.Symbols, 1, 2),
+                "Symbols should map into 5-10%.");
+            TestHarness.AssertEqual(32.5, ProgressPhaseMapping.A12VocabImportPercent(A12VocabImportPhase.Tokens, 1, 2),
+                "Tokens should map into 10-55%.");
+            TestHarness.AssertEqual(100.0, ProgressPhaseMapping.A12VocabImportPercent(A12VocabImportPhase.Merges, 1, 1),
+                "Merges should finish at 100%.");
+            TestHarness.AssertEqual(40.0, ProgressPhaseMapping.GcideCrossLinkPercent(GcideA12CrossLinkPhase.Indexing, 1, 1),
+                "Indexing should finish at 40%.");
+            TestHarness.AssertEqual(55.0, ProgressPhaseMapping.GcideCrossLinkPercent(GcideA12CrossLinkPhase.LexicalLinks, 1, 2),
+                "Lexical links should map into 40-70%.");
+            TestHarness.AssertEqual(100.0, ProgressPhaseMapping.GcideCrossLinkPercent(GcideA12CrossLinkPhase.SubwordLinks, 1, 1),
+                "Subword links should finish at 100%.");
         }
 
         private static void TopicSelectionTest()
@@ -244,15 +264,27 @@ namespace OPEN_LRD.Desktop.Tests
                 TestHarness.AssertEqual("Disk-Paged Read-Only", vm.StorageMode, "OpenDiskStore should transition to Disk-Paged Read-Only.");
                 TestHarness.Assert(vm.OperationStatus.Contains("Opened disk-paged store", StringComparison.Ordinal),
                     "Opening a paged store should report its completion status.");
+                TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Opening a paged store should finish at 100%.");
 
                 vm.MaterializeCommand.ExecuteAsync().GetAwaiter().GetResult();
                 TestHarness.AssertEqual("In-Memory Mutable", vm.StorageMode, "Materialize should transition back to In-Memory Mutable.");
                 TestHarness.Assert(vm.OperationStatus.Contains("Materialized", StringComparison.Ordinal),
                     "Materializing a paged store should report its completion status.");
+                TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Materialize should finish at 100%.");
 
                 vm.ReplaceExisting = false;
                 vm.IncomingLayoutWins = true;
                 vm.ImportCheckpointCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Checkpoint import should finish at 100%.");
+
+                vm.FlushCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Flush should finish at 100%.");
+                vm.CompactCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Compact should finish at 100%.");
+                vm.ValidateCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Validate should finish at 100%.");
+                vm.UpgradeLegacyCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Upgrade should finish at 100%.");
             }
             finally
             {

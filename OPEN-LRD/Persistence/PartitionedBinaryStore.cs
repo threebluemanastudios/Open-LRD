@@ -83,13 +83,13 @@ namespace OPEN_LRD.Persistence
         internal int FormatVersion { get; private set; }
         internal bool IsLegacyFormat => FormatVersion == LegacyFormatVersion;
 
-        private PartitionedBinaryStore(string directoryPath, int maxCachedRecords)
+        private PartitionedBinaryStore(string directoryPath, int maxCachedRecords, IProgress<DiskStoreProgress>? progress = null)
         {
             this.directoryPath = directoryPath;
             this.maxCachedRecords = Math.Max(0, maxCachedRecords);
             try
             {
-                OpenAndValidate();
+                OpenAndValidate(progress);
             }
             catch
             {
@@ -101,10 +101,13 @@ namespace OPEN_LRD.Persistence
         }
 
         internal static PartitionedBinaryStore Create(string directoryPath,
-            IReadOnlyDictionary<DiskPartition, IEnumerable<DiskRecord>> partitions, bool replaceExisting = true)
+            IReadOnlyDictionary<DiskPartition, IEnumerable<DiskRecord>> partitions, bool replaceExisting = true,
+            IProgress<DiskStoreProgress>? progress = null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
             ArgumentNullException.ThrowIfNull(partitions);
+            IProgress<DiskStoreProgress>? reporter = StoreProgressReporter.Wrap(progress);
+            reporter?.Report(new DiskStoreProgress(0, "Preparing checkpoint write"));
             string fullPath = Path.GetFullPath(directoryPath);
             string parent = Path.GetDirectoryName(fullPath) ?? throw new ArgumentException("A parent directory is required.", nameof(directoryPath));
             if (!replaceExisting && Directory.Exists(fullPath) && Directory.EnumerateFileSystemEntries(fullPath).Any())
@@ -119,13 +122,19 @@ namespace OPEN_LRD.Persistence
             try
             {
                 Dictionary<DiskPartition, PartitionManifestEntry> manifest = new Dictionary<DiskPartition, PartitionManifestEntry>();
+                int partitionIndex = 0;
                 foreach (DiskPartition partition in AllPartitions)
                 {
                     IEnumerable<DiskRecord> records = partitions.TryGetValue(partition, out IEnumerable<DiskRecord>? supplied)
                         ? supplied
                         : Array.Empty<DiskRecord>();
-                    manifest.Add(partition, WritePartition(staging, partition, records));
+                    int startPercent = AllPartitions.Length == 0 ? 0 : partitionIndex * 95 / AllPartitions.Length;
+                    int endPercent = AllPartitions.Length == 0 ? 95 : (partitionIndex + 1) * 95 / AllPartitions.Length;
+                    manifest.Add(partition, WritePartition(staging, partition, records,
+                        StoreProgressReporter.Map(reporter, startPercent, endPercent)));
+                    partitionIndex++;
                 }
+                reporter?.Report(new DiskStoreProgress(95, "Writing manifest"));
                 WriteManifest(staging, manifest);
 
                 string backup = fullPath + ".previous-" + Guid.NewGuid().ToString("N");
@@ -148,10 +157,12 @@ namespace OPEN_LRD.Persistence
                 if (Directory.Exists(staging)) Directory.Delete(staging, true);
                 throw;
             }
+            reporter?.Report(new DiskStoreProgress(100, "Checkpoint written"));
             return new PartitionedBinaryStore(fullPath, 0);
         }
 
-        internal static PartitionedBinaryStore Open(string directoryPath, int maxCachedRecordsPerPartition = 128)
+        internal static PartitionedBinaryStore Open(string directoryPath, int maxCachedRecordsPerPartition = 128,
+            IProgress<DiskStoreProgress>? progress = null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
             if (maxCachedRecordsPerPartition < 0 || maxCachedRecordsPerPartition > MaximumCachedRecordsPerPartition)
@@ -159,7 +170,8 @@ namespace OPEN_LRD.Persistence
                 throw new ArgumentOutOfRangeException(nameof(maxCachedRecordsPerPartition),
                     $"Cache limit must be between 0 and {MaximumCachedRecordsPerPartition} records per partition.");
             }
-            return new PartitionedBinaryStore(Path.GetFullPath(directoryPath), maxCachedRecordsPerPartition);
+            return new PartitionedBinaryStore(Path.GetFullPath(directoryPath), maxCachedRecordsPerPartition,
+                StoreProgressReporter.Wrap(progress));
         }
 
         internal bool TryRead(DiskPartition partition, Guid key, out byte[] payload)
@@ -217,16 +229,25 @@ namespace OPEN_LRD.Persistence
             return readers.TryGetValue(partition, out PartitionReader? reader) && reader.Index.ContainsKey(key);
         }
 
-        internal void Validate()
+        internal void Validate(IProgress<DiskStoreProgress>? progress = null)
         {
             ThrowIfDisposed();
+            IProgress<DiskStoreProgress>? reporter = StoreProgressReporter.Wrap(progress);
+            int totalPartitions = readers.Count;
+            int partitionIndex = 0;
             foreach (KeyValuePair<DiskPartition, PartitionReader> reader in readers)
             {
+                int startPercent = totalPartitions == 0 ? 0 : partitionIndex * 95 / totalPartitions;
+                int endPercent = totalPartitions == 0 ? 95 : (partitionIndex + 1) * 95 / totalPartitions;
+                reporter?.Report(new DiskStoreProgress(startPercent, $"Validating {reader.Key}"));
                 foreach ((Guid key, IndexEntry entry) in reader.Value.Index.EnumerateByOffset())
                 {
                     _ = reader.Value.Read(key, entry, 0);
                 }
+                reporter?.Report(new DiskStoreProgress(endPercent, $"Validated {reader.Key}"));
+                partitionIndex++;
             }
+            reporter?.Report(new DiskStoreProgress(100, "Validation complete"));
         }
 
         public void Dispose()
@@ -237,13 +258,19 @@ namespace OPEN_LRD.Persistence
             readers.Clear();
         }
 
-        private void OpenAndValidate()
+        private void OpenAndValidate(IProgress<DiskStoreProgress>? progress = null)
         {
+            IProgress<DiskStoreProgress>? reporter = StoreProgressReporter.Wrap(progress);
+            reporter?.Report(new DiskStoreProgress(0, "Reading manifest"));
             var manifestInfo = ReadManifest(directoryPath);
             FormatVersion = manifestInfo.FormatVersion;
             Dictionary<DiskPartition, PartitionManifestEntry> manifest = manifestInfo.Entries;
+            int partitionIndex = 0;
             foreach (DiskPartition partition in AllPartitions)
             {
+                int startPercent = partitionIndex * 90 / AllPartitions.Length;
+                int endPercent = (partitionIndex + 1) * 90 / AllPartitions.Length;
+                partitionIndex++;
                 if (!manifest.TryGetValue(partition, out PartitionManifestEntry item))
                 {
                     if (IsOptionalPartition(partition, FormatVersion))
@@ -254,8 +281,10 @@ namespace OPEN_LRD.Persistence
                 }
                 string dataPath = DataPath(directoryPath, partition);
                 string indexPath = IndexPath(directoryPath, partition);
+                reporter?.Report(new DiskStoreProgress(startPercent, $"Hashing {partition}"));
                 ValidateHash(dataPath, item.DataHash);
                 ValidateHash(indexPath, item.IndexHash);
+                reporter?.Report(new DiskStoreProgress((startPercent + endPercent) / 2, $"Loading {partition} index"));
                 PartitionReader reader = new PartitionReader(dataPath, indexPath, partition, FormatVersion);
                 if (reader.Index.Count != item.RecordCount)
                 {
@@ -263,12 +292,18 @@ namespace OPEN_LRD.Persistence
                     throw new InvalidDataException($"Record count mismatch in {partition} partition.");
                 }
                 readers.Add(partition, reader);
+                reporter?.Report(new DiskStoreProgress(endPercent, $"Opened {partition}"));
             }
-            Validate();
+            reporter?.Report(new DiskStoreProgress(90, "Validating records"));
+            Validate(StoreProgressReporter.Map(reporter, 90, 100));
+            reporter?.Report(new DiskStoreProgress(100, "Store opened"));
         }
 
-        private static PartitionManifestEntry WritePartition(string directory, DiskPartition partition, IEnumerable<DiskRecord> records)
+        private static PartitionManifestEntry WritePartition(string directory, DiskPartition partition,
+            IEnumerable<DiskRecord> records, IProgress<DiskStoreProgress>? progress = null)
         {
+            IProgress<DiskStoreProgress>? reporter = StoreProgressReporter.Wrap(progress);
+            reporter?.Report(new DiskStoreProgress(0, $"Writing {partition} data"));
             string dataPath = DataPath(directory, partition);
             string indexPath = IndexPath(directory, partition);
             int count = 0;
@@ -313,6 +348,7 @@ namespace OPEN_LRD.Persistence
             // Sort by key bytes. The reader binary-searches this order directly, so no index is
             // rebuilt in memory at load time.
             entries.Sort();
+            reporter?.Report(new DiskStoreProgress(50, $"Writing {partition} index"));
 
             // Pass 2: write the header and the sorted fixed-width entries, hashing every byte as written.
             using (FileStream index = new FileStream(indexPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan))
@@ -337,6 +373,7 @@ namespace OPEN_LRD.Persistence
                 index.Flush(true);
                 indexDigest = indexHash.GetHashAndReset();
             }
+            reporter?.Report(new DiskStoreProgress(100, $"Wrote {partition}"));
             return new PartitionManifestEntry(count, dataDigest, indexDigest);
         }
 

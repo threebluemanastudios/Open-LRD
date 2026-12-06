@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Mvvm;
@@ -67,7 +68,13 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
         public string DetailedAnswer
         {
             get => detailedAnswer;
-            private set => SetProperty(ref detailedAnswer, value);
+            private set
+            {
+                if (SetProperty(ref detailedAnswer, value))
+                {
+                    SaveTraceCommand?.RaiseCanExecuteChanged();
+                }
+            }
         }
 
         /// <summary>Gets whether output was blocked by the safety OutputGate.</summary>
@@ -109,6 +116,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
 
         /// <summary>Gets the command to clear all answers, candidates, and turn history.</summary>
         public RelayCommand ClearCommand { get; }
+
+        /// <summary>Gets the command to save the detailed trace to a .txt file.</summary>
+        public RelayCommand SaveTraceCommand { get; }
 
         /// <summary>Creates a new instance of <see cref="NlpWorkbenchViewModel"/>.</summary>
         public NlpWorkbenchViewModel(
@@ -196,6 +206,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
 
             AskCommand = new AsyncRelayCommand(AskAsync, () => !string.IsNullOrWhiteSpace(QueryText) && !IsBusy);
             ClearCommand = new RelayCommand(ClearAll);
+            SaveTraceCommand = new RelayCommand(SaveTrace, () => !string.IsNullOrWhiteSpace(DetailedAnswer));
         }
 
         /// <summary>Disposes stateful child view models when the Workbench closes.</summary>
@@ -256,6 +267,26 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             StatusMessage = "Cleared.";
             CandidateRanking.Clear();
             SessionHistory.Clear();
+        }
+
+        private void SaveTrace()
+        {
+            string? target = dialogService.SaveFileDialog("Text files (*.txt)|*.txt|All files (*.*)|*.*", ".txt");
+            if (string.IsNullOrEmpty(target))
+            {
+                return;
+            }
+
+            try
+            {
+                File.WriteAllText(target, DetailedAnswer);
+                StatusMessage = $"Trace saved to '{target}'.";
+                dialogService.ShowMessage($"Trace saved to '{target}'.");
+            }
+            catch (Exception ex)
+            {
+                dialogService.ShowError($"Error saving trace: {ex.Message}");
+            }
         }
     }
 }

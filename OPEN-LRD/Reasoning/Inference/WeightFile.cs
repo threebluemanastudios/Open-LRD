@@ -10,6 +10,11 @@ using System.Text.Json.Serialization;
 
 namespace OPEN_LRD.Reasoning.Inference
 {
+    /// <summary>Monotonic 0-100% progress reported while loading a full .a12 model.</summary>
+    /// <param name="Percent">Completed percentage, clamped to the range 0-100.</param>
+    /// <param name="Stage">Current load stage label.</param>
+    internal readonly record struct A12ModelLoadProgress(int Percent, string Stage);
+
     /// <summary>Provenance recorded in a weight file.</summary>
     public sealed class WeightSource
     {
@@ -244,15 +249,26 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <param name="expectedSha256">If not null, the file's SHA-256 must equal this (lowercase or uppercase hex).</param>
         /// <returns>The loaded model.</returns>
         /// <exception cref="InvalidDataException">The file is corrupt, truncated, or does not match its own shape.</exception>
-        public static WeightModel Read(string path, string? expectedSha256 = null)
+        public static WeightModel Read(string path, string? expectedSha256 = null) =>
+            Read(path, expectedSha256, progress: null);
+
+        /// <summary>Reads and verifies a weight file while reporting monotonic load progress.</summary>
+        /// <param name="path">File to read.</param>
+        /// <param name="expectedSha256">If not null, the file's SHA-256 must equal this (lowercase or uppercase hex).</param>
+        /// <param name="progress">Optional progress sink reported from the loading thread.</param>
+        /// <returns>The loaded model.</returns>
+        internal static WeightModel Read(string path, string? expectedSha256, IProgress<A12ModelLoadProgress>? progress)
         {
-            HeaderReadResult header = ParseHeader(path, expectedSha256);
+            HeaderReadResult header = ParseHeader(path, expectedSha256, progress);
+            progress?.Report(new A12ModelLoadProgress(25, "Reading tensor payload"));
 
             // Read tensors in plan order.
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
             fs.Position = header.DataStart;
             ModelConfig cfg = header.Config;
             List<TensorPlan> plan = header.Plan;
+            long totalPayloadBytes = plan.Sum(t => t.Bytes);
+            long completedPayloadBytes = 0;
             var wq = new QMat[cfg.Layers];
             var wk = new QMat[cfg.Layers];
             var wv = new QMat[cfg.Layers];
@@ -265,27 +281,40 @@ namespace OPEN_LRD.Reasoning.Inference
             QMat? embedding = null;
             float[]? normF = null;
             int idx = 0;
+            int lastTensorPercent = 24;
+            void ReportTensorProgress(string tensorName)
+            {
+                completedPayloadBytes += plan[idx - 1].Bytes;
+                if (progress is null || totalPayloadBytes <= 0) return;
+                int percent = 25 + (int)(67L * completedPayloadBytes / totalPayloadBytes);
+                if (percent == lastTensorPercent) return;
+                lastTensorPercent = percent;
+                progress.Report(new A12ModelLoadProgress(percent, $"Reading {tensorName}"));
+            }
             for (int l = 0; l < cfg.Layers; l++)
             {
-                wq[l] = ReadQMat(fs, plan[idx++]);
-                wk[l] = ReadQMat(fs, plan[idx++]);
-                wv[l] = ReadQMat(fs, plan[idx++]);
-                wo[l] = ReadQMat(fs, plan[idx++]);
-                w1[l] = ReadQMat(fs, plan[idx++]);
-                w3[l] = ReadQMat(fs, plan[idx++]);
-                w2[l] = ReadQMat(fs, plan[idx++]);
-                norm1[l] = ReadFloats(fs, plan[idx++]);
-                norm2[l] = ReadFloats(fs, plan[idx++]);
+                wq[l] = ReadQMat(fs, plan[idx]); ReportTensorProgress(plan[idx++].Name);
+                wk[l] = ReadQMat(fs, plan[idx]); ReportTensorProgress(plan[idx++].Name);
+                wv[l] = ReadQMat(fs, plan[idx]); ReportTensorProgress(plan[idx++].Name);
+                wo[l] = ReadQMat(fs, plan[idx]); ReportTensorProgress(plan[idx++].Name);
+                w1[l] = ReadQMat(fs, plan[idx]); ReportTensorProgress(plan[idx++].Name);
+                w3[l] = ReadQMat(fs, plan[idx]); ReportTensorProgress(plan[idx++].Name);
+                w2[l] = ReadQMat(fs, plan[idx]); ReportTensorProgress(plan[idx++].Name);
+                norm1[l] = ReadFloats(fs, plan[idx]); ReportTensorProgress(plan[idx++].Name);
+                norm2[l] = ReadFloats(fs, plan[idx]); ReportTensorProgress(plan[idx++].Name);
             }
-            embedding = ReadQMat(fs, plan[idx++]);
-            normF = ReadFloats(fs, plan[idx++]);
+            embedding = ReadQMat(fs, plan[idx]); ReportTensorProgress(plan[idx++].Name);
+            normF = ReadFloats(fs, plan[idx]); ReportTensorProgress(plan[idx++].Name);
 
+            progress?.Report(new A12ModelLoadProgress(92, "Constructing decoder weights"));
             DecoderWeights weights = new DecoderWeights(cfg, wq, wk, wv, wo, w1, w3, w2, embedding!, norm1, norm2, normF)
             {
                 Rope = header.Rope,
                 RmsEpsilon = header.RmsEpsilon,
                 BaseSha256 = header.FileSha256,
             };
+            progress?.Report(new A12ModelLoadProgress(98, "Model weights ready"));
+            progress?.Report(new A12ModelLoadProgress(100, "Model file load complete"));
             return new WeightModel(weights, header.Vocab, header.Source, header.FileSha256);
         }
 
@@ -325,7 +354,8 @@ namespace OPEN_LRD.Reasoning.Inference
         }
 
         // Verifies the checksum and parses and validates the header and tensor table. Shared by Read and ReadHeaderAndVocab.
-        private static HeaderReadResult ParseHeader(string path, string? expectedSha256)
+        private static HeaderReadResult ParseHeader(string path, string? expectedSha256,
+            IProgress<A12ModelLoadProgress>? progress = null)
         {
             if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("The weight file is little-endian.");
             var info = new FileInfo(path);
@@ -333,12 +363,14 @@ namespace OPEN_LRD.Reasoning.Inference
             long length = info.Length;
             if (length < Magic.Length + 8 + TrailerBytes) throw new InvalidDataException("Weight file is too short.");
 
-            string fileHash = StreamSha256(path, length - TrailerBytes, out byte[] stored);
+            progress?.Report(new A12ModelLoadProgress(0, "Verifying SHA-256 trailer"));
+            string fileHash = StreamSha256(path, length - TrailerBytes, out byte[] stored, progress);
             if (expectedSha256 is not null && !string.Equals(fileHash, expectedSha256.ToLowerInvariant(), StringComparison.Ordinal))
                 throw new InvalidDataException("Weight file SHA-256 does not match the expected value.");
             if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(fileHash), stored))
                 throw new InvalidDataException("Weight file checksum does not match its contents (corrupt or truncated).");
 
+            progress?.Report(new A12ModelLoadProgress(12, "Parsing header"));
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
             using var r = new BinaryReader(fs, Encoding.UTF8, leaveOpen: true);
             byte[] magic = r.ReadBytes(Magic.Length);
@@ -415,6 +447,7 @@ namespace OPEN_LRD.Reasoning.Inference
             }
             if (expectOffset != length - TrailerBytes) throw new InvalidDataException("Data section length does not match the tensor table.");
 
+            progress?.Report(new A12ModelLoadProgress(25, "Header and tensor table validated"));
             return new HeaderReadResult
             {
                 Config = cfg,
@@ -527,22 +560,36 @@ namespace OPEN_LRD.Reasoning.Inference
             return f;
         }
 
-        private static string StreamSha256(string path, long hashedLength, out byte[] stored)
+        private static string StreamSha256(string path, long hashedLength, out byte[] stored,
+            IProgress<A12ModelLoadProgress>? progress = null)
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             byte[] buffer = new byte[1 << 20];
             long remaining = hashedLength;
+            long processed = 0;
+            int lastPercent = -1;
             while (remaining > 0)
             {
                 int n = fs.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
                 if (n <= 0) throw new InvalidDataException("File is truncated.");
                 hash.AppendData(buffer, 0, n);
                 remaining -= n;
+                processed += n;
+                if (progress is not null && hashedLength > 0)
+                {
+                    int percent = 2 + (int)(10L * processed / hashedLength);
+                    if (percent != lastPercent)
+                    {
+                        lastPercent = percent;
+                        progress.Report(new A12ModelLoadProgress(percent, "Verifying SHA-256 trailer"));
+                    }
+                }
             }
             byte[] digest = hash.GetHashAndReset();
             stored = new byte[TrailerBytes];
             fs.ReadExactly(stored);
+            progress?.Report(new A12ModelLoadProgress(12, "SHA-256 trailer verified"));
             return Convert.ToHexString(digest).ToLowerInvariant();
         }
 

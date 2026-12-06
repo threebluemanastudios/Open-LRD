@@ -18,6 +18,7 @@ namespace OPEN_LRD.SmokeTests
             Run("A1.2 weight file: corrupt, truncated, and mismatched files are refused", TestWeightCorruption);
             Run("A1.2 weight file: header fields that do not match the shape are refused", TestWeightHeaderValidation);
             Run("A1.2 header-only reader: matches a full read and rejects corrupt files", TestHeaderReader);
+            Run("A1.2 model load: reports monotonic 0-100% progress", TestWeightReadProgress);
             Run("LongRoPE: unit factors and unit attention factor reproduce plain RoPE; factors change the output", TestLongRope);
             Run("Byte-level tokenizer: merges, specials, byte fallback, and round trips", TestTokenizer);
             Run("Byte-level tokenizer: single-token decode handles printable, spaced, special, and raw byte tokens", TestDecodeSingleToken);
@@ -84,6 +85,40 @@ namespace OPEN_LRD.SmokeTests
                 AssertThrows<InvalidDataException>(() => WeightFile.Read(path, new string('0', 64)), "wrong expected checksum refused");
             }
             finally { File.Delete(path); }
+        }
+
+        private static void TestWeightReadProgress()
+        {
+            ModelConfig cfg = SmallShape();
+            string path = TempPath("progress.a12");
+            try
+            {
+                WeightFile.Write(path, SmallWeights(43, cfg), SmallVocab(cfg.Vocab),
+                    new WeightSource("t", new string('c', 64), "MIT", "x"));
+                List<A12ModelLoadProgress> samples = new List<A12ModelLoadProgress>();
+                WeightModel model = WeightFile.Read(path, expectedSha256: null,
+                    new RecordingProgress<A12ModelLoadProgress>(samples));
+                Assert(model.Weights.Config.Vocab == cfg.Vocab, "progress load should return the model");
+                Assert(samples.Count >= 3, "model load should emit start, tensor, and completion samples");
+                int last = -1;
+                foreach (A12ModelLoadProgress sample in samples)
+                {
+                    Assert(sample.Percent >= last, "model-load progress must never move backwards");
+                    Assert(sample.Percent >= 0 && sample.Percent <= 100, "model-load progress must stay in [0, 100]");
+                    last = sample.Percent;
+                }
+                Assert(last == 100, "weight-file loading should finish at 100%.");
+            }
+            finally { File.Delete(path); }
+        }
+
+        private sealed class RecordingProgress<T> : IProgress<T>
+        {
+            private readonly List<T> values;
+
+            internal RecordingProgress(List<T> values) => this.values = values;
+
+            public void Report(T value) => values.Add(value);
         }
 
         private static void TestWeightCorruption()

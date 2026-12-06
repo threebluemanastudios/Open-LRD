@@ -19,6 +19,9 @@ namespace OPEN_LRD.Skills
 
         /// <summary>Maximum calls to this function per RC run.</summary>
         public int MaxCallsPerRun { get; init; }
+
+        /// <summary>Capability tier the call belongs to. Missing in version-1 entries, where it defaults to <see cref="DictionaryToolEffect.Read"/>.</summary>
+        public DictionaryToolEffect Effect { get; init; } = DictionaryToolEffect.Read;
     }
 
     /// <summary>
@@ -86,7 +89,7 @@ namespace OPEN_LRD.Skills
                 throw new InvalidDataException("Tool allowlist is not valid JSON: " + e.Message);
             }
             if (dto is null) throw new InvalidDataException("Tool allowlist is empty.");
-            if (dto.Version != 1) throw new InvalidDataException("Unsupported tool allowlist version.");
+            if (dto.Version is not (1 or 2)) throw new InvalidDataException("Unsupported tool allowlist version.");
             if (dto.Tools is null || dto.Tools.Count == 0) throw new InvalidDataException("Tool allowlist lists no functions.");
             if (dto.Tools.Count > MaximumEntries) throw new InvalidDataException($"Tool allowlist exceeds {MaximumEntries} entries.");
 
@@ -101,9 +104,32 @@ namespace OPEN_LRD.Skills
                 if (e.MaxCallsPerRun is null || e.MaxCallsPerRun < 1 || e.MaxCallsPerRun > 1000)
                     throw new InvalidDataException($"'{e.Function}' needs maxCallsPerRun between 1 and 1000.");
                 if (e.WritesFiles is null) throw new InvalidDataException($"'{e.Function}' needs writesFiles true or false.");
-                items.Add(new ToolAllowEntry { Function = e.Function, WritesFiles = e.WritesFiles.Value, MaxCallsPerRun = e.MaxCallsPerRun.Value });
+                DictionaryToolEffect effect = ParseEffect(dto.Version, e);
+                items.Add(new ToolAllowEntry
+                {
+                    Function = e.Function,
+                    WritesFiles = e.WritesFiles.Value,
+                    MaxCallsPerRun = e.MaxCallsPerRun.Value,
+                    Effect = effect,
+                });
             }
             return new ToolAllowlist(items);
+        }
+
+        private static DictionaryToolEffect ParseEffect(int version, EntryDto entry)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Effect))
+            {
+                if (version >= 2) throw new InvalidDataException($"'{entry.Function}' needs an 'effect' in version 2.");
+                return DictionaryToolEffect.Read;
+            }
+            return entry.Effect switch
+            {
+                "read" => DictionaryToolEffect.Read,
+                "stage" => DictionaryToolEffect.Stage,
+                "trust" => DictionaryToolEffect.Trust,
+                _ => throw new InvalidDataException($"'{entry.Function}' has an unknown effect '{entry.Effect}'."),
+            };
         }
 
         private sealed class Dto
@@ -117,6 +143,7 @@ namespace OPEN_LRD.Skills
             [JsonPropertyName("function")] public string? Function { get; set; }
             [JsonPropertyName("writesFiles")] public bool? WritesFiles { get; set; }
             [JsonPropertyName("maxCallsPerRun")] public int? MaxCallsPerRun { get; set; }
+            [JsonPropertyName("effect")] public string? Effect { get; set; }
         }
     }
 }

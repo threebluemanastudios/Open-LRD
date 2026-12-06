@@ -33,6 +33,76 @@ namespace OPEN_LRD.Persistence
         int TotalRecords,
         long WorkingSetBytes);
 
+    /// <summary>Monotonic 0-100% progress reported while a disk-store operation runs.</summary>
+    /// <param name="Percent">Completed percentage, clamped to the range 0-100.</param>
+    /// <param name="Stage">Current stage or partition label.</param>
+    internal readonly record struct DiskStoreProgress(int Percent, string Stage);
+
+    /// <summary>
+    /// Wraps a progress sink so reports clamp to 0-100, never move backwards, and skip duplicate milestones.
+    /// </summary>
+    internal sealed class StoreProgressReporter : IProgress<DiskStoreProgress>
+    {
+        private readonly IProgress<DiskStoreProgress> inner;
+        private readonly object gate = new object();
+        private int lastPercent = -1;
+        private string? lastStage;
+
+        private StoreProgressReporter(IProgress<DiskStoreProgress> inner) => this.inner = inner;
+
+        /// <summary>Wraps a caller sink, or returns null when no sink was supplied.</summary>
+        internal static IProgress<DiskStoreProgress>? Wrap(IProgress<DiskStoreProgress>? progress) =>
+            progress is null || progress is StoreProgressReporter ? progress : new StoreProgressReporter(progress);
+
+        /// <summary>Creates a monotonic wrapper that maps local 0-100% reports into an absolute percentage range.</summary>
+        internal static IProgress<DiskStoreProgress>? Map(IProgress<DiskStoreProgress>? progress, int startPercent, int endPercent)
+        {
+            if (progress is null) return null;
+            return new MappedProgress(Wrap(progress)!, startPercent, endPercent);
+        }
+
+        /// <inheritdoc/>
+        public void Report(DiskStoreProgress value)
+        {
+            int percent = Math.Clamp(value.Percent, 0, 100);
+            string stage = value.Stage ?? string.Empty;
+            lock (gate)
+            {
+                if (percent < lastPercent) return;
+                if (percent == lastPercent && string.Equals(stage, lastStage, StringComparison.Ordinal)) return;
+                lastPercent = percent;
+                lastStage = stage;
+            }
+            inner.Report(new DiskStoreProgress(percent, stage));
+        }
+
+        /// <summary>Reports a percentage and stage.</summary>
+        internal void Report(int percent, string stage) => Report(new DiskStoreProgress(percent, stage));
+    }
+
+    /// <summary>Maps local 0-100% progress into an absolute range before forwarding it.</summary>
+    internal sealed class MappedProgress : IProgress<DiskStoreProgress>
+    {
+        private readonly IProgress<DiskStoreProgress> target;
+        private readonly int startPercent;
+        private readonly int endPercent;
+
+        internal MappedProgress(IProgress<DiskStoreProgress> target, int startPercent, int endPercent)
+        {
+            this.target = target ?? throw new ArgumentNullException(nameof(target));
+            this.startPercent = Math.Clamp(startPercent, 0, 100);
+            this.endPercent = Math.Clamp(endPercent, this.startPercent, 100);
+        }
+
+        /// <inheritdoc/>
+        public void Report(DiskStoreProgress value)
+        {
+            int local = Math.Clamp(value.Percent, 0, 100);
+            int percent = startPercent + (endPercent - startPercent) * local / 100;
+            target.Report(new DiskStoreProgress(percent, value.Stage));
+        }
+    }
+
     /// <summary>Estimated memory cost of materializing the attached store.</summary>
     /// <param name="FormatVersion">Store format version.</param>
     /// <param name="TotalRecords">Total records across all partitions.</param>

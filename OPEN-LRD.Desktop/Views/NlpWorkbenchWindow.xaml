@@ -25,52 +25,45 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Quick Graph Query Bar -->
+        <!-- Model (.a12 Weights & .lora Adapter) Bar -->
         <Border Grid.Row="0"
                 Background="#27272A"
                 BorderBrush="#3F3F46"
                 BorderThickness="1"
                 CornerRadius="8"
                 Padding="12"
-                Margin="0,0,0,12">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
+                Margin="0,0,0,12"
+                DataContext="{Binding RcReasoning}">
+            <StackPanel>
+                <WrapPanel>
+                    <TextBlock Text=".a12 Weights:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <TextBox Text="{Binding ModelFilePath, UpdateSourceTrigger=PropertyChanged}" Width="220" Margin="0,0,6,0" />
+                    <Button Command="{Binding BrowseModelCommand}" Content="Browse..." Padding="10,5" Margin="0,0,6,0" />
+                    <Button Command="{Binding LoadModelCommand}" Style="{DynamicResource PrimaryButtonStyle}" Content="Load .a12" Padding="12,5" Margin="0,0,6,0" />
+                    <Button Command="{Binding LoadModelCommand.CancelCommand}" Content="Cancel Load/Sync" Padding="10,5" Margin="0,0,6,0" />
+                    <Button Command="{Binding ImportVocabularyCommand}" Content="Import .a12 Vocab &amp; Merges" ToolTip="Import the loaded model's vocabulary and BPE merges into the mutable trusted graph." Padding="10,5" Margin="0,0,6,0" />
+                    <Button Command="{Binding ImportVocabularyCommand.CancelCommand}" Content="Cancel Import" Padding="10,5" Margin="0,0,6,0" />
+                    <CheckBox IsChecked="{Binding AutoSyncVocabularyToGraphOnLoad}" Content="Auto-sync vocab on load" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <Button Command="{Binding UnloadModelCommand}" Content="Unload" Padding="10,5" Margin="0,0,16,0" />
 
-                <Grid Grid.Row="0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-
-                    <TextBox Grid.Column="0"
-                             Text="{Binding QueryText, UpdateSourceTrigger=PropertyChanged}"
-                             Padding="8"
-                             FontSize="13"
-                             VerticalAlignment="Center" />
-
-                    <Button Grid.Column="1"
-                            Command="{Binding AskCommand}"
-                            Style="{DynamicResource PrimaryButtonStyle}"
-                            Content="Quick Graph Search"
-                            Margin="8,0,0,0" />
-
-                    <Button Grid.Column="2"
-                            Command="{Binding ClearCommand}"
-                            Content="Clear Output"
-                            Margin="8,0,0,0" />
-                </Grid>
-
-                <TextBlock Grid.Row="1"
-                           Text="{Binding StatusMessage}"
-                           Foreground="#38BDF8"
-                           FontWeight="SemiBold"
-                           FontSize="12"
-                           Margin="0,6,0,0" />
-            </Grid>
+                    <TextBlock Text="LoRA:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <TextBox Text="{Binding LoraFilePath, UpdateSourceTrigger=PropertyChanged}" Width="160" Margin="0,0,6,0" />
+                    <Button Command="{Binding BrowseLoraCommand}" Content="..." Padding="8,5" Margin="0,0,6,0" />
+                    <Button Command="{Binding AttachLoraCommand}" Content="Attach" Padding="10,5" Margin="0,0,6,0" />
+                    <Button Command="{Binding DetachLoraCommand}" Content="Detach" Padding="10,5" />
+                </WrapPanel>
+                <ProgressBar Height="8"
+                             Margin="0,8,0,0"
+                             Minimum="0" Maximum="100"
+                             Value="{Binding OperationProgressPercent, Mode=OneWay}"
+                             IsIndeterminate="False"
+                             Visibility="{Binding IsOperationProgressVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                <TextBlock Text="{Binding OperationStatus}"
+                           Foreground="#A1A1AA"
+                           FontSize="11"
+                           Margin="0,4,0,0"
+                           Visibility="{Binding IsOperationProgressVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+            </StackPanel>
         </Border>
 
         <!-- Shared Output Banner: Short Result + Reasoning Trace / OutputGate Badge -->
@@ -82,7 +75,10 @@
 
             <Border Grid.Column="0" Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,6,0">
                 <StackPanel>
-                    <TextBlock Text="Result / Boxed Answer" FontSize="11" Foreground="#A1A1AA" FontWeight="SemiBold" Margin="0,0,0,4" />
+                    <DockPanel Margin="0,0,0,4">
+                        <Button DockPanel.Dock="Right" Command="{Binding ClearCommand}" Content="Clear Output" Padding="8,2" />
+                        <TextBlock Text="Result / Boxed Answer" FontSize="11" Foreground="#A1A1AA" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    </DockPanel>
                     <TextBox Text="{Binding ShortAnswer, Mode=OneWay}"
                              Background="#121214" Foreground="#4ADE80"
                              FontSize="14" FontWeight="Bold"
@@ -95,11 +91,14 @@
             <Border Grid.Column="1" Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="8" Padding="12" Margin="6,0,0,0">
                 <StackPanel>
                     <DockPanel Margin="0,0,0,4">
-                        <TextBlock Text="Live Stream / Detailed Trace / Provenance" FontSize="11" Foreground="#A1A1AA" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <Border Visibility="{Binding IsBlocked, Converter={StaticResource BoolToVisibilityConverter}}"
-                                Background="#EF4444" CornerRadius="4" Padding="6,2" HorizontalAlignment="Right">
+                        <Button DockPanel.Dock="Right" Command="{Binding SaveTraceCommand}" Content="Save .txt"
+                                Padding="8,2" Margin="6,0,0,0" ToolTip="Save the detailed trace to a .txt file" />
+                        <Border DockPanel.Dock="Right"
+                                Visibility="{Binding IsBlocked, Converter={StaticResource BoolToVisibilityConverter}}"
+                                Background="#EF4444" CornerRadius="4" Padding="6,2">
                             <TextBlock Text="BLOCKED BY OUTPUT GATE" Foreground="#FFFFFF" FontSize="10" FontWeight="Bold" />
                         </Border>
+                        <TextBlock Text="Live Stream / Detailed Trace / Provenance" FontSize="11" Foreground="#A1A1AA" FontWeight="SemiBold" VerticalAlignment="Center" />
                     </DockPanel>
                     <TextBox Text="{Binding DetailedAnswer, Mode=OneWay}"
                              behaviors:AutoScrollBehavior.IsEnabled="True"
@@ -296,32 +295,12 @@
                 <Grid Margin="12" DataContext="{Binding RcReasoning}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <!-- .a12 WeightFile & .lora Adapter Controls -->
-                    <WrapPanel Grid.Row="0" Margin="0,0,0,8">
-                        <TextBlock Text=".a12 Weights:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                        <TextBox Text="{Binding ModelFilePath, UpdateSourceTrigger=PropertyChanged}" Width="220" Margin="0,0,6,0" />
-                        <Button Command="{Binding BrowseModelCommand}" Content="Browse..." Padding="10,5" Margin="0,0,6,0" />
-                        <Button Command="{Binding LoadModelCommand}" Style="{DynamicResource PrimaryButtonStyle}" Content="Load .a12" Padding="12,5" Margin="0,0,6,0" />
-                        <Button Command="{Binding LoadModelCommand.CancelCommand}" Content="Cancel Load/Sync" Padding="10,5" Margin="0,0,6,0" />
-                        <Button Command="{Binding ImportVocabularyCommand}" Content="Import .a12 Vocab &amp; Merges" ToolTip="Import the loaded model's vocabulary and BPE merges into the mutable trusted graph." Padding="10,5" Margin="0,0,6,0" />
-                        <Button Command="{Binding ImportVocabularyCommand.CancelCommand}" Content="Cancel Import" Padding="10,5" Margin="0,0,6,0" />
-                        <CheckBox IsChecked="{Binding AutoSyncVocabularyToGraphOnLoad}" Content="Auto-sync vocab on load" VerticalAlignment="Center" Margin="0,0,8,0" />
-                        <Button Command="{Binding UnloadModelCommand}" Content="Unload" Padding="10,5" Margin="0,0,16,0" />
-
-                        <TextBlock Text="LoRA:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                        <TextBox Text="{Binding LoraFilePath, UpdateSourceTrigger=PropertyChanged}" Width="160" Margin="0,0,6,0" />
-                        <Button Command="{Binding BrowseLoraCommand}" Content="..." Padding="8,5" Margin="0,0,6,0" />
-                        <Button Command="{Binding AttachLoraCommand}" Content="Attach" Padding="10,5" Margin="0,0,6,0" />
-                        <Button Command="{Binding DetachLoraCommand}" Content="Detach" Padding="10,5" />
-                    </WrapPanel>
-
                     <!-- RcConfig Budget -->
-                    <WrapPanel Grid.Row="1" Margin="0,0,0,8">
+                    <WrapPanel Grid.Row="0" Margin="0,0,0,8">
                         <TextBlock Text="Model:" Foreground="#A1A1AA" VerticalAlignment="Center" Margin="0,0,6,0" />
                         <TextBlock Text="{Binding ModelStatus}" Foreground="#FACC15" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,18,0" />
                         <TextBlock Text="Max Turns:" VerticalAlignment="Center" Margin="0,0,6,0" />
@@ -338,16 +317,18 @@
                         <CheckBox IsChecked="{Binding AutoStageAnswer}" Content="Auto-stage \boxed{} answer" VerticalAlignment="Center" Margin="0,0,12,0" />
                         <CheckBox IsChecked="{Binding GroundWithCoreKnowledge}" Content="Ground with Core Knowledge (Pre-Turn RAG)" VerticalAlignment="Center" Margin="0,0,12,0" />
                         <CheckBox IsChecked="{Binding IncludeUntrustedStagedText}" IsEnabled="{Binding GroundWithCoreKnowledge}" Content="Include Untrusted Staged Text" VerticalAlignment="Center" Margin="0,0,12,0" />
-                        <CheckBox IsChecked="{Binding EnableKnowledgeTools}" Content="Enable Knowledge &amp; Math Tools (&lt;tool_call&gt;)" VerticalAlignment="Center" />
+                        <CheckBox IsChecked="{Binding EnableKnowledgeTools}" Content="Enable Knowledge &amp; Math Tools (&lt;tool_call&gt;)" VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <CheckBox IsChecked="{Binding EnableStageTools}" IsEnabled="{Binding EnableKnowledgeTools}" Content="Enable Dictionary Stage/Edit Tools" VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <CheckBox IsChecked="{Binding EnableTrustTools}" IsEnabled="{Binding EnableStageTools}" Content="Enable Dictionary Trust Tools (two-model consensus)" VerticalAlignment="Center" />
                     </WrapPanel>
 
-                    <TextBox Grid.Row="2"
+                    <TextBox Grid.Row="1"
                              Text="{Binding ProblemPrompt, UpdateSourceTrigger=PropertyChanged}"
                              AcceptsReturn="True" TextWrapping="Wrap"
                              VerticalScrollBarVisibility="Auto"
                              Margin="0,0,0,8" />
 
-                    <DockPanel Grid.Row="3">
+                    <DockPanel Grid.Row="2">
                         <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
                             <Button Command="{Binding RunRcCommand}" Style="{DynamicResource PrimaryButtonStyle}" Content="Run RC Loop" Margin="0,0,8,0" />
                             <Button Command="{Binding RunRcCommand.CancelCommand}" Style="{DynamicResource DangerButtonStyle}" Content="Cancel" Margin="0,0,8,0" />

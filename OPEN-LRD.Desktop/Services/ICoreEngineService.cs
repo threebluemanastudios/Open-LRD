@@ -66,17 +66,20 @@ namespace OPEN_LRD.Desktop.Services
         Task<IReadOnlyList<SourceSummaryDto>> GetProvenanceCatalogAsync(CancellationToken cancellationToken = default);
 
         /// <summary>Streams trusted dictionaries into a partitioned binary checkpoint directory (Format v4).</summary>
-        Task StreamCheckpointsAsync(string directoryPath, CancellationToken cancellationToken = default);
+        Task StreamCheckpointsAsync(string directoryPath, CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null);
 
         /// <summary>Imports a binary checkpoint directory by replacing or merging into current core state.</summary>
         Task ImportCheckpointAsync(
             string directoryPath,
             bool replaceExisting = true,
             bool incomingLayoutWins = false,
-            CancellationToken cancellationToken = default);
+            CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null);
 
         /// <summary>Opens an existing partitioned binary store in paged read-only mode.</summary>
-        Task OpenDiskStoreAsync(string directoryPath, CancellationToken cancellationToken = default);
+        Task OpenDiskStoreAsync(string directoryPath, CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null);
 
         /// <summary>Estimates the additional memory needed to materialize the attached disk-paged store.</summary>
         Task<DiskStoreMaterializeEstimateDto> GetMaterializeEstimateAsync(CancellationToken cancellationToken = default);
@@ -84,19 +87,24 @@ namespace OPEN_LRD.Desktop.Services
         /// <summary>Materializes paged records from the attached store into mutable in-memory dictionaries.</summary>
         Task MaterializeDiskStoreAsync(
             CancellationToken cancellationToken = default,
-            IProgress<DiskStoreMaterializeProgressDto>? progress = null);
+            IProgress<DiskStoreMaterializeProgressDto>? progress = null,
+            IProgress<StoreOperationProgressDto>? storeProgress = null);
 
         /// <summary>Flushes changes to the attached disk store.</summary>
-        Task FlushDiskStoreAsync(CancellationToken cancellationToken = default);
+        Task FlushDiskStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null);
 
         /// <summary>Compacts the attached disk store.</summary>
-        Task CompactDiskStoreAsync(CancellationToken cancellationToken = default);
+        Task CompactDiskStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null);
 
         /// <summary>Validates checksums and manifests of the attached disk store.</summary>
-        Task ValidateDiskStoreAsync(CancellationToken cancellationToken = default);
+        Task ValidateDiskStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null);
 
         /// <summary>Upgrades a legacy format v1 disk store atomically.</summary>
-        Task UpgradeLegacyStoreAsync(CancellationToken cancellationToken = default);
+        Task UpgradeLegacyStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null);
 
         /// <summary>Retrieves disk store cache and 16-partition diagnostics.</summary>
         Task<DiskStoreDiagnosticsDto> GetDiagnosticsAsync(CancellationToken cancellationToken = default);
@@ -175,7 +183,8 @@ namespace OPEN_LRD.Desktop.Services
             CancellationToken cancellationToken = default);
 
         /// <summary>Loads a quantized .a12 model file for local RcDecoder inference.</summary>
-        Task LoadModelWeightsAsync(string a12FilePath, CancellationToken cancellationToken = default);
+        Task LoadModelWeightsAsync(string a12FilePath, CancellationToken cancellationToken = default,
+            IProgress<A12ModelLoadProgressDto>? progress = null);
 
         /// <summary>Imports the currently loaded .a12 model vocabulary and BPE merges into the mutable trusted graph.</summary>
         Task<A12VocabImportResult> ImportLoadedModelVocabularyAsync(
@@ -220,7 +229,8 @@ namespace OPEN_LRD.Desktop.Services
         Task<VisualizerSnapshotDto> BuildGraphSnapshotAsync(
             int maxNodes = 5000,
             int maxLinks = 15000,
-            CancellationToken cancellationToken = default);
+            CancellationToken cancellationToken = default,
+            IProgress<VisualizerSnapshotProgressDto>? progress = null);
 
         /// <summary>Gets cached tensor and layer statistics for the currently loaded model.</summary>
         Task<IReadOnlyList<TensorStatistics>> GetLoadedModelTensorStatisticsAsync(

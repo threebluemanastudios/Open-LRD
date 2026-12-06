@@ -92,8 +92,17 @@
     <Compile Include="../OPEN-LRD/Skills/GraphAlgorithms.cs" />
     <Compile Include="../OPEN-LRD/Skills/LinearAlgebraAdvanced.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/LinkLearning.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Consensus/ConsensusTypes.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Consensus/ExternalModelClient.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Consensus/ConsensusEvaluator.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Consensus/TrustPromotionRecord.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Consensus/TrustPromotionService.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Consensus/TrustPromotionAuditLog.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/KnowledgeRetriever.cs" />
     <Compile Include="../OPEN-LRD/Skills/KnowledgeSkills.cs" />
+    <Compile Include="../OPEN-LRD/Skills/DictionarySkills.cs" />
+    <Compile Include="../OPEN-LRD/Skills/DictionaryToolPolicy.cs" />
+    <Compile Include="../OPEN-LRD/Skills/DictionaryTrustGate.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/RcStore.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Safety/OutputGate.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/RepetitionGuard.cs" />

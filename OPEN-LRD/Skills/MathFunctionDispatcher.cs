@@ -61,7 +61,7 @@ namespace OPEN_LRD.Skills
             typeof(NumericalMethods), typeof(Optimization), typeof(Geometry3DAndGraphics),
             typeof(TransformsAndSignals), typeof(TimeAndDate), typeof(UnitsAndMeasurement),
             typeof(ManyBodyInteractions), typeof(ExtremeScalars),
-            typeof(SymbolicSkills), typeof(SimSkills), typeof(KnowledgeSkills)
+            typeof(SymbolicSkills), typeof(SimSkills), typeof(KnowledgeSkills), typeof(DictionarySkills)
         };
 
         private static readonly Type[] DispatchValueTypes =
@@ -1407,7 +1407,8 @@ namespace OPEN_LRD.Skills
         /// <returns>true if the type is a supported dispatch type; otherwise false.</returns>
         private static bool IsSupportedDispatchType(Type type)
         {
-            return type == typeof(double[]) || type == typeof(int[]) ||
+            return type == typeof(double[]) || type == typeof(int[]) || type == typeof(string[]) ||
+                   type.IsEnum ||
                    (!type.IsArray && DispatchValueTypes.Contains(type));
         }
 

@@ -81,6 +81,9 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.AssertEqual(2, vm.TotalGraphNodes, "TotalGraphNodes should be 2.");
             TestHarness.AssertNotNull(vm.Layout, "Snapshot should expose virtual layout geometry.");
             TestHarness.AssertEqual("Word:trusted", vm.VisibleNodes[0].LayoutBucketKey, "Nodes should retain their layout bucket assignment.");
+            TestHarness.AssertEqual(100.0, vm.SnapshotProgressPercent, "Snapshot progress should reach 100%.");
+            TestHarness.Assert(vm.SnapshotProgressStatus.Contains("complete", StringComparison.OrdinalIgnoreCase),
+                "Snapshot progress status should report completion.");
         }
 
         private static void VisibilityFilterTest()

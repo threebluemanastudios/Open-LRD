@@ -133,7 +133,7 @@
                                  Margin="0,4,0,8"
                                  Minimum="0" Maximum="100"
                                  Value="{Binding VocabularyImportProgressPercent, Mode=OneWay}"
-                                 IsIndeterminate="{Binding VocabularyImportIsIndeterminate}"
+                                 IsIndeterminate="False"
                                  Visibility="{Binding IsVocabularyImportBusy, Converter={StaticResource BoolToVisibilityConverter}}" />
                     <TextBlock Text="{Binding CrossLinkStatus}"
                                Foreground="#38BDF8"
@@ -142,7 +142,7 @@
                                  Margin="0,4,0,0"
                                  Minimum="0" Maximum="100"
                                  Value="{Binding CrossLinkProgressPercent, Mode=OneWay}"
-                                 IsIndeterminate="{Binding CrossLinkIsIndeterminate}"
+                                 IsIndeterminate="False"
                                  Visibility="{Binding IsCrossLinkBusy, Converter={StaticResource BoolToVisibilityConverter}}" />
                 </StackPanel>
             </DockPanel>
@@ -463,7 +463,7 @@
                                      Margin="0,6,0,0"
                                      Minimum="0" Maximum="100"
                                      Value="{Binding OperationProgressPercent, Mode=OneWay}"
-                                     IsIndeterminate="{Binding IsOperationIndeterminate}"
+                                     IsIndeterminate="False"
                                      Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibilityConverter}}" />
                     </StackPanel>
 

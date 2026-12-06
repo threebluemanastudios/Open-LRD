@@ -109,7 +109,24 @@ namespace OPEN_LRD.Reasoning
             "<tool_call>{\"name\":\"KnowledgeSkills.SearchSentences\",\"args\":{\"query\":\"...\"}}</tool_call>\n" +
             "Available: KnowledgeSkills.SearchSentences, KnowledgeSkills.GetGroupSentences, " +
             "KnowledgeSkills.SearchGraphNodes, KnowledgeSkills.GetNodeLinks, KnowledgeSkills.FindBestGraphPath, " +
-            "SymbolicSkills.*, and SimSkills.*. Use only each function's registered arguments.";
+            "SymbolicSkills.*, and SimSkills.*. Use only each function's registered arguments.\n" +
+            "Dictionary read tools: DictionarySkills.GetSymbol/GetWord/GetSentence/GetSense/GetUsage/GetGroup, " +
+            "DictionarySkills.ListSymbolsBySense/ListWordsBySense/ListSentencesBySense/ListWordsByUsage/ListSentenceWords, " +
+            "and DictionarySkills.ReconstructText. These never mutate the dictionary.";
+
+        /// <summary>Additional instruction appended only when the Desktop stage/edit toggle is enabled.</summary>
+        public const string StageToolInstruction =
+            "Dictionary stage/edit tools (enabled by the operator): DictionarySkills.StageSymbol/StageWord/StageSentence/" +
+            "StageText, AddSentenceToGroup/AddGroupToSource, EditSymbolSense/EditWordIdentity/EditWordSymbols/" +
+            "EditWordUsage/EditWordPartOfSpeech/EditSentenceSense/EditSentenceWords, and RemoveStaged. They only " +
+            "create or modify untrusted boxes and never promote trust.";
+
+        /// <summary>Additional instruction appended only when the Desktop trust toggle is enabled.</summary>
+        public const string TrustToolInstruction =
+            "Dictionary trust tools (enabled by the operator): DictionarySkills.TrustSymbol/TrustWord/TrustSentence/" +
+            "TrustSentenceSubgraph. Each call is reviewed by two distinct models; REJECT, UNCERTAIN, conflict, " +
+            "timeout, or a missing gateway leaves the candidate staged. Only request trust for a staged candidate " +
+            "whose text and dependencies you have inspected.";
 
         /// <summary>The paper's Appendix N prompts, the default and <c>word</c> behavior.</summary>
         public static PromptTemplateEntry Paper { get; } = new PromptTemplateEntry(

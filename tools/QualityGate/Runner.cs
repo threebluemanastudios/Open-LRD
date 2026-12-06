@@ -154,7 +154,7 @@ namespace QualityGate
 
     internal sealed class QualityGateRunner
     {
-        public const string ExpectedToolAllowlistSha256 = "b33264d7a63b2db6f22208d4b7149554866e637a4b7fa3c4d5d8893539711fb3";
+        public const string ExpectedToolAllowlistSha256 = "fa6486984c4d5495d834248248023ce0bcbd31bf8d955cf2408f74685b306b70";
         public const string ExpectedOutputGateSha256 = "df17540567ad8bd5f9a3e7997bce1d3e3533843dcf1b6eff4b7368152932f325";
 
         private readonly WeightModel model;

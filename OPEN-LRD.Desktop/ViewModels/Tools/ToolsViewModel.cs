@@ -20,11 +20,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
         private bool isVocabularyImportBusy;
         private string vocabularyImportStatus = "Load an .a12 model and initialize a mutable graph to import its vocabulary.";
         private double vocabularyImportProgressPercent;
-        private bool vocabularyImportIsIndeterminate = true;
         private bool isCrossLinkBusy;
         private string crossLinkStatus = "Load an .a12 model with GCIDE words in a mutable graph to cross-link them.";
         private double crossLinkProgressPercent;
-        private bool crossLinkIsIndeterminate = true;
 
         /// <summary>Gets the provenance and topic selection sub-view model.</summary>
         public TopicSelectionViewModel TopicSelection { get; }
@@ -71,12 +69,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             private set => SetProperty(ref vocabularyImportProgressPercent, value);
         }
 
-        /// <summary>Gets whether the vocabulary-import phase has no countable total yet.</summary>
-        public bool VocabularyImportIsIndeterminate
-        {
-            get => vocabularyImportIsIndeterminate;
-            private set => SetProperty(ref vocabularyImportIsIndeterminate, value);
-        }
+        /// <summary>Gets whether the vocabulary-import phase has no countable total yet. Always false; progress is determinate.</summary>
+        public bool VocabularyImportIsIndeterminate => false;
 
         /// <summary>Gets whether the GCIDE cross-link pass is active.</summary>
         public bool IsCrossLinkBusy
@@ -102,12 +96,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             private set => SetProperty(ref crossLinkProgressPercent, value);
         }
 
-        /// <summary>Gets whether the cross-link phase has no countable total yet.</summary>
-        public bool CrossLinkIsIndeterminate
-        {
-            get => crossLinkIsIndeterminate;
-            private set => SetProperty(ref crossLinkIsIndeterminate, value);
-        }
+        /// <summary>Gets whether the cross-link phase has no countable total yet. Always false; progress is determinate.</summary>
+        public bool CrossLinkIsIndeterminate => false;
 
         /// <summary>Gets the command to import the loaded model vocabulary and BPE merges.</summary>
         public AsyncRelayCommand ImportVocabularyCommand { get; }
@@ -177,7 +167,6 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             IsVocabularyImportBusy = true;
             VocabularyImportStatus = "Importing loaded .a12 vocabulary and BPE merges...";
             VocabularyImportProgressPercent = 0;
-            VocabularyImportIsIndeterminate = true;
             bool activeOperation = true;
             var progress = new Progress<A12VocabImportProgress>(report =>
             {
@@ -187,9 +176,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
                     {
                         string total = report.Total > 0 ? $"/{report.Total:N0}" : string.Empty;
                         VocabularyImportStatus = $"Importing {report.Phase}: {report.Completed:N0}{total}...";
-                        VocabularyImportIsIndeterminate = report.Total <= 0;
-                        if (report.Total > 0)
-                            VocabularyImportProgressPercent = Math.Clamp(100.0 * report.Completed / report.Total, 0, 100);
+                        double percent = ProgressPhaseMapping.A12VocabImportPercent(report.Phase, report.Completed, report.Total);
+                        if (percent > VocabularyImportProgressPercent)
+                            VocabularyImportProgressPercent = percent;
                     }
                 });
             });
@@ -205,7 +194,6 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
                                              $"{result.MergeCount:N0} merges ({result.LinksAdded:N0} links added, " +
                                              $"{result.LinksSkipped:N0} skipped).";
                     VocabularyImportProgressPercent = 100;
-                    VocabularyImportIsIndeterminate = false;
                     StatusLog.Append(VocabularyImportStatus);
                 });
             }
@@ -233,7 +221,6 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             IsCrossLinkBusy = true;
             CrossLinkStatus = "Cross-linking GCIDE words to the loaded .a12 vocabulary...";
             CrossLinkProgressPercent = 0;
-            CrossLinkIsIndeterminate = true;
             bool activeOperation = true;
             var progress = new Progress<GcideA12CrossLinkProgress>(report =>
             {
@@ -242,9 +229,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
                     if (!activeOperation) return;
                     string total = report.Total > 0 ? $"/{report.Total:N0}" : string.Empty;
                     CrossLinkStatus = $"Cross-linking {report.Phase}: {report.Completed:N0}{total}...";
-                    CrossLinkIsIndeterminate = report.Total <= 0;
-                    if (report.Total > 0)
-                        CrossLinkProgressPercent = Math.Clamp(100.0 * report.Completed / report.Total, 0, 100);
+                    double percent = ProgressPhaseMapping.GcideCrossLinkPercent(report.Phase, report.Completed, report.Total);
+                    if (percent > CrossLinkProgressPercent)
+                        CrossLinkProgressPercent = percent;
                 });
             });
 
@@ -260,7 +247,6 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
                           $"{result.ExactMatches:N0} exact, {result.VariantMatches:N0} variant, " +
                           $"{result.SubwordLinks:N0} subword links ({result.SkippedLinks:N0} skipped).";
                     CrossLinkProgressPercent = 100;
-                    CrossLinkIsIndeterminate = false;
                     StatusLog.Append(CrossLinkStatus);
                 });
             }

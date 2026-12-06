@@ -1,6 +1,6 @@
 # OPEN-LRD: Current Plan
 
-This file is the record of **completed** work. Active and future work lives in `CurrentPlan_2.md`. The original scope of the first pass was ReasoningLayer2 (Tracks A and B, excluding Phase 6), PhysicsSim (Phases 0 to 2 and PS-1), and the output gate; later completed slices (Passes 3-49) are recorded below. Detailed references:
+This file is the record of **completed** work. Active and future work lives in `CurrentPlan_2.md`. The original scope of the first pass was ReasoningLayer2 (Tracks A and B, excluding Phase 6), PhysicsSim (Phases 0 to 2 and PS-1), and the output gate; later completed slices (Passes 3-51) are recorded below. Detailed references:
 
 - `.plans/ReasoningLayer2.md`: full RC and BP design, decisions D1 to D19
 - `.plans/PhysicsSim.md`: physics engine design
@@ -49,6 +49,7 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 - Pass 48 (2026-12-04, Visualizer initial-load progress): **510 passed, 0 failed**; `--scale-gate` **512 passed, 0 failed**. The Visualizer busy overlay now includes an indeterminate progress bar, the live snapshot status line, and a large-store note while the initial graph/snapshot is built. Existing refresh/rebuild flows use the same overlay. Desktop compile-checked on WSL.
 - Pass 49 (2026-12-04, Visualizer camera framing): **510 passed, 0 failed**; `--scale-gate` **512 passed, 0 failed**. Frame All / initial overview now includes active layout-bucket and sub-cluster sphere bounds, with a larger framing distance (2.8× instead of 2.2×). Focused views include the selected bucket sphere so the whole virtual sphere fits instead of cropping it. Desktop compile-checked on WSL.
 - Pass 50 (2026-12-05, `Remediation.md` executed scope): **519 passed, 0 failed**; `--scale-gate` **521 passed, 0 failed**. Completed and verified R-1–R-18. New work in this pass: checkpoint export rejects a non-empty target with `CheckpointExportException` and the Desktop asks for confirmation (R-16); graph-backed runs use an isolated core instead of resetting `LRD_Core.Instance`, and the skill path rejects `graphDir` configs (R-17); expression calls use an explicit type/method allowlist with a 100,000 integer-argument cap and `ExpressionCallLimitException` (R-18); the skill path rejects custom law labels with a clear message that graph laws require the headless/CLI path (R-10). `OPEN-LRD`, `OPEN-LRD.Desktop`, and `OPEN-LRD.SmokeTests` build with 0 warnings and 0 errors.
+- Pass 51 (2026-12-05, `CurrentPlan_2.md` Step 9 trust path): **548 passed, 0 failed**; `--scale-gate` **550 passed, 0 failed**. Completed the two-model consensus trust path: read/stage/edit/trust dictionary tools, fail-closed policy and per-run approval gate, consensus evaluator with distinct-family and score checks, audited promotion service with quotas/stale checks, operator fallback, provenance attachment, bounded transport retries, and Desktop toggles/audit sink. Debug solution and QualityGate builds pass; Release solution build passes via an artifacts path because a locked WSL `bin/Release` file prevented the default output copy. Only the manual live OpenCode/Windows UI run remains.
 - `OPEN-LRD.csproj` builds with `-p:EnableWindowsTargeting=true` on WSL.
 
 ## Summary
@@ -69,20 +70,20 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 | Stream 3: PS-1 headless, graph bridge | [Done] | Limits listed under PS-1 |
 | Stream 4: Foundation Box / Node Graph / RC Knowledge Bridge | [Done] | Expanded `PartOfSpeech`, staged editing/metrics, `KnowledgeRetriever`, allowlisted `KnowledgeSkills`, Desktop staging/promotion, pre-turn RAG and mid-run tools, and visual-only staged containment. Desktop Pass 2 verification: 445 smoke + 55 Desktop tests |
 | Track C: model conversion and inference artifacts | [Done] | C1-C8 and C11 are recorded here. Future quantization, evaluation, training, growth, and attribution work is tracked in `CurrentPlan_2.md` |
-| Pass 3: `CurrentPlan_2.md` housekeeping + `.a12` header reader + weight inspector | [Done] | Record-cap bump, superseded-group-file deletion, header-only reader, single-token decode, `ModelWeightInspector` (exact AVX2 top-K plus F6 two-stage fallback, tensor/LoRA summaries, projection norms), and a store-reader leak fix. Group-32 provenance was resolved 2026-12-04 (payload-hash semantics; see `CurrentPlan_2.md` P1) |
-| Pass 4: `.a12` vocabulary & BPE merge importer | [Partial] | `A12VocabImporter`/`A12DeterministicIds` import tokens, canonical symbols, and ranked merge links with batching and idempotency; 4 synthetic import tests. Desktop triggers are done in Pass 7; the CLI trigger remains |
+| Pass 3: `CurrentPlan_2.md` housekeeping + `.a12` header reader + weight inspector | [Done] | Record-cap bump, superseded-group-file deletion, header-only reader, single-token decode, `ModelWeightInspector` (exact AVX2 top-K plus F6 two-stage fallback, tensor/LoRA summaries, projection norms), and a store-reader leak fix. Group-32 provenance was resolved 2026-12-04 (payload-hash semantics; see the archived P1 entry below) |
+| Pass 4: `.a12` vocabulary & BPE merge importer | [Done] | `A12VocabImporter`/`A12DeterministicIds` import tokens, canonical symbols, and ranked merge links with batching and idempotency; synthetic import tests. Desktop triggers are in Pass 7; the CLI trigger, auto-chaining, and GCIDE cross-link UI are in Passes 33/34 |
 | Pass 5: GCIDE to `.a12` lexical cross-linker | [Done] | `GcideA12CrossLinker` wires exact (`lexicon_match:exact`, weight 1.0), case/leading-space variant (`lexicon_match:variant`, weight 0.95), and subword `tokenizes_to:<index>` `PartOf` links with deterministic import provenance, batching, and idempotency; 3 synthetic cross-link tests. Default suite 467 passed / scale 469 |
 | Pass 6: imported-label path exclusions (C2) | [Done] | Best-path search and pure path selection/scoring default-exclude `bpe_merge:`, `lexicon_match:`, and `tokenizes_to:` labels; explicit empty-prefix option opts in. Graph links remain stored/renderable. Default suite 468 passed / scale 470 |
-| Pass 7: Desktop `.a12` graph-import actions and auto-sync | [Partial] | Workbench Tab 3 + ToolsWindow actions reuse loaded model metadata, support progress/cancellation, and require a mutable graph. Tab 3 auto-sync is opt-in and session-scoped. The CLI trigger and GCIDE cross-link UI/auto-chaining remain; the GCIDE importer now exists (Passes 27/29), so only the wiring is open. Desktop suite 58 passed |
+| Pass 7: Desktop `.a12` graph-import actions and auto-sync | [Done] | Workbench Tab 3 + ToolsWindow actions reuse loaded model metadata, support progress/cancellation, and require a mutable graph. Tab 3 auto-sync is opt-in and session-scoped. The CLI triggers, import auto-chaining, and GCIDE cross-link UI were completed in Passes 33/34 |
 | Pass 8: Visualizer view modes and tensor projection | [Partial] | Four view choices; Mode 1 hides structural/BPE edges, Mode 2 projects loaded tensor/layer statistics as virtual nodes, Mode 3 filters to Model tokens/BPE links. Selected-token top-K AVX2 projections are implemented; cluster focus/sphere navigation follows in Pass 9. Desktop suite 63 passed |
-| Pass 9: primary/persisted cluster focus | [Partial] | Focus dropdown, primary and persisted A12 wire-sphere rendering/picking, 500–15,000 reveal budget (B21 default 2,000), return-to-overview, and eased focus framing. Macro landmarks follow in Pass 14; GCIDE partitions remain. Desktop suite 64 passed |
+| Pass 9: primary/persisted cluster focus | [Partial] | Focus dropdown, primary and persisted A12 wire-sphere rendering/picking, 500–15,000 reveal budget (B21 default 2,000), return-to-overview, and eased focus framing. Macro landmarks were added in Pass 14; GCIDE partitions were added in Pass 40. Desktop suite 64 passed |
 | Pass 10: minimum-weight Visualizer filter | [Done] | Added a `[0,1]` threshold for non-structural, non-staged visible links; stored graph state/totals are unchanged. Desktop suite 62 passed |
 | Pass 11: selected-token Top-K similarity projection | [Partial] | Reuses the loaded `ModelWeightInspector` in Modes 1/3; maps snapshot Model words to token IDs, draws view-only cosine beams and virtual nodes for neighbors outside the snapshot. Top-K is 1–32. Desktop suite 63 passed |
-| Pass 12: persisted A12 sub-cluster partitions | [Partial] | Versioned trailing `NodePresentations` field stores deterministic byte/special ID bands and subword initials; Visualizer renders/picks bounded wire spheres and filters/reveals persisted members. The macro overview follows in Pass 14; GCIDE partitions remain. Desktop suite 64; smoke 470 |
+| Pass 12: persisted A12 sub-cluster partitions | [Partial] | Versioned trailing `NodePresentations` field stores deterministic byte/special ID bands and subword initials; Visualizer renders/picks bounded wire spheres and filters/reveals persisted members. The macro overview was added in Pass 14; GCIDE partitions were added in Pass 40. Desktop suite 64; smoke 470 |
 | Pass 13: eased camera framing | [Partial] | Frame-to-selection/overview now interpolates over 0.4 seconds; direct navigation interrupts and Reset Camera is immediate. Desktop suite 64 passed |
 | Pass 14: macro overview badges and aggregates | [Partial] | Up to 64 loaded-bucket badges/counts, 32 top-weighted landmark halos, and 256 canonical inter-bucket link beams; overview-only, overlay-gated. Full-store coverage remains. Desktop suite 65 passed |
 | Pass 15: Mode 1 virtual layer hubs | [Partial] | On-demand virtual layer-stack + per-layer hubs from loaded `TensorStatistics`; deterministic IDs, no graph/store mutation. Selected-token norm attribution is separately implemented; a bounded eight-token cluster sample follows in Pass 19, while full-cluster attribution remains. Desktop suite 68 passed |
-| Pass 16: Mode 2 A12 vocabulary-cluster links | [Partial] | Up to 64 persisted `PartOfSpeech.Model` clusters are represented as virtual hubs linked from `token_embd`; filterable in the tensor view. GCIDE and broader attribution remain. Desktop suite 66 passed |
+| Pass 16: Mode 2 A12 vocabulary-cluster links | [Partial] | Up to 64 persisted `PartOfSpeech.Model` clusters are represented as virtual hubs linked from `token_embd`; filterable in the tensor view. GCIDE clusters are parsed and persisted (Pass 40); broader tensor attribution and full-store scale remain. Desktop suite 66 passed |
 | Pass 17: bounded cluster-wide Top-K | [Partial] | Queries at most eight deterministic Model tokens in the loaded overview/focus and combines filtered view-only results. Full-cluster latency/coverage is unmeasured. Desktop suite 67 passed |
 | Pass 18: selected-token layer attribution | [Partial] | Aggregates measured projection norms per layer into normalized Mode 1 links to virtual hubs; synthetic ViewModel and tiny two-layer service integration pass. Full-model latency/interpretation remains unmeasured. Desktop suite 70 passed |
 | Pass 19: bounded cluster-to-layer attribution sample | [Partial] | Queries `ProjectionNorms` for at most 8 visible Model tokens in deterministic order; up to 256 filtered view-only links. Full-cluster coverage/performance remains open. Desktop suite 69 passed |
@@ -90,21 +91,21 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 | Pass 21: Mode 2 tensor inspector detail | [Done] | Selected tensor summary includes kind/shape, parameters/payload, RMS, explicit Group-32 scale statistics, and LoRA factor norms/state. Desktop suite 70 passed |
 | Pass 22: one-hop-at-a-time transitive neighbor reveal | [Partial] | Explicit next-hop action expands the current frontier; direct+transitive nodes share the 32-neighbor loaded-snapshot cap. Desktop suite 73 passed |
 | Pass 23: Mode 3 transitive BPE-chain verification | [Done] | Synthetic chain verifies one-hop progression remains Model-token/BPE-only and blocks semantic/lexical leakage. Desktop suite 73 passed |
-| Pass 24: pre-import GCIDE/A12 overlap report | [Partial] | Non-mutating `AnalyzeOverlap` reports exact/variant/multi-subword and word-shape counts; bounded manifest integration follows in Pass 29, while full-corpus counts remain blocked. Smoke suite 471 passed |
-| Pass 25: Step 6.4 GCIDE POS mapper | [Partial] | Maps the planned aliases/compounds to `PartOfSpeech`, retains raw code and recognition state; bounded importer trust/manifest integration follows in Passes 27/29, while full-corpus counts remain blocked. Smoke suite 472 passed |
-| Pass 26: Step 6.4 GCIDE XML entry parser | [Partial] | Parses synthetic well-formed entry XML for `ent`/`hw`, POS and cleaned definitions; actual CIDE dialect traversal is verified in Pass 29, while full manifest counts remain. Smoke suite 473 passed |
-| Pass 27: bounded GCIDE import/manifest pipeline | [Partial] | Applies C4 POS gating, persists definitions, source/group provenance, and resumable atomic checkpoints; full-corpus batching remains. Smoke suite 474 passed |
+| Pass 24: pre-import GCIDE/A12 overlap report | [Done] | Non-mutating `AnalyzeOverlap` reports exact/variant/multi-subword and word-shape counts; the full import manifest records 131,576 headwords (9,316 exact, 15,298 variant, 102,504 unmatched/multi-subword, 4,458 multi-word) in Pass 39 |
+| Pass 25: Step 6.4 GCIDE POS mapper | [Done] | Maps the planned aliases/compounds to `PartOfSpeech`, retains raw code and recognition state; importer integration is in Passes 27/29, and the full manifest records 221 raw-to-mapped rows and 6,750 unknown-POS headwords (Pass 39) |
+| Pass 26: Step 6.4 GCIDE XML entry parser | [Done] | Parses synthetic well-formed entry XML for `ent`/`hw`, POS and cleaned definitions; actual CIDE dialect traversal and the full manifest counts were verified in Pass 39 |
+| Pass 27: bounded GCIDE import/manifest pipeline | [Done] | Applies C4 POS gating, persists definitions, source/group provenance, and resumable atomic checkpoints; the full-corpus import and verification completed in Pass 39 |
 | Pass 28: Step 3.6 outcome-feedback persistence | [Partial] | Small synthetic graph applies feedback and verifies exact link-weight, LinkCost, and path-score save/reload equality; real-model run remains open. Smoke suite 475 passed / scale 477 |
-| Pass 29: actual GCIDE corpus reader, bounded sample, and A12 payload provenance | [Partial] | Full CIDE 0.54 reader scan and 10k seed-42 sample ran; A12 payload matched the pinned `WeightFile.FileSha256` (P1 resolved). Preliminary projection exceeds 12 GiB; corrected measurement/full import remain blocked. At the time: 476 default / 478 scale-gate. |
+| Pass 29: actual GCIDE corpus reader, bounded sample, and A12 payload provenance | [Done] | Full CIDE 0.54 reader scan and 10k seed-42 sample ran; A12 payload matched the pinned `WeightFile.FileSha256` (P1 resolved). The corrected gate and full import completed in Pass 39 |
 | Pass 30: greedy decoding, prompt-template registry, shared tool instruction, StageTrustedText, shared Normalize | [Partial] | B27 temperature-0 argmax; `PromptTemplates` registry (paper/word/math/physics/chat with version/hash/tools); core-owned tool instruction used by Desktop; `PartOfSpeech.Text` + atomic/idempotent `StageTrustedText`; `Normalize` moved to shared core source. C9 harness/QualityGate and the C12 real-model run remain. Current suites: 490 default / 492 scale-gate |
 | Pass 31: incremental dequantized-fp32 reference (Step 1) | [Done] | `tools/Shared/IncrementalReference.cs` with prefix-KV replay, per-row dequantization through `Kernels.DotRowAvx2`, and a full-sequence validation path. Real-file Test B worst relative error 2.46e-5; full-forward Test A over lengths 1..64 worst 6.36e-6; reference 2.205 tok/s vs runtime 5.041 tok/s. Current suites: 493 default / 495 scale-gate |
 | Pass 32: C9 QualityGate harness and real-model pilots | [Partial] | `tools/QualityGate` selects a deterministic held-out 200-item manifest, runs runtime int8 and the dequantized reference with greedy decoding, scores all answer types, computes Wilson intervals/McNemar, and writes transcripts plus gate/category JSON. `--mode category` runs paired paper/category templates with the allowlisted tool loop. Real-model pilots pass the pipeline; the full gate and category runs remain. Current suites: 496 default / 498 scale-gate |
-| Pass 33: Step 7 CLI/import triggers and auto-chaining | [Partial] | Public `A12ImportFacade`/`GcideA12CrossLinkFacade` open, import, cross-link, and save a checkpoint; CLI triggers are `GcideImport --import-a12-vocab` and `--cross-link-gcide`. A12 import auto-chains when a GCIDE source is present, and the GCIDE pipeline has an `autoCrossLink` hook for the full import. Desktop trigger added in Pass 34. Current suites: 497 default / 499 scale-gate |
+| Pass 33: Step 7 CLI/import triggers and auto-chaining | [Done] | Public `A12ImportFacade`/`GcideA12CrossLinkFacade` open, import, cross-link, and save a checkpoint; CLI triggers are `GcideImport --import-a12-vocab` and `--cross-link-gcide`. A12 import auto-chains when a GCIDE source is present, and the GCIDE pipeline has an `autoCrossLink` hook for the full import. Desktop trigger added in Pass 34. Current suites: 497 default / 499 scale-gate |
 | Pass 34: Desktop C9 template dropdown and GCIDE cross-link action | [Done] | RC run options record the selected `PromptTemplates` id; the NlpWorkbench Tab 3 ComboBox exposes the registry. ToolsWindow/ToolsViewModel add a "Cross-link GCIDE" command backed by `ICoreEngineService.CrossLinkGcideVocabularyAsync`. Desktop projects compile; Desktop tests could not run on WSL. Current suites: 497 default / 499 scale-gate |
 | Pass 35: C10 reference backward and gradient check | [Done] | `OPEN-LRD/Reasoning/Training/` adds fp64 `TrainingMath`, `LoraParameters`, and `TrainingModel`; int8 base weights stay frozen and Q/V/O/down LoRA gradients are produced. `C10GradientTests` checks every block and the full loss with central differences; zero-adapter logits match `Decoder`. Current suites: 504 default / 506 scale-gate |
 | Pass 36: C10 training data and AdamW | [Done] | `tools/TrainingData` builds the joined non-holdout manifest (113,753 items; SHA-256 `1bc521c7...`). `AdamW` implements decoupled weight decay plus moment checkpoint/restore; `C10OptimizerTests` covers the closed-form first step, convergence, and restoration. LR sweep, cost measurement, trainer, and evaluation remain. Current suites: 507 default / 509 scale-gate |
-| Pass 37: C10 forward-only cost measurement | [Partial] | `tools/TrainingMeasure` measured the real int8 base: 512 at 268.7 s / 1.905 tok/s / 116.7 MB forward delta; 2048 at 1699.2 s / 1.205 tok/s / 519.5 MB. The fp64 reference activation cache is too large for a 512 training step, so the checkpointed path and per-step memory remain. Current suites: 507 default / 509 scale-gate |
-| Pass 38: C10 checkpointed backward and step probe | [Partial] | `TrainingModel(checkpointed: true)` stores only layer boundaries and recomputes one layer in backward; full-cache and checkpointed loss/logits/gradients are identical. `tools/TrainingMeasure --train` measured a rank-16 32-token step at 420 s (140 s forward, 14.9 MB delta). The fp64 path is too slow for 512/2048 steps; optimized kernels remain. Current suites: 508 default / 510 scale-gate |
+| Pass 37: C10 forward-only cost measurement | [Partial] | `tools/TrainingMeasure` measured the real int8 base: 512 at 268.7 s / 1.905 tok/s / 116.7 MB forward delta; 2048 at 1699.2 s / 1.205 tok/s / 519.5 MB. The checkpointed path was added in Pass 38; real 512/2048 step measurements remain. Current suites: 507 default / 509 scale-gate |
+| Pass 38: C10 checkpointed backward and step probe | [Partial] | `TrainingModel(checkpointed: true)` stores only layer boundaries and recomputes one layer in backward; full-cache and checkpointed loss/logits/gradients are identical. `tools/TrainingMeasure --train` measured a rank-16 32-token step at 420 s (140 s forward, 14.9 MB delta). The hot loops were optimized in Pass 45; real 512/2048 step measurements remain. Current suites: 508 default / 510 scale-gate |
 | Pass 39: Full GCIDE import and verification | [Done] | Corrected 10k gate passes at 9.61 GiB; 40k cross-check 9.05 GiB. Full import into `.Storage`: 124,826 trusted headwords, 126,543 words, 1,569 sentences, 1,712,714 definitions, 125 groups, 690.8 MB store, 9.38 GiB peak. Paged reopen and installed-store verification passed. Current suites: 508 default / 510 scale-gate |
 | Pass 40: GCIDE cluster partitions | [Done] | GCIDE words persist `gcide:pos:<pos>` and multi-word sentences `gcide:initial:<letter>`. In-place backfill updated 128,112 node presentations (126,543 words, 1,569 sentences) in 66.7 s at ~759 MB peak; post-backfill verify passed. Current suites: 508 default / 510 scale-gate |
 | Pass 41: Full-store cluster counts | [Done] | `GetPersistedClusterCounts()` streams the presentation partition and counts cluster keys. Truncated Visualizer snapshots report full-store node/link totals plus clustered-node/cluster-key counts and top three keys. Desktop test added; smoke unchanged at 508/510 |
@@ -116,6 +117,8 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 | Pass 47: Window lifecycle hardening | [Done] | Window close disposes the ViewModel and unsubscribes service/inspector handlers for Tools, Visualizer, and Workbench; prevents stale large Visualizer collections after repeated open/close. Current suites: 510 default / 512 scale-gate |
 | Pass 48: Visualizer initial-load progress | [Done] | Busy overlay shows an indeterminate progress bar, live snapshot status, and a large-store note while the initial graph/snapshot is built. Current suites: 510 default / 512 scale-gate |
 | Pass 49: Visualizer camera framing | [Done] | Overview framing includes virtual sphere bounds and backs off to 2.8×; focused framing includes the selected bucket sphere rather than cropping it. Current suites: 510 default / 512 scale-gate |
+| Pass 50: remediation scope R-1 to R-18 | [Done] | Checkpoint overwrite protection, isolated graph-backed cores, skill `graphDir`/custom-law rejection, and allowlisted expression calls with explicit limits. Current suites: 519 default / 521 scale-gate |
+| Pass 51: Step 9 trust path | [Done] | Read/stage/edit/trust dictionary tools; fail-closed policy and per-run gate; two-model consensus with distinct families, score threshold, conflict quarantine, quotas, stale checks, audit log, operator fallback, provenance attachment, retries, and Desktop toggles. Automated suites: 548 default / 550 scale-gate; manual live OpenCode/UI run remains |
 | Phase 5: tests | [Done] | Baseline 412 passed / scale 414; final default 436 passed / scale 438. Full-budget real-model opt-in also passed (combined suite 438 passed) |
 | Phase 6: answer promotion | [Deferred] | Design not settled |
 
@@ -136,7 +139,7 @@ First slice of `CurrentPlan_2.md`: the F1 housekeeping quick wins plus the Step 
 
 At the end of Pass 3, remaining in Step 7: the `.a12` vocabulary/BPE importer (7.2), the GCIDE cross-linker (7.3), and the import/cross-link round-trip tests in 7.4.
 
-## Pass 4: `.a12` vocabulary & BPE merge importer (2026-12-03) [Partial]
+## Pass 4: `.a12` vocabulary & BPE merge importer (2026-12-03) [Done]
 
 Second slice of `CurrentPlan_2.md`: Step 7.2's core importer and Step 7.4's synthetic import/persistence tests. Verified with the full smoke suite (464 passed, 0 failed), `--scale-gate` (466 passed, 0 failed), and Debug/Release solution builds (0 warnings, 0 errors).
 
@@ -147,7 +150,7 @@ Second slice of `CurrentPlan_2.md`: Step 7.2's core importer and Step 7.4's synt
 | Step 7.2.2: one trusted `PartOfSpeech.Model` word per token with ordered symbol sequence | [Done] | `A12VocabImporter.Import`; token descriptions via `DescribeToken` |
 | Step 7.2.3: two directed `PartOf` links per merge with rank label and clamped rank confidence | [Done] | `A12VocabImporter.AddMergeLink` |
 | Step 7.2.4: batching, `CancellationToken`, `IProgress`, single presentation recalculation, idempotent re-import | [Done] | `A12VocabImporter.Import` |
-| Step 7.2.4: Desktop/CLI import actions and auto-sync toggle | [Not started] | Waits on the Desktop/CLI integration pass |
+| Step 7.2.4: Desktop/CLI import actions and auto-sync toggle | [Done] | Desktop actions and session auto-sync in Pass 7; CLI trigger and auto-chaining in Pass 33 |
 | Step 7.4: synthetic vocabulary/BPE import, idempotency, token-description, and v4 store round-trip tests | [Done] | `OPEN-LRD.SmokeTests/A12VocabImporterTests.cs`; registered in `Program.cs` |
 | Step 7.3: deterministic GCIDE ↔ `.a12` cross-linker | [Done] | `Gcide_Importer/GcideA12CrossLinker.cs`; see Pass 5 |
 
@@ -163,7 +166,7 @@ Third slice of `CurrentPlan_2.md`: Step 7.3's explicit cross-linker plus the 7.4
 | Step 7.3.3: unmatched single-word headwords encoded; each token wired `PartOf` weight `1/subwordCount`, label `tokenizes_to:<index>` | [Done] | `GcideA12CrossLinker.AddSubwordLink` |
 | Step 7.3: deterministic import provenance (`UnixEpoch`, author) and idempotent re-run | [Done] | `NodeLinkProvenance.CreateForLink` in the cross-linker |
 | Step 7.3: batching, `CancellationToken`, `IProgress`, single presentation recalculation | [Done] | `GcideA12CrossLinker.CrossLink` |
-| Step 7.3: automatic chaining at the end of either import and Desktop/CLI trigger | [Deferred] | Explicit invocation only for now; waits on the integration pass |
+| Step 7.3: automatic chaining at the end of either import and Desktop/CLI trigger | [Done] | CLI triggers and A12 auto-chaining in Pass 33; GCIDE-import auto-chain enabled with the full import in Pass 39; Desktop UI trigger in Pass 34 |
 | Step 7.4: exact/variant/subword, idempotency, and v4 store round-trip cross-link tests | [Done] | `OPEN-LRD.SmokeTests/GcideA12CrossLinkerTests.cs`; registered in `Program.cs` |
 
 At the end of Pass 5, remaining in Step 7: the 7.2 Desktop/CLI import triggers and auto-sync toggle, the 7.3 automatic chaining, and checklist C2 (default-exclude `bpe_merge:`, `lexicon_match:`, and `tokenizes_to:` labels from best-path search and `LinkPathSelection.Score`).
@@ -181,7 +184,7 @@ Implemented checklist C2 from `CurrentPlan_2.md`. Default search and scoring now
 
 Remaining Step 7 work is the 7.2 Desktop/CLI import triggers and auto-sync toggle, plus automatic 7.3 cross-link chaining.
 
-## Pass 7: Desktop `.a12` graph-import actions and auto-sync (2026-12-03) [Partial]
+## Pass 7: Desktop `.a12` graph-import actions and auto-sync (2026-12-03) [Done]
 
 Added explicit vocabulary/BPE merge import actions to Workbench Tab 3 and the ToolsWindow. The service reuses the loaded model's vocabulary, checksum, and source filename instead of rescanning the large `.a12` weights file. Both actions require a mutable in-memory graph, support progress/cancellation, and report added/reused token and link counts. Tab 3 also has an opt-in auto-sync checkbox, default off and session-scoped; persistence is not implemented. Verified with the full default smoke suite (468 passed, 0 failed), `--scale-gate` (470 passed, 0 failed), the Desktop runner (58 passed, 0 failed), and Debug/Release solution builds (0 warnings, 0 errors).
 
@@ -194,8 +197,8 @@ The tiny `.a12` integration fixture imports 300 tokens, observes progress, and c
 | ToolsWindow import/cancel commands and progress/result status | [Done] | `ViewModels/Tools/ToolsViewModel.cs`, `Views/ToolsWindow.xaml` |
 | Workbench and ToolsViewModel command gating/result tests, including auto-sync cases | [Done] | `Tests/WorkbenchViewModelTests.cs`, `Tests/ToolsViewModelTests.cs` |
 | Tiny `.a12` service integration: import progress, token graph membership, idempotency | [Done] | `Tests/CoreEngineServiceIntegrationTests.cs` |
-| CLI import trigger | [Deferred] | No general CLI graph-import host; requires choosing an entry point and store/persistence behavior |
-| Persistent auto-sync preference | [Deferred] | Current checkbox is session-scoped; persistence behavior is unspecified |
+| CLI import trigger | [Done] | `GcideImport --import-a12-vocab` and `--cross-link-gcide` in Pass 33 |
+| Persistent auto-sync preference | [Deferred] | The checkbox remains session-scoped by design; tracked as unscheduled in `CurrentPlan_2.md` |
 
 ## Pass 8: Visualizer view modes and tensor projection (2026-12-03) [Partial]
 
@@ -232,7 +235,7 @@ Added cluster navigation using existing primary layout buckets and persisted A12
 | Return to Overview button and Backspace command binding | [Done] | `ReturnToOverviewCommand`, `Views/VisualizerWindow.xaml` |
 | Primary layout bucket and persisted sub-cluster sphere rendering/raycast command wiring | [Done] | `Graph3DControl.RebuildLayoutOverlay`, sphere hit-distance selection, `FocusClusterCommand` |
 | Synthetic bounded focus and STA primary/sub-cluster sphere-pick tests | [Done] | `Tests/VisualizerViewModelTests.cs`, `Tests/WindowLifecycleTests.cs` |
-| GCIDE sub-cluster keys, macro overview spheres/badges, and cross-cluster neighbor links | [Not started] | GCIDE importer and remaining Step 8 cluster rendering |
+| GCIDE sub-cluster keys, macro overview spheres/badges, and cross-cluster neighbor links | [Done] | GCIDE keys in Pass 40; macro badges in Pass 14; cross-cluster reveal in Passes 20/22 |
 
 ## Pass 10: minimum-weight Visualizer filter (2026-12-03) [Done]
 
@@ -251,7 +254,7 @@ Verified with the Desktop runner (**63 passed, 0 failed**), default smoke (**468
 | Expose token IDs in Model-POS snapshot nodes and query loaded inspector neighbors | [Done] | `VisualizerNodeDto.ModelTokenId`, `CoreEngineService.GetLoadedModelTokenSimilaritiesAsync` |
 | Top-K 1–32 control and on-demand semantic/token mode projection | [Done] | `VisualizerViewModel.TopKNeighbors`, `ProjectTokenSimilaritiesCommand`, `VisualizerWindow.xaml` |
 | View-only similarity nodes/links with threshold filtering | [Done] | `VisualizerViewModel.BuildTokenSimilarityProjection` |
-| Full-model profile, cluster-wide projection, and per-frame prevention benchmark | [Not started] | Current behavior is explicitly on-demand per selected token |
+| Full-model profile, cluster-wide projection, and per-frame prevention benchmark | [Open] | Projection stays on-demand; full-scale coverage/performance is tracked in `CurrentPlan_2.md` |
 
 ## Pass 12: persisted A12 sub-cluster partitions (2026-12-03) [Partial]
 
@@ -307,7 +310,7 @@ Verified with the Desktop runner (**66 passed, 0 failed**) and Debug/Release sol
 | Request loaded tensor statistics and project layer 0–31 virtual hubs in Mode 1 | [Done] | `ProjectLayerHubsCommand`, `CoreEngineService.GetLoadedModelTensorStatisticsAsync` |
 | Render stable stack/layer nodes and containment links without graph mutation | [Done] | `VisualizerViewModel.BuildLayerHubProjection`, virtual DTOs |
 | Synthetic tests for groups, repeatability, focus and view-mode filtering | [Done] | `Tests/VisualizerViewModelTests.cs` |
-| Token-to-layer attribution and full-model latency profile | [Not started] | Needs a model attribution contract/data source and real-model measurement |
+| Token-to-layer attribution and full-model latency profile | [Open] | Selected-token attribution landed in Pass 18; full-model latency is tracked in `CurrentPlan_2.md` |
 
 ## Pass 16: Mode 2 A12 vocabulary-cluster links (2026-12-04) [Partial]
 
@@ -320,7 +323,7 @@ Verified with the Desktop runner (**66 passed, 0 failed**) and Debug/Release sol
 | Group persisted Model-POS snapshot nodes by cluster key and create bounded virtual hubs | [Done] | `VisualizerViewModel.BuildTensorVocabularyClusterProjection` |
 | Link vocabulary embedding tensor to each hub with deterministic view-only edges | [Done] | `tensorVocabularyLinks`, `token_embd` connector label |
 | Cap hubs/links and verify filtering without graph mutation | [Done] | 64 hub cap; `Tests/VisualizerViewModelTests.cs` |
-| GCIDE hubs and non-embedding tensor-to-cluster attribution | [Not started] | GCIDE importer and a model attribution data source are unavailable |
+| GCIDE hubs and non-embedding tensor-to-cluster attribution | [Partial] | GCIDE clusters are persisted (Pass 40); broader tensor-to-cluster attribution is tracked in `CurrentPlan_2.md` |
 
 ## Pass 17: bounded cluster-wide Top-K projection (2026-12-04) [Partial]
 
@@ -333,7 +336,7 @@ Verified with the Desktop runner (**67 passed, 0 failed**) and Debug/Release sol
 | Select at most 8 visible persisted Model-token seeds in overview/focus | [Done] | `VisualizerViewModel.ProjectClusterSimilaritiesAsync` |
 | Combine per-seed top-K results into bounded, deduplicated view-only nodes/links | [Done] | `BuildTokenSimilarityProjections`, max 8 × Top-K 32 |
 | Respect focus scope and minimum-cosine filtering | [Done] | Candidate selection and `ApplyFilters` |
-| Full-vocabulary/all-cluster coverage, real-artifact latency and cancellation profiling | [Not started] | Requires the pinned real model and performance run |
+| Full-vocabulary/all-cluster coverage, real-artifact latency and cancellation profiling | [Open] | Tracked in `CurrentPlan_2.md` Step 8 |
 
 ## Pass 18: selected-token Mode 1 layer attribution (2026-12-04) [Partial]
 
@@ -359,7 +362,7 @@ Verified with the Desktop runner (**69 passed, 0 failed**) and Debug solution bu
 | Select at most 8 visible persisted Model tokens in overview/focus | [Done] | `ProjectClusterLayerAttributionAsync` |
 | Query per-token norms and build bounded links to virtual layers | [Done] | `GetLoadedModelTokenProjectionNormsAsync`, `CreateTokenLayerAttributionLinks` |
 | Test sample cap, deterministic focus selection, and minimum-weight filtering | [Done] | `Tests/VisualizerViewModelTests.cs` |
-| All-token cluster attribution, real-model latency and interpretability review | [Not started] | Requires the pinned model and measurement/review |
+| All-token cluster attribution, real-model latency and interpretability review | [Open] | Bounded sample raised to 64 tokens in Pass 42; full coverage is tracked in `CurrentPlan_2.md` |
 
 ## Pass 20: inspected cross-cluster neighbor reveal (2026-12-04) [Partial]
 
@@ -371,7 +374,7 @@ Verified with the Desktop runner (**70 passed, 0 failed**) and Debug solution bu
 |---|---|---|
 | Reveal bounded cross-cluster neighbors for an inspected in-scope node | [Done] | `EnsureInspectedCrossClusterRevealState`, `ApplyFilters` |
 | Preserve threshold/current-mode behavior and exclude unrelated remote links | [Done] | candidate filtering and cross-scope link guard |
-| Full-store expansion and real-scale profiling | [Not started] | Requires larger-snapshot/performance work |
+| Full-store expansion and real-scale profiling | [Open] | Tracked in `CurrentPlan_2.md` Step 8 |
 
 ## Pass 21: Mode 2 tensor inspector detail (2026-12-04) [Done]
 
@@ -395,7 +398,7 @@ Verified with the Desktop runner (**73 passed, 0 failed**) and Debug solution bu
 |---|---|---|
 | Explicit next-hop command and visible frontier progression | [Done] | `RevealNextCrossClusterHopCommand`, `RevealNextCrossClusterHop` |
 | Shared direct/transitive cap and cycle/duplicate suppression | [Done] | `MaximumInspectedCrossClusterNeighbors`, reveal-state sets |
-| Full-store traversal and real-model performance | [Not started] | Requires a larger artifact/snapshot and performance run |
+| Full-store traversal and real-model performance | [Open] | Tracked in `CurrentPlan_2.md` Step 8 |
 
 ## Pass 23: Mode 3 transitive BPE-chain verification (2026-12-04) [Done]
 
@@ -406,7 +409,7 @@ Added a synthetic BPE-chain test proving the one-hop transitive reveal remains M
 | One-hop progression reveals only the next Model/BPE token | [Done] | `Tests/VisualizerViewModelTests.cs` |
 | Block semantic/lexical leakage during Mode 3 traversal | [Done] | Mode 3 transitive reveal test |
 
-## Pass 24: pre-import GCIDE/A12 overlap report (2026-12-04) [Partial]
+## Pass 24: pre-import GCIDE/A12 overlap report (2026-12-04) [Done; full counts in Pass 39]
 
 Added `GcideA12CrossLinker.AnalyzeOverlap`, a cancellable non-mutating pass that indexes usable decoded `.a12` token surfaces and reports exact matches, case/leading-space variants, unmatched single-word headwords, multi-subword single words, multi-word headwords, empty records, and index size. The same deterministic lookup and tokenizer rules are used by the existing cross-link pass; no GCIDE corpus data or attribution was fabricated.
 
@@ -416,9 +419,9 @@ Verified by a synthetic smoke test for counts, repeatability, and pre-cancel beh
 |---|---|---|
 | Non-mutating overlap analyzer over supplied headwords | [Done] | `GcideA12CrossLinker.AnalyzeOverlap` |
 | Synthetic exact/variant/subword/multiword/empty/cancellation coverage | [Done] | `GcideA12CrossLinkerTests.AnalyzeOverlapReportsCounts` |
-| Full GCIDE corpus scan and manifest persistence | [Done for bounded sample] | Pass 29 adds the corpus reader and manifest; full-corpus accounting remains blocked by the 12 GiB gate |
+| Full GCIDE corpus scan and manifest persistence | [Done] | Pass 29 added the corpus reader; the full-corpus counts and manifest were recorded in Pass 39 |
 
-## Pass 25: Step 6.4 GCIDE part-of-speech mapper (2026-12-04) [Partial]
+## Pass 25: Step 6.4 GCIDE part-of-speech mapper (2026-12-04) [Done; full counts in Pass 39]
 
 Added `GcidePartOfSpeechMapper.Map` for the aliases listed in Step 6.4. Matching trims and ignores case; compound values use the first recognized `&` component, with exact listed compound aliases as fallback. The result retains the raw POS value, matched code, mapped enum, and recognition state. Unsupported or absent POS maps to `PartOfSpeech.Unknown` with `IsRecognized=false`; this utility does not itself trust/import words or produce a corpus manifest.
 
@@ -428,9 +431,9 @@ Verified by synthetic smoke tests covering all listed aliases, compound preceden
 |---|---|---|
 | Map explicit GCIDE aliases to `PartOfSpeech` | [Done] | `GcidePartOfSpeechMapper.Map` |
 | Preserve raw POS and distinguish unknown from recognized values | [Done] | `GcidePartOfSpeechMapping` |
-| Count unknown corpus entries, prevent their trust, and persist the raw-to-mapped manifest | [Done for bounded pipeline] | Passes 27/29; full-corpus counts remain blocked by the 12 GiB gate |
+| Count unknown corpus entries, prevent their trust, and persist the raw-to-mapped manifest | [Done] | Bounded pipeline in Passes 27/29; full-corpus counts were recorded in Pass 39 (221 raw-to-mapped rows, 6,750 unknown-POS headwords) |
 
-## Pass 26: Step 6.4 GCIDE XML entry parser (2026-12-04) [Partial]
+## Pass 26: Step 6.4 GCIDE XML entry parser (2026-12-04) [Done; full corpus in Pass 39]
 
 Added `GcideEntryParser.Parse` for a single well-formed XML entry. It uses every `<ent>` canonical headword, falling back to `<hw>` only when there are no `<ent>` elements; strips only the documented `*` and `"` pronunciation markers from fallback text; carries the POS mapper result; and associates the entry's cleaned definitions with each headword through the parsed entry result. Definition extraction includes nested `<as>` content, ignores comments, excludes the specified quotation/example/source/pronunciation/etymology/field/POS tags, and normalizes whitespace.
 
@@ -440,9 +443,9 @@ Synthetic smoke tests cover multi-headword entries, the fallback markers and hyp
 |---|---|---|
 | Parse canonical `<ent>` headwords and documented `<hw>` fallback | [Done] | `GcideEntryParser.Parse` |
 | Extract cleaned definitions with include/exclude markup rules | [Done] | `ExtractDefinitionText`, `AppendIncludedText` |
-| Validate actual GCIDE corpus dialect and connect parser to importer/manifest | [Done for bounded sample] | Pass 29 corpus reader plus Pass 27 pipeline; full-corpus counts remain blocked by the 12 GiB gate |
+| Validate actual GCIDE corpus dialect and connect parser to importer/manifest | [Done] | Pass 29 corpus reader plus Pass 27 pipeline; the full-corpus import and manifest completed in Pass 39 |
 
-## Pass 27: synthetic GCIDE import and manifest pipeline (2026-12-04) [Partial]
+## Pass 27: synthetic GCIDE import and manifest pipeline (2026-12-04) [Done; full import in Pass 39]
 
 Added the bounded `GcideImportPipeline.Run` for parsed entries. It creates a deterministic shared GCIDE sense and per-headword usages, stores definitions, adds a deterministic `GCIDE 0.54` SourceBox and per-batch GroupBoxes for sentence records, then writes atomic store checkpoints plus a validated sidecar cursor. Resume validates source/A12 hashes, entry count, batch size, and cursor. The manifest includes raw-to-mapped POS counts and overlap across all parsed headwords. The pipeline now retains unknown-POS definitions/usages and symbols while still skipping their words/sentences, per accepted decision C4. A cancellation/resume fixture test verifies the durable boundary and idempotent re-run.
 
@@ -453,7 +456,7 @@ Verified by synthetic smoke tests that check trust gating, constituent words/sen
 | Import supplied parsed entries with POS trust gating and definitions | [Done for bounded path] | `GcideImportPipeline.Run` |
 | Add SourceBox and per-batch GroupBox provenance for sentence records | [Done for fixture path] | `EnsureSource`, `EnsureBatchGroup` |
 | Write overlap/POS/definition counts and resume cursor to atomic JSON; checkpoint each batch | [Done for bounded path] | `GcideImportManifest`, `WriteManifestAtomically`, `ReadCheckpointCursor` |
-| Production full-corpus batch import, one-word GroupBox membership design, and accepted 12 GB measurement gate | [Not started] | Current 10k projection is preliminary and over the limit; full import must not run |
+| Production full-corpus batch import, one-word GroupBox membership design, and accepted 12 GB measurement gate | [Done] | Corrected 10k gate and full import completed in Pass 39 |
 
 ## Pass 28: Step 3.6 outcome-feedback persistence smoke test (2026-12-04) [Partial]
 
@@ -464,9 +467,9 @@ Verified in the default smoke suite (**475 passed, 0 failed**) and `--scale-gate
 | Item | Status | Where |
 |---|---|---|
 | Apply feedback and round-trip adjusted weight/penalty/path score | [Done] | `CoreDiskStreamingTests.OutcomeFeedbackCheckpointRoundTrip` |
-| Fake-model scoring harness and real L0/L1 C12 runs | [Not started] | Requires the approved evaluation artifacts and real-model run |
+| Fake-model scoring harness and real L0/L1 C12 runs | [Open] | Requires an evaluation harness and the real-model run; tracked in `CurrentPlan_2.md` |
 
-## Pass 29: actual GCIDE corpus reader, bounded sample, and A12 payload check (2026-12-04) [Partial]
+## Pass 29: actual GCIDE corpus reader, bounded sample, and A12 payload check (2026-12-04) [Done; correction in Pass 39]
 
 Added the actual CIDE 0.54 paragraph reader (including nested `<p>`, legacy `br/`, webfont entities, bare ampersands, and Latin-1 fallback), public `GcideImportFacade.RunMemoryGateSample`, the standalone `tools/GcideImport` bounded-sample CLI, and an atomic Step 6.2 report. The full local corpus scan succeeded and enumerated **131,576 raw `<ent>` headwords**. The seed-42 10k sample list hash is `6b18350f75d12a5c648b3b5b7260fc863b5bb78338e11dec36c424c65b11e0ff`; corpus aggregate hash is `586144506110af2500171222c9ba524d39e77bd394a6810153495501f7aadd71`.
 
@@ -498,8 +501,8 @@ Verified in the default smoke suite (**490 passed, 0 failed**) and `--scale-gate
 | Versioned prompt registry and shared tool instruction (B3/B28) | [Done] | `Reasoning/PromptTemplates.cs`, `CoreEngineService` |
 | Trusted problem/answer staging helper (Step 3.0b) | [Done] | `PartOfSpeech.Text`, `LRD_Core.StageTrustedText`, `ConversationCodec.StageTrustedText` |
 | Shared numeric answer scorer | [Done] | `Reasoning/Normalize.cs` |
-| C9 item-set manifest, `tools/QualityGate`, and C9-A/C9-B runs | [Not started] | Step 1 reference is done (Pass 31); the manifest, gate tool, and runs remain |
-| C12 L0/L1 real-model direction run | [Not started] | Needs the real model and a store copy |
+| C9 item-set manifest, `tools/QualityGate`, and C9-A/C9-B runs | [Partial] | Manifest and gate tool completed in Pass 32; the full C9-A/C9-B runs are tracked in `CurrentPlan_2.md` |
+| C12 L0/L1 real-model direction run | [Open] | Harness and runs are tracked in `CurrentPlan_2.md` |
 
 ## Pass 31: Step 1 incremental dequantized-fp32 reference (2026-12-04) [Done]
 
@@ -528,7 +531,7 @@ Added `tools/QualityGate`, the C9-A/C9-B evaluation harness. It is a separate co
 | C9-B paired category report with template-controlled tool loop | [Done] | `category-report.json`, `category-transcripts.jsonl` |
 | Full 200-item C9-A run on the real model | [Not run] | Use `dotnet run --project tools/QualityGate -c Release -- <g32.a12> 20261203 --mode gate` |
 | Full C9-B category run | [Not run] | Add `--mode category`; physics stays deferred (B26) |
-| Desktop category dropdown | [Not started] | `CurrentPlan_2.md` Step 2.2 |
+| Desktop category dropdown | [Done] | Pass 34 |
 
 Pilots on the real Phi-4-mini pair:
 
@@ -539,7 +542,7 @@ Pilots on the real Phi-4-mini pair:
 
 The full gate is intentionally labeled `PILOT` unless 200 items are selected with no context skips. The full run remains pending because the measured reference speed makes it a multi-hour pass; see `Benchmark.md`.
 
-## Pass 33: Step 7 CLI triggers and import auto-chaining (2026-12-04) [Partial]
+## Pass 33: Step 7 CLI triggers and import auto-chaining (2026-12-04) [Done]
 
 Added the command-line import paths and the automatic-chaining plumbing for the `.a12` vocabulary and GCIDE lexical cross-linker.
 
@@ -552,7 +555,7 @@ Added the command-line import paths and the automatic-chaining plumbing for the 
 | CLI GCIDE cross-link trigger | [Done] | `GcideImport --cross-link-gcide --a12 <file> --store <dir>` |
 | A12-import auto-chaining | [Done] | `A12ImportFacade.ImportVocabulary` cross-links when a GCIDE sense is found |
 | GCIDE-import auto-chaining | [Hook only] | `GcideImportPipeline.Run(..., autoCrossLink: true)`; enabled with the full Step 6.5 import |
-| Desktop 7.3 UI trigger | [Not started] | `CurrentPlan_2.md` Step 7.3 |
+| Desktop 7.3 UI trigger | [Done] | Pass 34 |
 
 Real-model CLI verification (Debug build, temporary store):
 
@@ -817,9 +820,28 @@ Adjusted the 3D camera framing used by the initial overview, **Frame All**, rese
 
 Verified with `dotnet build OPEN-LRD.slnx -p:EnableWindowsTargeting=true` (0 warnings/errors), smoke **510 passed**, scale gate **512 passed**. Desktop runtime verification is still Windows-only; compile-checked on WSL.
 
+## Pass 51: Step 9 trust path (2026-12-05) [Done]
+
+Implemented the AI dictionary-tool and two-model consensus promotion path described in `CurrentPlan_2.md` Step 9 and `AdditionalTools.md`. Remote models remain evidence sources only; every promotion goes through the same audited `TrustPromotionService` path.
+
+| Item | Status | Where |
+|---|---|---|
+| Tier R read tools (`GetSymbol`, `GetWord`, `GetSentence`, `GetSense`, `GetUsage`, `GetGroup`, list/reconstruct helpers) | [Done] | `Skills/DictionarySkills.cs`; allowlisted and advertised in the shared tool instruction |
+| Tier S/E stage/edit tools (`Stage*`, `AddSentenceToGroup`, `AddGroupToSource`, `Edit*`, `RemoveStaged`) | [Done] | Untrusted-only mutations with bounded text, placeholder-only identity edits, existing staged-identity reuse, and Desktop opt-in |
+| Tier T trust tools (`TrustSymbol`, `TrustWord`, `TrustSentence`, `TrustSentenceSubgraph`) | [Done] | Per-run `DictionaryTrustGate`; missing handler denies; Desktop installs the gate only when trust tools are enabled |
+| Effect policy and allowlist | [Done] | `DictionaryToolPolicy`/`DictionaryToolEffect`, allowlist schema v1/v2, 30 shipped entries, hash pin updated in Desktop and QualityGate |
+| Consensus transport and scoring | [Done] | Local OpenCode gateway default with two free distinct-family models plus OpenAI-compatible override; strict verdict parsing, distinct-family check, 0.80 threshold, conflict quarantine, bounded 429/5xx retries |
+| Promotion service | [Done] | `TrustPromotionService`: immutable snapshot, output-gate/denylist/dependency pre-checks, network outside the lock, definition-hash stale check, write-lock commit, 10/run and 1/turn quotas with refunds |
+| Audit and provenance | [Done] | JSON-lines `TrustPromotionAuditLog`; successful sentence promotions attach deterministic trusted group/source provenance named for both models |
+| Operator fallback | [Done] | Optional confirmation delegate on `TrustPromotionService`; Desktop shows a dispatcher-marshalled dialog after non-conflict rejection/unavailability; direct conflicts stay quarantined; headless denies |
+| Tests | [Done] | `DictionaryToolTests`, `ConsensusTests`, `TrustPathTests`, and Desktop toggle tests cover discovery, conversion, policy, idempotency, conflicts, quotas, stale candidates, audit, provenance, retries, and operator approval |
+| Manual live verification | [Open] | Requires a running OpenCode gateway, a live model, and the Windows UI; tracked in `CurrentPlan_2.md` |
+
+Verification: Debug solution build 0 warnings/0 errors; Release solution build 0 warnings/0 errors via an artifacts path; QualityGate builds 0 errors; default smoke **548 passed, 0 failed**; `--scale-gate` **550 passed, 0 failed**. Desktop and Desktop.Tests compile-checked on WSL.
+
 ## Stream 1: LRD_Core [Done]
 
-Merged to main. The working tree has uncommitted changes; see Open items.
+Merged to main. The working tree may have uncommitted changes; that is repository state, not plan status.
 
 | Item | Status | Where |
 |---|---|---|
@@ -866,7 +888,7 @@ Path confidence, loss, and logit gradients via prefix and suffix products. Finit
 | A1.10: allocation-free parallel matvec | [Done] | |
 | A1.11: 16k gate, 5 tok/s on benchmark shape | [Done] | Primed KV: scratch fp32 about 6.8 tok/s, production int8 about 7.7, production fp32 about 5.3 |
 
-Gate on real shape (C6): **[Done]** on the converted file (group 128, historical): int8 4.53 tok/s median (3.5 gate); fp32 3.31 median, minimum 3.21 (above the 3.0 goal). The current group-32 file re-passes both gates (int8 4.42 median; fp32 minima 2.99/2.90/2.97 across three sessions) — see `CurrentPlan_2.md` M1 and `Benchmark.md`.
+Gate on real shape (C6): **[Done]** on the converted file (group 128, historical): int8 4.53 tok/s median (3.5 gate); fp32 3.31 median, minimum 3.21 (above the 3.0 goal). The current group-32 file re-passes both gates (int8 4.42 median; fp32 minima 2.99/2.90/2.97 across three sessions) — see milestone 1 above and `Benchmark.md`.
 
 Known gap, accepted: fp32 decode at 16k is 22% below scratch (5.3 vs 6.8). Both phases are DRAM-bandwidth bound; fp32 reads about 3.9 GB per token vs 2.5 GB for int8. Accepted because int8 is the long-context default.
 
@@ -892,10 +914,10 @@ Namespace `OPEN_LRD.Reasoning.Inference`. 34 tests in `ReasoningInferenceTests.c
 | Matvec parity with scratch kernels | [Done] (after `AggressiveOptimization`) |
 | Post-port optimizations: shared-input fusion (Wq/Wk/Wv, W1/W3), multiple accumulators | [Done] (fusion and accumulators in `Kernels.cs`, `Decoder`) |
 | Balanced row blocks, persistent worker pool | [Tried] 8 blocks no gain; pool slower (Benchmark.md, Perf). Not adopted |
-| Paged attention table-lookup tuning | [Not started] |
-| Batching attention across layers or sequences | [Not started] |
-| Disk tier for `BatchDecoder` | [Not started] |
-| Compression of disk blocks | [Not started] |
+| Paged attention table-lookup tuning | [Deferred] | Tracked as optional in `CurrentPlan_2.md` |
+| Batching attention across layers or sequences | [Deferred] | Tracked as optional in `CurrentPlan_2.md` |
+| Disk tier for `BatchDecoder` | [Deferred] | Tracked as optional in `CurrentPlan_2.md` |
+| Compression of disk blocks | [Deferred] | Tracked as optional in `CurrentPlan_2.md` |
 
 Constraints from this area:
 - Kernel reduction order is fixed per output element, so output is identical for any batch size.
@@ -934,7 +956,7 @@ Steps 1 to 6 done. Decisions: gate RC turns, `StageRcAnswer`, and any future too
 Completed work is recorded here: C1-C8 and C11. Future quantization, evaluation, training, growth, and attribution work is tracked only in `CurrentPlan_2.md`.
 
 - **Model:** Phi-4-mini-reasoning, `Phi3ForCausalLM`, about 3.8B; source `Phi-4-mini-reasoning-BF16.gguf`; tied embeddings. Model files are not committed.
-- **Current quantization:** int8 with fp32 scales per group of **32** columns; `QMat.GroupSize` is the single constant. The group-128 conversions and C6 results below are historical (superseded by the D22 group-32 switch; see `CurrentPlan_2.md` Step 0).
+- **Current quantization:** int8 with fp32 scales per group of **32** columns; `QMat.GroupSize` is the single constant. The group-128 conversions and C6 results below are historical (superseded by the D22 group-32 switch; see milestone 1 above).
 - **Shape:** hidden 3072, 32 layers, 24 query and 8 KV heads, head dim 128, FFN 8192, vocab 200064, context 16384.
 - **Speed gate:** 16k decode at 3.5 tok/s with int8 KV.
 - **Tools:** `tools/` provides read-only inspection and conversion. Converter and inspector are verified against the source file.
@@ -1076,18 +1098,163 @@ Shared-file hotspots (edits serialized): `LRD_Core.cs`, `Persistence/Partitioned
 | 6 | Phase 4 hook, BP-4 to BP-6, feedback tests | [Done] |
 | 7 | PS-1 headless and graph bridge | [Done] |
 | 8 | A1.11 gate on benchmark shape (5 tok/s) | [Done] |
-| 9 | A1.11 gate on real shape (3.5 tok/s, C6) | [Done] | Real converted file, group 128: int8 4.53 tok/s median |
+| 9 | A1.11 gate on real shape (3.5 tok/s, C6) | [Done] | Group 32: int8 median 4.42 tok/s; fp32 minima 2.99/2.90/2.97 across three sessions (group-128 4.53/3.21 is historical) |
 | 10 | Track C: A1.2 format, tokenizer vocabulary, adapter format | [Done] | A1.2, tokenizer implementation, and adapter format are recorded above |
 | 11 | RC prompt constants (C7) | [Done] |
 | 12 | Real-model RC test | [Done] | Opt-in full-budget run completed; 3 turns and boxed answer `391` under the output gate |
 
-## Open items
+## Accepted plan decision record (archive)
 
-Still open after this pass:
+This is the historical sign-off record moved here from `CurrentPlan_2.md` when that file was reduced to future work only. It covers the accepted decisions for work completed through Pass 51. `CurrentPlan_2.md` contains only the remaining work.
 
-1. **Uncommitted work.** Nothing from the recent sessions is committed. Commit or stash before relying on status. Large local model files stay in the gitignored `Phi-4-mini-reasoning-GGUF/` folder.
-2. **Cold-start versus steady-state reporting.** The fp32 perf goal is met under the warm-up method only. Decide whether the gate should report cold-start numbers too.
-3. **Release note** for the v3 to v4 penalty reset, due at first release.
-4. **Phase 6** (answer promotion): design not settled. Out of scope.
-5. **Optional performance work, not required by any milestone:** paged attention table-lookup tuning, batching attention across layers or sequences, a disk tier for `BatchDecoder`, compression of disk blocks, and fp16 KV (accepted, not needed for the current gates).
-6. **Published corpus shortfall** (83,990 items) was accepted and closed under item 3 of the earlier list; kept here for the record only.
+## Decision checklist (sign-off gate)
+
+Status: **accepted (2026-12-03) for sections A-F; section G (Step 9 trust path) accepted 2026-12-05.** Every A-G row is marked accepted or resolved. This checklist is the sign-off record. Rows can still be overridden by ID (for example `override B3`). Section A and section C rows are closed before the step in *Blocks*; section B rows are closed when that step starts; section G rows close before Step 9 code starts. Standing decisions that change are recorded in *Decisions in force*.
+
+### A. Open questions carried from the earlier audit
+
+| ID | Question | Recommended answer | Blocks |
+|---|---|---|---|
+| A1 | GCIDE senses | **Resolved:** one shared `GCIDESense` for the whole import (paired with one shared `A12ModelSense` for `.a12`). | — |
+| A2 | C12 routing: reframe M4, or add category hubs? | **Accepted:** Reframe M4 to "selected edge weight and path confidence move in the expected direction"; report path-change counts as expected zero. Keep decision A; do not add hub nodes. | Step 3.5, M4 |
+| A3 | C9 scope: ARC/DROP holdout in or out? | **Accepted:** Include published ARC and DROP holdout items; report overall and per answer type (`number`, `choice`, `span`, `text`). | Step 2.1, M3 |
+| A4 | C10 published solutions: extend `import_published.py` or join sources? | **Accepted:** Join `Generator/sources/{gsm8k,math}.jsonl` to `published.jsonl` by row index for holdout and license; do not rewrite the published corpus. | Step 4a.1 |
+| A5 | Benchmark repeats acceptance rule | **Accepted:** Ratify "every one of 2-3 separate sessions has minimum ≥ 2.90 tok/s". The three recorded sessions (2.99/2.90/2.97) already satisfy it. | Step 0.8, M1 |
+
+**A1 note (sense-scoped symbols).** A shared `GCIDESense` is a namespace, not a per-character reservation: `SymbolIdentityKey` is `(char, sense)`, so the same character can later be trusted under another sense alongside the shared one (already exercised by `CoreIdentityTests.FactoriesUseSenseAwareIdentities`). Re-sensing an already-trusted symbol is not supported, and `GetTrustedSymbolID(char)` returns null once a character has more than one sense, so use `GetTrustedSymbolIDs(char)`. The GCIDE importer must build symbols with `GetNewSymbolBox(char, senseId)` — never key them by character alone — and treat a duplicate identity as "already trusted".
+
+### B. Decisions deferred in prose, by step
+
+| ID | Decision | Recommended answer | Blocks |
+|---|---|---|---|
+| B1 | Where the shared incremental reference lives | **Accepted; implemented 2026-12-04 (Pass 31):** `tools/Shared/IncrementalReference.cs`, compiled into `LogitCheck` and the smoke suite with `<Compile Include>`; keep reference and training code out of the core assembly. `QualityGate` will include the same file. | Step 1.1 |
+| B2 | Reference batching vs item count | **Accepted:** Measure first (1.4). If 200 items × 512 tokens exceeds about 4 hours, batch up to 8 items per pass; only cut the item count if it still exceeds about 8 hours. Record the decision. | Step 2.1 |
+| B3 | C9 prompt/template shape | **Accepted; registry and Desktop category dropdown implemented 2026-12-04 (Passes 30/34):** Versioned core template registry with entries `paper` (default, existing text), `word`, `math`, `physics`, and `chat`; each carries id/version/SHA-256, category, reasoning and summary prompts, answer protocol (`boxed` or `free`), and a tool subset. Desktop exposes a category dropdown; `QualityGate` selects the template recorded per item in the manifest and never prompts interactively. **C9-A** (gating) uses the tool-free `boxed` protocol; **C9-B** (non-gating) runs the `math`, `physics`, and `chat` templates. | Step 2.2 |
+| B4 | Per-type "enough items" floor | **Accepted:** C9-A per-type gate applies at n ≥ 30 items; types below 30 are reported descriptively. C9-B category cells are always descriptive only. | Step 2.5 |
+| B5 | Are span F1 and text symbolic equality required? | **Accepted:** Report both, but gate only on normalized exact match. | Step 2.4-2.5 |
+| B6 | Fixed seed values | **Accepted:** One seed constant `20261203` for the C9 item draw and the 6.2 10k GCIDE sample; record both list hashes. | Steps 2.1, 6.2 |
+| B7 | C12 hyperparameters (3.0a) | **Accepted:** Accept as written: λ 1.0, MaxCost 10.0, threshold 0.5, step 0.2, decay 0.5, MaxHops 4, 1,000,000 relaxations, lr 0.05, one pass, initial weight 0.5. Sensitivity runs stay non-gating. | Step 3.0a |
+| B8 | POS and shared identity for promoted problem/answer text | **Accepted:** Append `PartOfSpeech.Text = 17` (no store bump) for promoted text words. Wire one shared `RcTextSense` and one shared `RcTextUsage` so identical text dedups across sessions; review any `PartOfSpeech` switch for the new value. | Step 3.0b |
+| B9 | Store target for the C12 run | **Accepted:** Run on a copy of the main store under `.Storage/`; keep the main store for the GCIDE and `.a12` imports. C9 is read-only and C10 writes adapters only. | Step 3.4 |
+| B10 | Definition of "path confidence" for M4 | **Accepted:** `exp(-totalCost)` of the selected path; expect it to rise for outcome 1.0 and fall for 0.0. | Step 3.5 |
+| B11 | C10 run settings (set after 4e) | **Accepted:** Pre-fill: seq 512, batch 1, gradient accumulation 8, 1 epoch on the pilot, LR sweep {1e-4, 3e-4, 1e-3}, AdamW wd 0.01. Change only if 4e says memory or time requires it. | Step 4d-4f |
+| B12 | Adapter evaluation vs prefill | **Accepted:** Document single-token-forward adapter evaluation; do not add adapter support to `Decoder.Prefill*` in this pass. | Step 4g.3 |
+| B13 | Checkpoint sidecar format | **Accepted:** `<adapter>.ckpt` with a JSON header (base SHA-256, step, epoch, seed, LR, config hash) plus float32 AdamW moment blobs; the adapter file stays the resume entry point. | Step 4f.3 |
+| B14 | Are new tools added to `OPEN-LRD.slnx`? | **Accepted:** Keep `QualityGate`, `GcideImporter`, and `Trainer` out of the solution, matching the current `tools/*` rule; add smoke coverage only for code compiled into `SmokeTests`. | Steps 2.6, 4f, 6 |
+| B15 | GCIDE POS mapping table | **Accepted:** Accept the recommended map; compound classes use the first recognized token; record the raw POS string per entry. | Step 6.4 |
+| B16 | `<altname>`/`<altnpluf>` headwords | **Accepted:** Defer them; count and report only. Not part of M10. | Step 6.4, M10 |
+| B17 | GCIDE batch size and manifest location | **Accepted:** Set batch size from the 6.2 measurement; write the manifest to `Generator/out/gcide-import-manifest.json` (gitignored) and copy counts and hashes into `Benchmark.md`. | Steps 6.5, 6.7 |
+| B18 | `.a12` usage box shape | **Accepted:** One shared `A12VocabUsage`; derive byte/subword/special categories in the ViewModel instead of storing three usages. | Step 7.2.1 |
+| B19 | `.a12` batch size and idempotency | **Accepted:** 25,000 items per batch; idempotency from deterministic token GUIDs plus existing-link dedup, with a first/last-token presence probe and the `SourceBox`; no separate completion record. | Step 7.2.4 |
+| B20 | Cross-linker trigger | **Accepted:** Auto-chain at the end of either import when the other corpus is present, plus an explicit "Re-run cross-linking" action; idempotent via deterministic link provenance. | Step 7.3.1 |
+| B21 | Cluster/Hub partition rules | **Accepted:** `.a12` specials/bytes by 1,000-ID bands; `.a12` subwords by first decoded ASCII letter (`a`-`z`, other); GCIDE by mapped POS; layers 0-31 as 32 hubs; core/user knowledge as one. Threshold 2,500 nodes, at most 64 spheres, default budget 2,000. | Step 8.2 |
+| B22 | Are tensor/layer nodes persisted or virtual? | **Accepted:** Virtual ViewModel nodes generated from `TensorSummary`; only vocabulary, BPE, and lexicon nodes persist in the store. | Steps 7.1, 8.1 |
+| B23 | Performance acceptance criterion | **Accepted:** No FPS gate. Gate on overview frame ≤ 33 ms and zoom-in reveal ≤ 500 ms on the 16-logical-processor reference machine; record in `Benchmark.md`. 60 FPS stays a goal. | Step 8.4 |
+| B24 | Task category taxonomy and manifest field | **Accepted:** Add `Category` (`word`, `math`, `physics`, `chat`) to the item and manifest. Derive it from `Item.Generator` for generated items and from dataset plus rule for published items (GSM8K -> `word`, MATH -> `math`, ARC/DROP -> `word`); never infer it at run time. | Steps 2.1, 2.2 |
+| B25 | Chat protocol and metric | **Accepted:** Chat uses the direct-prompt path with `answerProtocol: free` (no `\boxed{}` stop, no summary loop) and is excluded from the C9 accuracy gate. C9-B reports format/refusal compliance only until a scored chat metric exists. | Steps 2.2, 2.5 |
+| B26 | Physics item binding | **Accepted:** Physics requires sim-authored items with a per-item `{sim_config}` placeholder and a recorded expected value; `SimSkills` is n-body-only and the existing Ohm/series/density/kinetic items do not use it. Leave the physics C9-B run deferred until those items exist; sandbox and clean the sim output root in the meantime. | Steps 2.2, 2.6 |
+| B27 | Deterministic decoding for C9 | **Accepted; implemented 2026-12-04 (Pass 30):** Allow temperature 0 (argmax) in `RcConfig` and `Sampler` so both C9-A and C9-B run greedily through the same path; the greedy branch is smoke-tested. | Step 2.3 |
+| B28 | Tool instruction ownership and budget | **Accepted; implemented 2026-12-04 (Passes 30/32):** the `<tool_call>` instruction lives in the core registry. `QualityGate` records per-category limits (`math` 768, others 512) and pins the tool-allowlist and output-gate hashes in the manifest. Sim-config hashes stay deferred with physics (B26). | Steps 2.2, 2.6 |
+
+### C. Gaps not previously captured
+
+| ID | Gap | Recommended answer | Blocks |
+|---|---|---|---|
+| C1 | Duplicate GCIDE headwords vs "one usage per headword" (131,563 entries, 127,282 headwords) conflicts with the 6.1.4 merge-reject rule | **Accepted:** Aggregate entries by `(headword, mapped POS)` before inserting: concatenate `<def>` strings in corpus order, drop exact duplicates, then create one usage and one word per group with deterministic GUIDs. Document this as "one usage per headword and POS". | Step 6.4-6.5 |
+| C2 | BPE `PartOf` and `lexicon_match:`/`tokenizes_to:` links are non-structural, so `FindBestLinkPath` will traverse them and change RC/C12 results | **Accepted; implemented 2026-12-03 (Pass 6):** Default-exclude labels with prefixes `bpe_merge:`, `lexicon_match:`, and `tokenizes_to:` from graph search and `LinkPathSelection.Score`; an explicit empty `excludedLabelPrefixes` list opts in. Keep links in the graph and renderable. Covered by the imported-label path-search/score test and the full RC-containing smoke suite. | Steps 7.2-7.3, 3 |
+| C3 | Step 6.2.3 needs `.a12` tokens resident, but 7.2 imports them and the order of work runs 6.2 first | **Accepted:** Reorder: 7.1 -> 6.4 mapping code -> 7.2 (synthetic test, then `.a12` import) -> 6.2 combined gate -> 6.5/6.6 full GCIDE -> 7.3 cross-link -> Step 8. | Steps 6.2, 7.2 |
+| C4 | Entries with no/Unknown POS: "import all headwords" vs "not trusted as words" | **Accepted:** Still create the shared sense, the usage with definitions, and character symbols; skip the trusted word (and any sentence needing it); count as `skipped_word_unknown_pos` in the manifest. | Step 6.4 |
+| C5 | Step 5.1-5.3 are listed as "Still to do" but the progress log marks them done | **Accepted:** Mark them done in the Step 5 text (M7 already records them); no code change. | Documentation |
+
+### D. Pending actions (not decisions)
+
+| ID | Action | Note |
+|---|---|---|
+| P1 | Step 0.3: record the `g32.a12` provenance check | **Done 2026-12-04 (payload-hash semantics verified):** the full container SHA from `Get-FileHash` is `25d59017946e6f5a5aca5705f04b26e6c9fc85c067b6d92ec7d8afb1dfba61a4`, but `WeightFile.FileSha256` intentionally hashes serialized content before the final 32-byte checksum trailer. `GcideImport --verify-a12-only` strictly checked that payload digest against the pinned `667c38cad7c781d3aa9bcd78363d137c730aec99997b009c38e2a72096e16912`; the actual payload digest matched and the embedded trailer checksum validated. This is the same `FileSha256` reported by `LogitCheck`/`WeightFile`, so the local container has the pinned benchmark payload; the earlier full-container comparison was not apples-to-apples. The recorded BF16 source hash remains consistent. This establishes payload identity, not independent converter reproducibility. |
+| P2 | Step 0.9: delete `-g64.a12` and `-g128.a12` | **Done 2026-12-03:** both were deleted (about 8 GB); only `Phi-4-mini-reasoning-g32.a12` remains. |
+| P3 | Step 5.4: legal opinion on CC BY-SA adapters | **Resolved 2026-12-04:** adapters are used for local training/evaluation only, stay in the gitignored model folder, and are never committed or distributed. No legal opinion is required unless distribution is reconsidered. |
+| P4 | Re-measure the smoke count after the next full run | **Done 2026-12-03:** default suite prints 460 passed, 0 failed; `--scale-gate` prints 462. Use the printed count; do not hard-code an older value. |
+| P5 | Raise `PartitionedBinaryStore.MaximumRecordsPerPartition` from 5,000,000 to 10,000,000 | **Done 2026-12-03:** `OPEN-LRD/Persistence/PartitionedBinaryStore.cs` now reads `10_000_000`. No format change; old files stay readable. Part of 6.1. |
+
+### E. Already settled, no action
+
+Group 32 (M1 passed), store format 4 with the appended usage-definitions field, C9 reference = dequantized int8 weights, label ranking off by default with `step`/ln 2, C12 = 200/50 items with direct problem-to-answer pairs, one shared `A12ModelSense` + `GCIDESense` + shared symbol boxes, adapters in the gitignored model folder, the four view modes, and the three slider ranges.
+
+### F. Optimization review (2026-12-03)
+
+**Accepted (2026-12-03).** Added by the 2026-12-03 plan review and incorporated into the step text below (tagged F1-F9). Rows can still be overridden by ID.
+
+| ID | Area | Recommended answer | Blocks |
+|---|---|---|---|
+| F1 | Quick wins in the next build pass | **Accepted:** Apply P5 (`MaximumRecordsPerPartition` 5M -> 10M), record the P1 `g32.a12` provenance, delete the P2 `-g64`/`-g128` files (~8 GB), and re-measure the P4 smoke count. | Housekeeping; Steps 6.1, 7 |
+| F2 | Sequencing of no-store-dependency work | **Accepted:** Start Step 7.1 code and the Step 8 ViewModel/control work against a synthetic `.a12` now, on a parallel track (neither touches the main store; the 8.4 tests already use a synthetic model). Run the 6.2 10k measurement early on its scratch store, between benchmark sessions on the reference machine. | Steps 6-8 |
+| F3 | Step 1 reference performance | **Accepted; implemented 2026-12-04 (Pass 31):** `ReferencePrefix` caches the shared template/system prefix once and replays only item suffixes; weights stay int8 and are dequantized one row at a time through `Kernels.DotRowAvx2`, so no full fp32 matrix is materialized. Real-file reference speed is 2.205 tok/s single-threaded. | Steps 1, 2 |
+| F4 | C9-A wall clock and statistical power | **Accepted:** Early-stop generation when a closed `\boxed{}` is parsed (greedy decoding makes the boxed content deterministic once the brace closes; 512 stays the hard cap). After Step 1.4, raise the C9-A item count above 200 if reference speed allows — B2's reduction rule applies only to time pressure. | Step 2 |
+| F5 | 6.5 presentation recalculation | **Accepted:** Recalculate presentation once at completion, not per checkpoint (store validation still runs per checkpoint). Aligns 6.5 with 7.2.4. | Step 6.5 |
+| F6 | 7.1 top-K fallback | **Accepted:** If the exact parallel AVX2 scan misses the <15 ms target, use a two-stage scan — int8-quantized embedding approximation to shortlist ~10,000 candidates, then exact fp32 AVX2 rescore — so the final top-$K$ ranking stays exact. | Step 7.1 |
+| F7 | 7.3 cross-linker cost | **Accepted:** Build hash maps once (`Dictionary<string, int>` surface string -> token ID, plus a lowercased map for case variants) and do O(1) lookups per GCIDE headword, instead of a 127k x 200k scan. | Step 7.3 |
+| F8 | Step 8 at scale | **Accepted:** Persist the B21 cluster partition at import time so the Visualizer reads it instead of recomputing per session; compute live top-$K$ once per focus change (cached in the inspector), not per frame; zoom-in replaces meshes rather than accumulating them. | Step 8 |
+| F9 | 6.2 gate fallback | **Accepted:** If the combined GCIDE + `.a12` projection exceeds 12 GB, import into the disk-paged store (`OpenDiskStore` / `MaterializeDiskStore`) rather than redesigning. Decide before the gate runs so a failure does not stall. | Step 6.2 |
+
+### G. Trust path decisions (Step 9)
+
+**Accepted 2026-12-05.** Full rationale is in Step 9.11 and `AdditionalTools.md`.
+Rows T1-T13 are the sign-off record; each can still be overridden by ID. T1-T8 cover the
+dictionary tools; T9-T12 cover the consensus trust gate; T13 selects the default
+consensus transport.
+
+| ID | Area | Accepted answer | Blocks |
+|---|---|---|---|
+| T1 | Dictionary tool shape | Many small typed tools, not one broad tool. | 9.1-9.3 |
+| T2 | Add vs trust | Add/stage is untrusted; trust is a separate explicit action. | 9.3-9.4 |
+| T3 | ID-list encoding | Delimited string in v1; extend dispatch types later. | 9.1 |
+| T4 | AI-created senses/usages | Not in v1; use existing trusted IDs. | 9.3 |
+| T5 | Approval source | Two-model consensus and/or Desktop operator confirmation; headless deny. | 9.4 |
+| T6 | Bulk `TrustText` | Defer; trust staged sentence subgraphs one at a time. | 9.4 |
+| T7 | Allowlist schema | v2 `effect` field in `tool-allowlist.json`. | 9.1 |
+| T8 | Delete staged entries | Yes, staged only; trusted deletion out of scope. | 9.3 |
+| T9 | Consensus threshold/diversity | `>= 0.80`, two distinct model families. | 9.4 |
+| T10 | Lock/network ordering | Snapshot, await outside, commit under `GraphSynchronization`. | 9.3-9.4 |
+| T11 | Credential storage | Environment/DPAPI only; gitignored config; redact everywhere. | 9.5 |
+| T12 | Failure policy | Missing key/timeout/parse/disagreement -> `UNCERTAIN`/untrusted. | 9.3-9.4 |
+| T13 | Consensus transport default | Use a local OpenCode server gateway (`http://127.0.0.1:4096`, `/api/experimental/generate/text`) with two free models from distinct families; allow overriding endpoint/model/API-key env; fail closed when unavailable. | 9.4-9.5 |
+
+## Decisions in force
+
+| Item | Decision |
+|---|---|
+| Project license | GNU GPL v3 (`LICENSE.txt` replaced with the GPLv3 text, this pass) |
+| fp32 decode minimum | 2.90 tok/s in every four-run session at 16k (replaces the 3.0 goal permanently) |
+| Group size (D22) | 32 (step 0). Supersedes 128 |
+| C9 reference | Runtime int8 against the dequantized-fp32 reference (the reference built from the runtime's own int8 weights) |
+| C9 protocol (new) | **C9-A (gating):** single-turn, tool-free prompt with a final `\boxed{}`; non-numeric answer types (`number`, `choice`, `span`, `text`) are in scope and scored per type. **C9-B (non-gating capability report):** category templates from the registry; `math` may call `SymbolicSkills.*`, `physics` may call `SimSkills.*` once sim-bound items exist, and `chat` is free-response and excluded from the accuracy gate. |
+| Prompt templates (new 2026-12-03) | Versioned core registry (`paper`, `word`, `math`, `physics`, `chat`) with per-entry id/version/SHA-256, answer protocol, and tool subset. Desktop exposes a category dropdown; `QualityGate` selects per item from the manifest. Tool instructions live in core, not in Desktop. |
+| Store format (new) | Do not bump the store format version; keep 4. Usage definitions are an appended, versioned trailing field, so old records load with empty definitions. Raise `PartitionedBinaryStore.MaximumRecordsPerPartition` from 5,000,000 to 10,000,000 for unified GCIDE + `.a12` link headroom (no format change). |
+| C12 scope | Link and penalty learning only. LoRA is a separate task (C10) |
+| C12 feedback pair (decision A) | Problem node to answer node, staged from non-holdout generated items. Confirmed. |
+| C12 reasoning-step nodes | Option (b): reasoning steps appear only as link labels, never as staged nodes. Confirmed. A null result on the label-only variant is accepted. |
+| C12 sizes | 200 training items, 50 holdout items, fixed by seed. Confirmed. |
+| Label ranking (new path search option) | Implement before any C12 run. Off by default and always optional. Label table has one entry: `step` at bonus ln 2 (2x confidence). Key is the text before the first `:`. Bonus is capped so an edge cost is never negative. Confirmed. |
+| C10 training data | Generated corpus and published corpus (both). Targets: option 3 (decision B): reference solutions where they exist (GSM8K, MATH), rejection-sampled model traces otherwise. Holdout excluded from both. Confirmed. |
+| Published-corpus licenses | CC BY-SA 4.0 (ARC, DROP) accepted for training use. Adapters stay local-only and gitignored; attribution/share-alike obligations would apply only if an adapter were ever distributed |
+| Compute | Multi-hour runs acceptable, including overnight for C10 |
+| GCIDE import (revised 2026-12-03) | Scan GCIDE 0.54 (`gcide-0.54/gcide-0.54/CIDE.*`, GPL v3 or later). **No vocabulary exclusion filter**: import all GCIDE headwords into the main store's trusted word, sentence, and symbol dictionaries alongside `.a12` tokens. Use **one shared GCIDE sense** (`GCIDESense`) so character `SymbolBox`es are shared across all GCIDE words without colliding with `.a12` tokens. Store all definitions in `UsageBox` string lists, each capped at 4 KiB (UTF-8). Multi-word headwords become trusted sentences. Punctuation inside a headword is one word for the whole token. Memory limit 12 GB. No time budget. Store format stays 4. Checkpoint after each batch and at the end. Confirmed. |
+| GCIDE importer location (new) | `OPEN-LRD/Gcide_Importer/`, with a public facade in the core assembly and a thin `tools/GcideImporter` console that only parses CLI arguments. Required because `UsageBox`/`WordBox`/`SymbolBox` are internal. |
+| `.a12` vocabulary & BPE merge import (new 2026-12-03) | Hybrid persistence + zero-copy weights (`OPEN-LRD/Model_Importer/`): import all 200,064 `.a12` tokens into the v4 store as trusted `WordBox`es (`PartOfSpeech.Model`, shared `A12ModelSense` + shared `SymbolBox`es + shared `A12VocabUsage`), and import all 199,742 BPE merges as ranked `PartOf` `NodeLink`s (`label = "bpe_merge:<rank>"`, weight $1 - \text{rank}/\text{mergeCount}$). Triggered via an explicit Desktop/CLI import action with progress + cancel, plus an optional auto-sync toggle on `.a12` load if not yet imported. Confirmed. |
+| GCIDE $\leftrightarrow$ `.a12` cross-linking (new 2026-12-03) | Import both corpora without conflict (`A12ModelSense` + `PartOfSpeech.Model` vs `GCIDESense` + mapped lexical `PartOfSpeech`) and run a deterministic cross-linking pass: exact/leading-space/case matches wire `Synonym` links (`1.0` exact, `0.95` variant); multi-subword GCIDE words wire `PartOf` (`"tokenizes_to:<pos>"`) from constituent `.a12` tokens via `ByteLevelTokenizer.Encode`. Confirmed. |
+| `.a12` weights & token similarity (new 2026-12-03) | Keep all 3.84B scalar weights strictly in flat `QMat` int8 + group-32 scale buffers (zero scalar edge duplication in `LRD_Core`). Compute exact top-$K$ token embedding cosine similarities on demand using cached row norms (`float[200064]`) and parallel AVX2 dot products (`Kernels.DotRowAvx2`), plus on-demand summaries for the 290 model tensors (9 per layer + 2; the older draft said 194) and attached `.lora` adapters. Confirmed. |
+| Visualizer view modes & cluster spheres (new 2026-12-03) | Keep the existing rendering mode (`Mode 0: Standard Knowledge Graph`) and add three selectable `.a12` modes (`Mode 1: Projected Semantic & Layer Links`, `Mode 2: Tensor & Layer Architecture + Vocab`, `Mode 3: Token-to-Token Links & Weights Only`). Scale to ~330k–460k nodes via Overview Cluster/Hub Spheres: selecting a sphere in 3D or via a `Cluster / Hub Focus` dropdown zooms the camera into the sphere to reveal its contents, paired with a `Return to Overview` control. Additional sliders (`Min Weight / Similarity Threshold`, `Top-K Semantic Neighbors`, `Cluster Node Budget`) are permitted in View Settings alongside the existing 3 sliders. Confirmed. |
+| Trust path tool tiers (new 2026-12-05) | Three tiers: **Read** (default), **Stage/Edit** (opt-in, untrusted only), **Trust** (opt-in plus out-of-band approval). Add is not trust; trust is a separate audited action. |
+| Trust path promotion (new 2026-12-05) | Every untrusted-to-trusted promotion runs: deterministic dependency pre-check, output gate for text, two-model consensus outside the graph lock, then a write-lock commit that re-checks the staged identity. Missing key, timeout, parse failure, or disagreement retains the candidate as untrusted/quarantined. |
+| Trust path consensus (new 2026-12-05) | Two distinct model families (for example Gemini plus an OpenAI/Anthropic/open-weights model via OpenRouter). Strict JSON verdicts; `AgreementScore` weights 0.60 verdict alignment, 0.25 confidence harmony, 0.15 claim/contradiction; promote only on two `APPROVE` results at `>= 0.80` with no direct conflict. Thresholds live in one constant. |
+| Trust path network rules (new 2026-12-05) | `HttpClient`/`System.Text.Json` only. Snapshot before the call, await outside `GraphSynchronization` (the lock is synchronous, non-reentrant, and forbidden across `await`), commit inside `GraphSynchronization.Execute`, and never hold a lock across network I/O. |
+| Trust path credentials (new 2026-12-05) | API keys come from environment variables or DPAPI-protected local config; never source, logs, prompts, manifests, or graph data. Endpoint/model/limit configuration is a gitignored hash-pinned file. |
+| Trust path transport (new 2026-12-05) | Default to the local OpenCode server gateway (`http://127.0.0.1:4096/api/experimental/generate/text`) so OpenCode owns provider auth and free models work; two free models from distinct families by default. Allow an OpenAI-compatible override with endpoint/model/family and an API-key env var; fail closed when the gateway/model is unavailable. |
+| Adapter distribution (decision C) | Adapters stay in the gitignored model folder and are used for local training/evaluation only. They are never committed or distributed, so no legal opinion is required; revisit only if distribution is reconsidered. |
+
+## Resolved decisions
+
+This section is superseded by the **Accepted plan decision record** above; those rows are the single source of truth for sign-off. Decisions A, B, and C remain resolved (see the decisions table), as are the GCIDE import, `.a12` vocabulary/weight projection, and Visualizer cluster-mode decisions.
+
+- **GCIDE senses (checklist A1):** resolved in favor of one shared `GCIDESense`.
+- **C12 routing (A2), C9 scope (A3), C10 published solutions (A4), benchmark repeats (A5):** all accepted 2026-12-03 (see section A of the checklist); no further sign-off is required.

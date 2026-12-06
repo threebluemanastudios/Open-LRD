@@ -42,6 +42,66 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Merge rejects conflicting conversation content and accepts identical content", ConversationConflictRejectedOnMerge());
             Program.Run("Format 3 fixture loads with penalties reset once, then persists the upgrade", FormatThreeLoadResetsPenaltiesOnce());
             Program.Run("Merge imports auxiliary partitions and rejects conflicting session content", AuxiliaryPartitionsMerge());
+            Program.Run("Store export, import, materialize, and validate report monotonic 0-100% progress", StoreProgressIsMonotonicAndComplete());
+        }
+
+        private sealed class RecordingProgress<T> : IProgress<T>
+        {
+            internal List<T> Values { get; } = new List<T>();
+
+            public void Report(T value) => Values.Add(value);
+        }
+
+        private static void AssertProgress(IReadOnlyList<DiskStoreProgress> samples, string label)
+        {
+            Program.Assert(samples.Count >= 2, $"{label} should report at least a start and completion sample.");
+            int lastPercent = -1;
+            foreach (DiskStoreProgress sample in samples)
+            {
+                Program.Assert(sample.Percent >= lastPercent,
+                    $"{label} progress must never move backwards ({sample.Percent} after {lastPercent}).");
+                Program.Assert(sample.Percent >= 0 && sample.Percent <= 100,
+                    $"{label} progress must stay in [0, 100].");
+                lastPercent = sample.Percent;
+            }
+            Program.Assert(lastPercent == 100, $"{label} progress must finish at 100%.");
+        }
+
+        private static Action StoreProgressIsMonotonicAndComplete()
+        {
+            return () =>
+            {
+                string directory = UniqueTempDirectory("open-lrd-progress");
+                LRD_Core core = LRD_Core.Instance;
+                try
+                {
+                    core.ResetCore();
+                    core.InitializeCore();
+                    AddSenses(core, 2);
+                    RecordingProgress<DiskStoreProgress> export = new RecordingProgress<DiskStoreProgress>();
+                    core.StreamTrustedDictionariesToDisk(directory, progress: export);
+                    AssertProgress(export.Values, "Export");
+
+                    core.ResetCore();
+                    core.InitializeCore();
+                    RecordingProgress<DiskStoreProgress> import = new RecordingProgress<DiskStoreProgress>();
+                    core.StreamTrustedDictionariesFromDisk(directory, progress: import);
+                    AssertProgress(import.Values, "Import");
+
+                    RecordingProgress<DiskStoreProgress> validate = new RecordingProgress<DiskStoreProgress>();
+                    core.ValidateDiskStore(validate);
+                    AssertProgress(validate.Values, "Validate");
+
+                    RecordingProgress<DiskStoreProgress> materialize = new RecordingProgress<DiskStoreProgress>();
+                    core.MaterializeDiskStore(materialize);
+                    AssertProgress(materialize.Values, "Materialize");
+                }
+                finally
+                {
+                    core.ResetCore();
+                    DeleteIfExists(directory);
+                }
+            };
         }
 
         private static Action OutcomeFeedbackCheckpointRoundTrip()

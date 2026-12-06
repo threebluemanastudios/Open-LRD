@@ -25,7 +25,6 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
         private string diagnosticsSummary = "No active disk store attached.";
         private string operationStatus = "Ready.";
         private double operationProgressPercent;
-        private bool isOperationIndeterminate;
         private bool isBusy;
 
         /// <summary>Action invoked when a report line is logged.</summary>
@@ -89,13 +88,6 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             private set => SetProperty(ref operationProgressPercent, value);
         }
 
-        /// <summary>Gets whether the current operation has no countable progress yet.</summary>
-        public bool IsOperationIndeterminate
-        {
-            get => isOperationIndeterminate;
-            private set => SetProperty(ref isOperationIndeterminate, value);
-        }
-
         /// <summary>Gets whether a checkpoint or store operation is actively executing.</summary>
         public bool IsBusy
         {
@@ -154,10 +146,18 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             ImportCheckpointCommand = new AsyncRelayCommand(ImportCheckpointAsync, () => !string.IsNullOrWhiteSpace(CheckpointDirectory) && !IsBusy);
             OpenDiskStoreCommand = new AsyncRelayCommand(OpenDiskStoreAsync, () => !string.IsNullOrWhiteSpace(CheckpointDirectory) && !IsBusy);
             MaterializeCommand = new AsyncRelayCommand(MaterializeStoreAsync, () => !IsBusy);
-            FlushCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(engineService.FlushDiskStoreAsync, "Flushing trusted state...", "Flushed trusted state to attached disk store.", ct), () => !IsBusy);
-            CompactCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(engineService.CompactDiskStoreAsync, "Compacting disk store...", "Compacted attached disk store.", ct), () => !IsBusy);
-            ValidateCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(engineService.ValidateDiskStoreAsync, "Validating disk store...", "Validated disk store checksums and manifest.", ct), () => !IsBusy);
-            UpgradeLegacyCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(engineService.UpgradeLegacyStoreAsync, "Upgrading legacy v1 store...", "Upgraded legacy v1 store.", ct), () => !IsBusy);
+            FlushCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(
+                (token, progress) => engineService.FlushDiskStoreAsync(token, progress),
+                "Flushing trusted state...", "Flushed trusted state to attached disk store.", ct), () => !IsBusy);
+            CompactCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(
+                (token, progress) => engineService.CompactDiskStoreAsync(token, progress),
+                "Compacting disk store...", "Compacted attached disk store.", ct), () => !IsBusy);
+            ValidateCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(
+                (token, progress) => engineService.ValidateDiskStoreAsync(token, progress),
+                "Validating disk store...", "Validated disk store checksums and manifest.", ct), () => !IsBusy);
+            UpgradeLegacyCommand = new AsyncRelayCommand(ct => RunStoreActionAsync(
+                (token, progress) => engineService.UpgradeLegacyStoreAsync(token, progress),
+                "Upgrading legacy v1 store...", "Upgraded legacy v1 store.", ct), () => !IsBusy);
             RefreshDiagnosticsCommand = new AsyncRelayCommand(RefreshDiagnosticsAsync, () => !IsBusy);
 
             StorageMode = engineService.StorageMode;
@@ -207,7 +207,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             StartOperation("Exporting v4 checkpoint...");
             try
             {
-                await engineService.StreamCheckpointsAsync(CheckpointDirectory, cancellationToken);
+                await engineService.StreamCheckpointsAsync(CheckpointDirectory, cancellationToken, CreateStoreProgress());
                 await RefreshDiagnosticsAsync(cancellationToken);
                 CompleteOperation($"Exported checkpoint to '{CheckpointDirectory}'.");
                 OnLogOutput?.Invoke($"Streamed v4 binary checkpoint to '{CheckpointDirectory}'.");
@@ -237,7 +237,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             try
             {
                 string modeLabel = ReplaceExisting ? "Replaced core from" : "Merged into core from";
-                await engineService.ImportCheckpointAsync(CheckpointDirectory, ReplaceExisting, IncomingLayoutWins, cancellationToken);
+                await engineService.ImportCheckpointAsync(CheckpointDirectory, ReplaceExisting, IncomingLayoutWins,
+                    cancellationToken, CreateStoreProgress());
                 await RefreshDiagnosticsAsync(cancellationToken);
                 CompleteOperation($"{modeLabel} checkpoint '{CheckpointDirectory}'.");
                 OnLogOutput?.Invoke($"{modeLabel} checkpoint '{CheckpointDirectory}'. Warnings: {engineService.StoreWarnings.Count}");
@@ -265,7 +266,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             StartOperation("Opening disk-paged store...");
             try
             {
-                await engineService.OpenDiskStoreAsync(CheckpointDirectory, cancellationToken);
+                await engineService.OpenDiskStoreAsync(CheckpointDirectory, cancellationToken, CreateStoreProgress());
                 await RefreshDiagnosticsAsync(cancellationToken);
                 CompleteOperation($"Opened disk-paged store from '{CheckpointDirectory}'.");
                 OnLogOutput?.Invoke($"Opened disk-paged read-only store from '{CheckpointDirectory}'.");
@@ -315,20 +316,17 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
                 }
 
                 StartOperation("Materializing paged store...");
-                IsOperationIndeterminate = false;
                 InlineProgress<DiskStoreMaterializeProgressDto> progress = new(update =>
                 {
                     dispatcherService.Invoke(() =>
                     {
-                        OperationProgressPercent = update.TotalRecords > 0
-                            ? Math.Clamp(update.CompletedRecords * 100.0 / update.TotalRecords, 0, 100)
-                            : 0;
-                        OperationStatus = update.TotalRecords > 0
-                            ? $"{update.Phase}: {update.CompletedRecords:N0}/{update.TotalRecords:N0}"
-                            : update.Phase;
+                        if (IsBusy && update.TotalRecords > 0 && !string.IsNullOrEmpty(update.Phase))
+                        {
+                            OperationStatus = $"{update.Phase}: {update.CompletedRecords:N0}/{update.TotalRecords:N0}";
+                        }
                     });
                 });
-                await engineService.MaterializeDiskStoreAsync(cancellationToken, progress);
+                await engineService.MaterializeDiskStoreAsync(cancellationToken, progress, CreateStoreProgress());
                 await RefreshDiagnosticsAsync(cancellationToken);
                 CompleteOperation("Materialized paged disk store into mutable memory.");
                 OnLogOutput?.Invoke("Materialized paged disk store into mutable memory.");
@@ -357,14 +355,14 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
             }
         }
 
-        private async Task RunStoreActionAsync(Func<CancellationToken, Task> action, string operationLabel,
-            string logSuccess, CancellationToken cancellationToken)
+        private async Task RunStoreActionAsync(Func<CancellationToken, IProgress<StoreOperationProgressDto>?, Task> action,
+            string operationLabel, string logSuccess, CancellationToken cancellationToken)
         {
             IsBusy = true;
             StartOperation(operationLabel);
             try
             {
-                await action(cancellationToken);
+                await action(cancellationToken, CreateStoreProgress());
                 await RefreshDiagnosticsAsync(cancellationToken);
                 CompleteOperation(logSuccess);
                 OnLogOutput?.Invoke(logSuccess);
@@ -401,20 +399,31 @@ namespace OPEN_LRD.Desktop.ViewModels.Tools
         {
             OperationStatus = status;
             OperationProgressPercent = 0;
-            IsOperationIndeterminate = true;
         }
 
         private void CompleteOperation(string status)
         {
             OperationStatus = status;
             OperationProgressPercent = 100;
-            IsOperationIndeterminate = false;
         }
 
         private void FailOperation(string status)
         {
             OperationStatus = status;
-            IsOperationIndeterminate = false;
+        }
+
+        private IProgress<StoreOperationProgressDto> CreateStoreProgress()
+        {
+            return new InlineProgress<StoreOperationProgressDto>(update =>
+            {
+                dispatcherService.Invoke(() =>
+                {
+                    if (!IsBusy) return;
+                    if (update.Percent < OperationProgressPercent) return;
+                    OperationProgressPercent = Math.Clamp(update.Percent, 0, 100);
+                    if (!string.IsNullOrWhiteSpace(update.Stage)) OperationStatus = update.Stage;
+                });
+            });
         }
 
         private async Task RefreshDiagnosticsAsync(CancellationToken cancellationToken)

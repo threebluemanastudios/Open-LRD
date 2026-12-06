@@ -112,6 +112,9 @@ namespace OPEN_LRD.SmokeTests
             SimIsolationTests.RunAll();
             SkillsIntegrationTests.RunAll();
             ToolUseTests.RunAll();
+            DictionaryToolTests.RunAll();
+            ConsensusTests.RunAll();
+            TrustPathTests.RunAll();
             InferenceShapeTests.RunAll();
             BatchRopeTests.RunAll();
             BatchSequenceValidationTests.RunAll();

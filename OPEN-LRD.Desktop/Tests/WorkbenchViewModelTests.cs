@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
 using OPEN_LRD.Desktop.Tests.Mocks;
@@ -23,6 +24,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Run("Workbench knowledge grounding and tool toggles flow into inference options", KnowledgeGroundingOptionsTest);
             TestHarness.Run("CandidateRankingViewModel filters candidates by confidence", CandidateFilterTest);
             TestHarness.Run("WorkbenchViewModel clears all answers and history", ClearAllTest);
+            TestHarness.Run("WorkbenchViewModel saves detailed trace to a .txt file", SaveTraceTest);
         }
 
         private static void EmptyQueryTest()
@@ -121,6 +123,10 @@ namespace OPEN_LRD.Desktop.Tests
             rc.ModelFilePath = "C:\\models\\phi4.a12";
             rc.LoadModelCommand.ExecuteAsync().GetAwaiter().GetResult();
             TestHarness.Assert(engine.IsModelLoaded, "Model should be marked loaded.");
+            TestHarness.AssertEqual(100.0, rc.OperationProgressPercent,
+                "A load-only operation should finish at 100%.");
+            TestHarness.Assert(!rc.IsOperationProgressVisible,
+                "The load progress bar should hide when the operation completes.");
 
             rc.LoraFilePath = "C:\\models\\math.lora";
             rc.AttachLoraCommand.ExecuteAsync().GetAwaiter().GetResult();
@@ -202,6 +208,10 @@ namespace OPEN_LRD.Desktop.Tests
                 "Import completion should summarize token counts.");
             TestHarness.Assert(wb.RcReasoning.StatusMessage.Contains("7 merges (14 links added, 0 skipped)", StringComparison.Ordinal),
                 "Import completion should summarize merge-link counts.");
+            TestHarness.AssertEqual(100.0, wb.RcReasoning.OperationProgressPercent,
+                "A manual vocabulary import should finish at 100%.");
+            TestHarness.Assert(!wb.RcReasoning.IsOperationProgressVisible,
+                "The manual vocabulary import progress bar should hide when complete.");
             TestHarness.Assert(dialog.Errors.Count == 0, "A successful graph import should not report an error.");
 
             engine.StorageMode = "Disk-Paged Read-Only";
@@ -219,9 +229,19 @@ namespace OPEN_LRD.Desktop.Tests
             var engine = new MockCoreEngineService { IsInitialized = true };
             var wb = new NlpWorkbenchViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             int importCalls = 0;
-            engine.OnImportLoadedModelVocabulary = (_, _) =>
+            engine.OnLoadModelWeights = (_, _, progress) =>
+            {
+                progress?.Report(new A12ModelLoadProgressDto(0, "Verifying SHA-256 trailer"));
+                progress?.Report(new A12ModelLoadProgressDto(50, "Reading tensor payload"));
+                progress?.Report(new A12ModelLoadProgressDto(100, "Model loaded"));
+                return Task.CompletedTask;
+            };
+            engine.OnImportLoadedModelVocabulary = (progress, _) =>
             {
                 importCalls++;
+                progress?.Report(new A12VocabImportProgress(A12VocabImportPhase.Provenance, 1, 1));
+                progress?.Report(new A12VocabImportProgress(A12VocabImportPhase.Tokens, 1, 1));
+                progress?.Report(new A12VocabImportProgress(A12VocabImportPhase.Merges, 1, 1));
                 return Task.FromResult(new A12VocabImportResult(
                     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
                     Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
@@ -239,6 +259,10 @@ namespace OPEN_LRD.Desktop.Tests
             reasoning.AutoSyncVocabularyToGraphOnLoad = true;
             reasoning.LoadModelCommand.ExecuteAsync().GetAwaiter().GetResult();
             TestHarness.AssertEqual(1, importCalls, "Loading should import once when auto-sync is enabled and core is mutable.");
+            TestHarness.AssertEqual(100.0, reasoning.OperationProgressPercent,
+                "A combined load and auto-sync operation should finish at 100%.");
+            TestHarness.Assert(!reasoning.IsOperationProgressVisible,
+                "The combined load and auto-sync progress bar should hide when complete.");
             TestHarness.Assert(reasoning.StatusMessage.Contains("auto-sync imported 2 tokens", StringComparison.Ordinal),
                 "Auto-sync completion should report imported token counts.");
 
@@ -256,11 +280,15 @@ namespace OPEN_LRD.Desktop.Tests
             wb.RcReasoning.GroundWithCoreKnowledge = true;
             wb.RcReasoning.IncludeUntrustedStagedText = true;
             wb.RcReasoning.EnableKnowledgeTools = true;
+            wb.RcReasoning.EnableStageTools = true;
+            wb.RcReasoning.EnableTrustTools = true;
             wb.RcReasoning.SelectedPromptTemplateId = "math";
             wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
             TestHarness.Assert(engine.LastRcOptions!.GroundWithCoreKnowledge, "RC grounding toggle must reach the service options.");
             TestHarness.Assert(engine.LastRcOptions.IncludeUntrustedStagedText, "RC staged-text toggle must reach the service options.");
             TestHarness.Assert(engine.LastRcOptions.EnableKnowledgeTools, "RC tool toggle must reach the service options.");
+            TestHarness.Assert(engine.LastRcOptions.EnableStageTools, "RC stage toggle must reach the service options.");
+            TestHarness.Assert(engine.LastRcOptions.EnableTrustTools, "RC trust toggle must reach the service options.");
             TestHarness.Assert(engine.LastRcOptions.PromptTemplateId == "math",
                 "The selected prompt-template id must be recorded in the RC run options.");
             TestHarness.Assert(wb.RcReasoning.PromptTemplateChoices.Any(choice => choice.Id == "paper" && choice.Category == "word"),
@@ -308,6 +336,35 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.AssertEqual(string.Empty, vm.ShortAnswer, "ShortAnswer should be empty.");
             TestHarness.AssertEqual(0, vm.CandidateRanking.Candidates.Count, "Candidates should be empty.");
             TestHarness.AssertEqual(0, vm.SessionHistory.Turns.Count, "Turns should be empty.");
+        }
+
+        private static void SaveTraceTest()
+        {
+            var engine = new MockCoreEngineService();
+            var dialog = new MockDialogService();
+            var dispatcher = new ImmediateDispatcherService();
+
+            var vm = new NlpWorkbenchViewModel(engine, dialog, dispatcher);
+
+            vm.QueryText = "What is gravity?";
+            vm.AskCommand.ExecuteAsync().GetAwaiter().GetResult();
+
+            string tempFile = Path.GetTempFileName();
+            try
+            {
+                dialog.SaveFileDialogResult = tempFile;
+                vm.SaveTraceCommand.Execute(null);
+
+                TestHarness.AssertEqual(vm.DetailedAnswer, File.ReadAllText(tempFile), "Saved trace should match DetailedAnswer.");
+
+                dialog.SaveFileDialogResult = null;
+                vm.SaveTraceCommand.Execute(null);
+                TestHarness.AssertEqual(vm.DetailedAnswer, File.ReadAllText(tempFile), "Cancelled save should leave the file untouched.");
+            }
+            finally
+            {
+                File.Delete(tempFile);
+            }
         }
     }
 }

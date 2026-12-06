@@ -150,19 +150,33 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
             return Task.FromResult(list);
         }
 
-        public Task StreamCheckpointsAsync(string directoryPath, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Func<string, CancellationToken, IProgress<A12ModelLoadProgressDto>?, Task>? OnLoadModelWeights { get; set; }
 
-        public Task ImportCheckpointAsync(string directoryPath, bool replaceExisting = true, bool incomingLayoutWins = false, CancellationToken cancellationToken = default)
+        public Task StreamCheckpointsAsync(string directoryPath, CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
         {
-            IsInitialized = true;
-            CurrentGraphEpoch++;
+            progress?.Report(new StoreOperationProgressDto(0, "Exporting checkpoint"));
+            progress?.Report(new StoreOperationProgressDto(100, "Checkpoint export complete"));
             return Task.CompletedTask;
         }
 
-        public Task OpenDiskStoreAsync(string directoryPath, CancellationToken cancellationToken = default)
+        public Task ImportCheckpointAsync(string directoryPath, bool replaceExisting = true, bool incomingLayoutWins = false,
+            CancellationToken cancellationToken = default, IProgress<StoreOperationProgressDto>? progress = null)
         {
+            progress?.Report(new StoreOperationProgressDto(0, "Importing checkpoint"));
+            IsInitialized = true;
+            CurrentGraphEpoch++;
+            progress?.Report(new StoreOperationProgressDto(100, "Checkpoint import complete"));
+            return Task.CompletedTask;
+        }
+
+        public Task OpenDiskStoreAsync(string directoryPath, CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
+        {
+            progress?.Report(new StoreOperationProgressDto(0, "Opening disk store"));
             IsInitialized = true;
             StorageMode = "Disk-Paged Read-Only";
+            progress?.Report(new StoreOperationProgressDto(100, "Disk store opened"));
             return Task.CompletedTask;
         }
 
@@ -171,22 +185,50 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
             return Task.FromResult(MaterializeEstimate);
         }
 
-        public Task MaterializeDiskStoreAsync(
+        public async Task MaterializeDiskStoreAsync(
             CancellationToken cancellationToken = default,
-            IProgress<DiskStoreMaterializeProgressDto>? progress = null)
+            IProgress<DiskStoreMaterializeProgressDto>? progress = null,
+            IProgress<StoreOperationProgressDto>? storeProgress = null)
         {
-            if (OnMaterialize is not null) return OnMaterialize(cancellationToken, progress);
-            progress?.Report(new DiskStoreMaterializeProgressDto("Loading senses", 1, 1));
-            StorageMode = "In-Memory Mutable";
+            storeProgress?.Report(new StoreOperationProgressDto(0, "Preparing materialize"));
+            if (OnMaterialize is not null)
+            {
+                await OnMaterialize(cancellationToken, progress);
+            }
+            else
+            {
+                progress?.Report(new DiskStoreMaterializeProgressDto("Loading senses", 1, 1));
+                StorageMode = "In-Memory Mutable";
+            }
+            storeProgress?.Report(new StoreOperationProgressDto(100, "Materialize complete"));
+        }
+
+        public Task FlushDiskStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
+        {
+            progress?.Report(new StoreOperationProgressDto(100, "Flush complete"));
             return Task.CompletedTask;
         }
 
-        public Task FlushDiskStoreAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task CompactDiskStoreAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task ValidateDiskStoreAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task UpgradeLegacyStoreAsync(CancellationToken cancellationToken = default)
+        public Task CompactDiskStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
+        {
+            progress?.Report(new StoreOperationProgressDto(100, "Compact complete"));
+            return Task.CompletedTask;
+        }
+
+        public Task ValidateDiskStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
+        {
+            progress?.Report(new StoreOperationProgressDto(100, "Validation complete"));
+            return Task.CompletedTask;
+        }
+
+        public Task UpgradeLegacyStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
         {
             StorageMode = "In-Memory Mutable";
+            progress?.Report(new StoreOperationProgressDto(100, "Legacy store upgraded"));
             return Task.CompletedTask;
         }
 
@@ -335,10 +377,17 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
                 promoteTrusted));
         }
 
-        public Task LoadModelWeightsAsync(string a12FilePath, CancellationToken cancellationToken = default)
+        public Task LoadModelWeightsAsync(string a12FilePath, CancellationToken cancellationToken = default,
+            IProgress<A12ModelLoadProgressDto>? progress = null)
         {
+            if (OnLoadModelWeights is not null)
+            {
+                return OnLoadModelWeights(a12FilePath, cancellationToken, progress);
+            }
+            progress?.Report(new A12ModelLoadProgressDto(0, "Verifying SHA-256 trailer"));
             IsModelLoaded = true;
             LoadedModelSummary = $"MockModel ({a12FilePath.Trim()})";
+            progress?.Report(new A12ModelLoadProgressDto(100, "Model loaded"));
             StateChanged?.Invoke();
             return Task.CompletedTask;
         }
@@ -484,23 +533,29 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
             return Task.FromResult(new QueryAnswerResultDto("Simulated answer", "Detailed explanation", false, null, candidates, turns));
         }
 
-        public Task<VisualizerSnapshotDto> BuildGraphSnapshotAsync(
+        public async Task<VisualizerSnapshotDto> BuildGraphSnapshotAsync(
             int maxNodes = 5000,
             int maxLinks = 15000,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            IProgress<VisualizerSnapshotProgressDto>? progress = null)
         {
+            progress?.Report(new VisualizerSnapshotProgressDto(2, "Starting snapshot build"));
             if (OnBuildGraphSnapshot is not null)
             {
-                return OnBuildGraphSnapshot(maxNodes, maxLinks, cancellationToken);
+                VisualizerSnapshotDto hooked = await OnBuildGraphSnapshot(maxNodes, maxLinks, cancellationToken);
+                progress?.Report(new VisualizerSnapshotProgressDto(100, "Snapshot complete"));
+                return hooked;
             }
 
-            return Task.FromResult(new VisualizerSnapshotDto(
+            progress?.Report(new VisualizerSnapshotProgressDto(15, "Fetched node presentations"));
+            progress?.Report(new VisualizerSnapshotProgressDto(100, "Snapshot complete"));
+            return new VisualizerSnapshotDto(
                 MockSnapshotNodes.ToArray(),
                 MockSnapshotLinks.ToArray(),
                 MockSnapshotNodes.Count,
                 MockSnapshotLinks.Count(link => !link.IsVisualOnly),
                 1,
-                MockSnapshotLayout));
+                MockSnapshotLayout);
         }
 
         public Task<IReadOnlyList<TensorStatistics>> GetLoadedModelTensorStatisticsAsync(

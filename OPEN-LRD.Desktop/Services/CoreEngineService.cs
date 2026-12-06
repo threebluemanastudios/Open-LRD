@@ -16,6 +16,7 @@ using OPEN_LRD.Gcide_Importer;
 using OPEN_LRD.Model_Importer;
 using OPEN_LRD.Persistence;
 using OPEN_LRD.Reasoning;
+using OPEN_LRD.Reasoning.Consensus;
 using OPEN_LRD.Reasoning.Inference;
 using OPEN_LRD.Reasoning.Safety;
 using OPEN_LRD.Reasoning.Tools;
@@ -52,7 +53,7 @@ namespace OPEN_LRD.Desktop.Services
                 ? string.Empty
                 : text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
 
-        private const string ExpectedToolAllowlistSha256 = "b33264d7a63b2db6f22208d4b7149554866e637a4b7fa3c4d5d8893539711fb3";
+        private const string ExpectedToolAllowlistSha256 = "fa6486984c4d5495d834248248023ce0bcbd31bf8d955cf2408f74685b306b70";
         private const long MaterializeMemoryReserveBytes = 2L * 1024 * 1024 * 1024;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -83,6 +84,18 @@ namespace OPEN_LRD.Desktop.Services
         }
 
         private static LRD_Core Core => LRD_Core.Instance;
+
+        private static IProgress<DiskStoreProgress>? MapStoreProgress(IProgress<StoreOperationProgressDto>? progress) =>
+            progress is null
+                ? null
+                : new Progress<DiskStoreProgress>(update =>
+                    progress.Report(new StoreOperationProgressDto(update.Percent, update.Stage)));
+
+        private static IProgress<A12ModelLoadProgress>? MapModelLoadProgress(IProgress<A12ModelLoadProgressDto>? progress) =>
+            progress is null
+                ? null
+                : new Progress<A12ModelLoadProgress>(update =>
+                    progress.Report(new A12ModelLoadProgressDto(update.Percent, update.Stage)));
 
         /// <inheritdoc/>
         public bool IsInitialized => Core.initialized;
@@ -225,7 +238,8 @@ namespace OPEN_LRD.Desktop.Services
             throw new FileNotFoundException($"Could not find '{fileName}'.", baseCandidate);
         }
 
-        private static ToolRunner LoadKnowledgeTools()
+        private static ToolRunner LoadKnowledgeTools(bool enableStageTools, bool enableTrustTools,
+            out IDisposable? trustScope)
         {
             byte[] bytes = File.ReadAllBytes(ResolveToolAllowlistPath());
             var registered = new HashSet<string>(
@@ -233,7 +247,37 @@ namespace OPEN_LRD.Desktop.Services
                 StringComparer.Ordinal);
             ToolAllowlist allowlist = ToolAllowlist.Load(bytes, ExpectedToolAllowlistSha256, registered);
             SimSkills.Load(AppContext.BaseDirectory);
-            return new ToolRunner(allowlist);
+            bool stageEnabled = enableStageTools || enableTrustTools;
+            if (!enableTrustTools)
+            {
+                trustScope = null;
+                return new ToolRunner(allowlist, new DictionaryToolPolicy(stageEnabled, enableTrustTools: false));
+            }
+
+            string auditPath = Path.Combine(AppContext.BaseDirectory, "trust-audit.jsonl");
+            var service = new TrustPromotionService(
+                new ExternalModelClient(),
+                ConsensusDefaults.GatewayFreePair,
+                new TrustPromotionAuditLog(auditPath).Append,
+                ConfirmTrustPromotion);
+            service.BeginRun();
+            trustScope = DictionaryTrustGate.UseHandler((kind, id) =>
+                Task.Run(() => service.PromoteAsync(kind, id)).GetAwaiter().GetResult());
+            return new ToolRunner(allowlist, new DictionaryToolPolicy(enableStageTools: true, enableTrustTools: true));
+        }
+
+        private static bool ConfirmTrustPromotion(string claim)
+        {
+            System.Windows.Application? application = System.Windows.Application.Current;
+            if (application is null) return false;
+            string bounded = claim.Length <= 600 ? claim : claim[..600];
+            return application.Dispatcher.Invoke(() =>
+                System.Windows.MessageBox.Show(
+                    "The two consensus models did not both approve this promotion.\n\n" + bounded +
+                    "\n\nPromote it as trusted using operator confirmation?",
+                    "OPEN-LRD trust confirmation",
+                    System.Windows.MessageBoxButton.YesNo,
+                    System.Windows.MessageBoxImage.Warning) == System.Windows.MessageBoxResult.Yes);
         }
 
         private static string BuildEffectivePrompt(string prompt, RcRunOptionsDto options, PromptTemplateEntry template)
@@ -248,10 +292,20 @@ namespace OPEN_LRD.Desktop.Services
                     builder.Insert(0, "Core knowledge context (trust labels are authoritative):\n" + context + "\n");
                 }
             }
-            if (options.EnableKnowledgeTools &&
+            if ((options.EnableKnowledgeTools || options.EnableStageTools || options.EnableTrustTools) &&
                 !template.ReasoningPrompt.Contains(PromptTemplates.ToolInstruction, StringComparison.Ordinal))
             {
                 builder.Append("\n\n").Append(PromptTemplates.ToolInstruction);
+            }
+            if (options.EnableStageTools &&
+                !builder.ToString().Contains(PromptTemplates.StageToolInstruction, StringComparison.Ordinal))
+            {
+                builder.Append("\n\n").Append(PromptTemplates.StageToolInstruction);
+            }
+            if (options.EnableTrustTools &&
+                !builder.ToString().Contains(PromptTemplates.TrustToolInstruction, StringComparison.Ordinal))
+            {
+                builder.Append("\n\n").Append(PromptTemplates.TrustToolInstruction);
             }
             return builder.ToString();
         }
@@ -317,12 +371,15 @@ namespace OPEN_LRD.Desktop.Services
         }
 
         /// <inheritdoc/>
-        public Task StreamCheckpointsAsync(string directoryPath, CancellationToken cancellationToken = default)
+        public Task StreamCheckpointsAsync(string directoryPath, CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
         {
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Core.StreamTrustedDictionariesToDisk(directoryPath, replaceExisting: false);
+                Core.StreamTrustedDictionariesToDisk(directoryPath, replaceExisting: false,
+                    progress: MapStoreProgress(progress));
+                progress?.Report(new StoreOperationProgressDto(100, "Checkpoint export complete"));
             }, cancellationToken);
         }
 
@@ -331,23 +388,28 @@ namespace OPEN_LRD.Desktop.Services
             string directoryPath,
             bool replaceExisting = true,
             bool incomingLayoutWins = false,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
         {
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var pref = incomingLayoutWins ? LayoutOptionsMergePreference.IncomingWins : LayoutOptionsMergePreference.BaseWins;
-                Core.StreamTrustedDictionariesFromDisk(directoryPath, replaceExisting, preloadAllIntoMemory: true, maxCachedRecordsPerPartition: 128, pref);
+                Core.StreamTrustedDictionariesFromDisk(directoryPath, replaceExisting, preloadAllIntoMemory: true,
+                    maxCachedRecordsPerPartition: 128, pref, MapStoreProgress(progress));
+                progress?.Report(new StoreOperationProgressDto(100, "Checkpoint import complete"));
             }, cancellationToken);
         }
 
         /// <inheritdoc/>
-        public Task OpenDiskStoreAsync(string directoryPath, CancellationToken cancellationToken = default)
+        public Task OpenDiskStoreAsync(string directoryPath, CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
         {
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Core.OpenDiskStore(directoryPath);
+                Core.OpenDiskStore(directoryPath, progress: MapStoreProgress(progress));
+                progress?.Report(new StoreOperationProgressDto(100, "Disk store opened"));
             }, cancellationToken);
         }
 
@@ -379,7 +441,8 @@ namespace OPEN_LRD.Desktop.Services
         /// <inheritdoc/>
         public Task MaterializeDiskStoreAsync(
             CancellationToken cancellationToken = default,
-            IProgress<DiskStoreMaterializeProgressDto>? progress = null)
+            IProgress<DiskStoreMaterializeProgressDto>? progress = null,
+            IProgress<StoreOperationProgressDto>? storeProgress = null)
         {
             return Task.Run(() =>
             {
@@ -421,8 +484,9 @@ namespace OPEN_LRD.Desktop.Services
                 };
                 try
                 {
-                    Core.MaterializeDiskStore(options);
+                    Core.MaterializeDiskStore(options, MapStoreProgress(storeProgress));
                     timer.Stop();
+                    storeProgress?.Report(new StoreOperationProgressDto(100, "Materialize complete"));
                     StoreOperationLogger.Write(
                         $"materialize: complete elapsedMs={timer.ElapsedMilliseconds} " +
                         $"workingSet={Process.GetCurrentProcess().WorkingSet64:N0}");
@@ -474,42 +538,50 @@ namespace OPEN_LRD.Desktop.Services
         }
 
         /// <inheritdoc/>
-        public Task FlushDiskStoreAsync(CancellationToken cancellationToken = default)
+        public Task FlushDiskStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
         {
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Core.FlushTrustedDiskStore();
+                Core.FlushTrustedDiskStore(MapStoreProgress(progress));
+                progress?.Report(new StoreOperationProgressDto(100, "Flush complete"));
             }, cancellationToken);
         }
 
         /// <inheritdoc/>
-        public Task CompactDiskStoreAsync(CancellationToken cancellationToken = default)
+        public Task CompactDiskStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
         {
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Core.CompactTrustedDiskStore();
+                Core.CompactTrustedDiskStore(MapStoreProgress(progress));
+                progress?.Report(new StoreOperationProgressDto(100, "Compact complete"));
             }, cancellationToken);
         }
 
         /// <inheritdoc/>
-        public Task ValidateDiskStoreAsync(CancellationToken cancellationToken = default)
+        public Task ValidateDiskStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
         {
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Core.ValidateDiskStore();
+                Core.ValidateDiskStore(MapStoreProgress(progress));
+                progress?.Report(new StoreOperationProgressDto(100, "Validation complete"));
             }, cancellationToken);
         }
 
         /// <inheritdoc/>
-        public Task UpgradeLegacyStoreAsync(CancellationToken cancellationToken = default)
+        public Task UpgradeLegacyStoreAsync(CancellationToken cancellationToken = default,
+            IProgress<StoreOperationProgressDto>? progress = null)
         {
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Core.UpgradeLegacyDiskStore();
+                Core.UpgradeLegacyDiskStore(MapStoreProgress(progress));
+                progress?.Report(new StoreOperationProgressDto(100, "Legacy store upgraded"));
             }, cancellationToken);
         }
 
@@ -1261,7 +1333,8 @@ namespace OPEN_LRD.Desktop.Services
         }
 
         /// <inheritdoc/>
-        public Task LoadModelWeightsAsync(string a12FilePath, CancellationToken cancellationToken = default)
+        public Task LoadModelWeightsAsync(string a12FilePath, CancellationToken cancellationToken = default,
+            IProgress<A12ModelLoadProgressDto>? progress = null)
         {
             return Task.Run(() =>
             {
@@ -1272,7 +1345,7 @@ namespace OPEN_LRD.Desktop.Services
                     throw new FileNotFoundException("Model weight file (.a12) not found.", cleanPath);
                 }
 
-                WeightModel wm = WeightFile.Read(cleanPath);
+                WeightModel wm = WeightFile.Read(cleanPath, expectedSha256: null, MapModelLoadProgress(progress));
                 var tok = new ByteLevelTokenizer(wm.Vocab);
                 ModelConfig cfg = wm.Weights.Config;
                 int blockSize = Math.Min(64, cfg.MaxSeq);
@@ -1285,6 +1358,7 @@ namespace OPEN_LRD.Desktop.Services
                 var pagedSequence = new PagedKvSequence(pool);
                 var dec = new OPEN_LRD.Reasoning.Inference.Decoder(wm.Weights, pagedSequence);
 
+                progress?.Report(new A12ModelLoadProgressDto(99, "Installing model"));
                 lock (modelSync)
                 {
                     loadedWeightModel = wm;
@@ -1296,6 +1370,7 @@ namespace OPEN_LRD.Desktop.Services
                     loadedAdapterPath = null;
                 }
                 NotifyStateChanged();
+                progress?.Report(new A12ModelLoadProgressDto(100, "Model loaded"));
             }, cancellationToken);
         }
 
@@ -1573,8 +1648,12 @@ namespace OPEN_LRD.Desktop.Services
                     throw new ArgumentException($"Unknown prompt template id '{options.PromptTemplateId}'.", nameof(options));
                 }
                 string effectiveProblem = BuildEffectivePrompt(trimmedProblem, options, template);
-                bool useTools = options.EnableKnowledgeTools || template.ToolSubset.Count > 0;
-                ToolRunner? tools = useTools ? LoadKnowledgeTools() : null;
+                bool useTools = options.EnableKnowledgeTools || options.EnableStageTools || options.EnableTrustTools ||
+                    template.ToolSubset.Count > 0;
+                IDisposable? trustScope = null;
+                ToolRunner? tools = useTools
+                    ? LoadKnowledgeTools(options.EnableStageTools, options.EnableTrustTools, out trustScope)
+                    : null;
                 var prompts = new RcPrompts(template.Version, template.ReasoningPrompt,
                     template.SummaryPrompt ?? RcPromptTexts.SummaryPrompt);
                 var rc = new RcDecoder(cancellableModel, tokenizer, rcConfig, prompts, gate, tools);
@@ -1692,6 +1771,10 @@ namespace OPEN_LRD.Desktop.Services
                         $"Rule '{blocked.RuleId}' triggered at {blocked.Path}",
                         Array.Empty<CandidateDisplayRow>(),
                         blockedTurns);
+                }
+                finally
+                {
+                    trustScope?.Dispose();
                 }
             }, cancellationToken);
         }
@@ -1993,13 +2076,16 @@ namespace OPEN_LRD.Desktop.Services
         public Task<VisualizerSnapshotDto> BuildGraphSnapshotAsync(
             int maxNodes = 5000,
             int maxLinks = 15000,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            IProgress<VisualizerSnapshotProgressDto>? progress = null)
         {
             return Task.Run(() =>
             {
+                progress?.Report(new VisualizerSnapshotProgressDto(2, "Starting snapshot build"));
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!IsInitialized)
                 {
+                    progress?.Report(new VisualizerSnapshotProgressDto(100, "Snapshot complete (core not initialized)"));
                     return new VisualizerSnapshotDto(
                         Array.Empty<VisualizerNodeDto>(),
                         Array.Empty<VisualizerLinkDto>(),
@@ -2009,8 +2095,11 @@ namespace OPEN_LRD.Desktop.Services
                 }
 
                 var presentations = Core.GetNodePresentations();
+                progress?.Report(new VisualizerSnapshotProgressDto(15, "Fetched node presentations"));
                 var derivations = Core.GetNodeDerivationSnapshots();
+                progress?.Report(new VisualizerSnapshotProgressDto(35, "Built node derivations"));
                 var layout = Core.GetNodeLayoutSnapshot(derivations);
+                progress?.Report(new VisualizerSnapshotProgressDto(45, "Calculated node layout"));
                 WeightModel? modelForTokenIds;
                 Dictionary<Guid, int>? tokenIdsByWordId;
                 lock (modelSync)
@@ -2022,10 +2111,16 @@ namespace OPEN_LRD.Desktop.Services
                 var labelsById = new Dictionary<Guid, string>();
 
                 int count = 0;
+                int nodeTotal = Math.Max(1, Math.Min(maxNodes, presentations.Count));
                 foreach (var kvp in presentations)
                 {
                     if (count++ >= maxNodes) break;
                     cancellationToken.ThrowIfCancellationRequested();
+                    if ((count & 63) == 0)
+                    {
+                        int nodePercent = 45 + 30 * Math.Min(count, nodeTotal) / nodeTotal;
+                        progress?.Report(new VisualizerSnapshotProgressDto(nodePercent, $"Converting node {count:N0}"));
+                    }
 
                     var repr = kvp.Value;
                     Guid nodeId = repr.GetNodeID();
@@ -2093,9 +2188,18 @@ namespace OPEN_LRD.Desktop.Services
 
                 var links = new List<VisualizerLinkDto>();
                 var allLinks = Core.GetAllTrustedLinks(null, null, null, null, null, maxLinks);
+                progress?.Report(new VisualizerSnapshotProgressDto(75, "Converting trusted links"));
+                int linkCount = 0;
+                int linkTotal = Math.Max(1, allLinks.Count);
                 foreach (var link in allLinks)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    linkCount++;
+                    if ((linkCount & 255) == 0)
+                    {
+                        int linkPercent = 75 + 15 * linkCount / linkTotal;
+                        progress?.Report(new VisualizerSnapshotProgressDto(linkPercent, $"Converting link {linkCount:N0}"));
+                    }
                     LinkCost? cost = Core.GetLinkCost(link.Provenance.AssertionId);
                     labelsById.TryGetValue(link.SourceNodeId, out string? srcLbl);
                     labelsById.TryGetValue(link.TargetNodeId, out string? dstLbl);
@@ -2153,16 +2257,17 @@ namespace OPEN_LRD.Desktop.Services
                         IsVisualOnly: true));
                 }
 
+                progress?.Report(new VisualizerSnapshotProgressDto(90, "Converting staged sentence links"));
                 foreach (Guid sentenceId in Core.GetUntrustedSentenceIds().OrderBy(id => id))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var sentence = Core.GetUntrustedSentenceBox(sentenceId);
-                    foreach (Guid wordId in sentence?.GetWords() ?? new List<Guid>())
+                    var sentence = Core.GetUntrustedSentenceBox(sentenceId);                    foreach (Guid wordId in sentence?.GetWords() ?? new List<Guid>())
                     {
                         AddStagedContainmentLink(sentenceId, "Sentence", wordId, "Word", "ContainsWord");
                     }
                 }
 
+                progress?.Report(new VisualizerSnapshotProgressDto(92, "Converting staged word/symbol links"));
                 foreach (Guid wordId in Core.GetUntrustedWordIds().OrderBy(id => id))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -2177,6 +2282,7 @@ namespace OPEN_LRD.Desktop.Services
                     .OrderBy(link => link.SourceId)
                     .ThenBy(link => link.TargetId)
                     .ThenBy(link => link.RelationType, StringComparer.Ordinal));
+                progress?.Report(new VisualizerSnapshotProgressDto(95, "Assembling snapshot layout"));
 
                 var layoutDto = new VisualizerLayoutDto(
                     layout.Buckets.Select(bucket => new VisualizerLayoutBucketDto(
@@ -2191,6 +2297,7 @@ namespace OPEN_LRD.Desktop.Services
                     layout.CoreAnchor.Y,
                     layout.CoreAnchor.Z);
 
+                progress?.Report(new VisualizerSnapshotProgressDto(100, "Snapshot complete"));
                 return new VisualizerSnapshotDto(
                     nodeList,
                     links,

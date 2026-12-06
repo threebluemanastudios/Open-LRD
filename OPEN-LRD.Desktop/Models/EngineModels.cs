@@ -81,6 +81,15 @@ namespace OPEN_LRD.Desktop.Models
         int CompletedRecords,
         int TotalRecords);
 
+    /// <summary>Monotonic 0-100% progress for a checkpoint or disk-store operation.</summary>
+    public sealed record StoreOperationProgressDto(int Percent, string Stage);
+
+    /// <summary>Monotonic 0-100% progress for building a Visualizer graph snapshot.</summary>
+    public sealed record VisualizerSnapshotProgressDto(int Percent, string Status);
+
+    /// <summary>Monotonic 0-100% progress for loading a full .a12 model.</summary>
+    public sealed record A12ModelLoadProgressDto(int Percent, string Stage);
+
     /// <summary>Summary row for a graph node in search and explorer views.</summary>
     public sealed record NodeSummaryDto(
         Guid NodeId,
@@ -171,7 +180,9 @@ namespace OPEN_LRD.Desktop.Models
         bool GroundWithCoreKnowledge = false,
         bool IncludeUntrustedStagedText = false,
         bool EnableKnowledgeTools = false,
-        string PromptTemplateId = "paper");
+        string PromptTemplateId = "paper",
+        bool EnableTrustTools = false,
+        bool EnableStageTools = false);
 
     /// <summary>One selectable prompt-template entry for the RC category dropdown.</summary>
     public sealed record PromptTemplateChoiceDto(string Id, string DisplayName, string Category);

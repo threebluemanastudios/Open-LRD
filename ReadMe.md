@@ -94,14 +94,20 @@ The engine project contains:
   conversations, expressions, vectors, and value types.
 - `Persistence/`: binary serializers and partitioned
   checkpoint storage.
-- `Skills/`: computational, mathematical, physical, and
-  knowledge-query function libraries.
+- `Skills/`: computational, mathematical, physical,
+  knowledge-query, and dictionary tool libraries.
 - `Tools/`: lossless character-grid file parsing and
   writing.
 - `Reasoning/`: link learning (`LinkLearning.cs`), the
   local inference runtime (`Inference/`), the reasoning
   cache decoder (`RcDecoder.cs`), prompt templates,
-  knowledge retrieval, tool calling, and the output gate.
+  knowledge retrieval, tool calling, the output gate, and
+  the two-model consensus trust path (`Consensus/`).
+- `Model_Importer/` and `Gcide_Importer/`: `.a12`
+  vocabulary/BPE merge import, GCIDE lexical import, and
+  deterministic cross-linking.
+- `Config/`: hash-pinned tool allowlist, output gate, and
+  simulation skill configuration.
 - `PhysicsSim/`: vector math, integrators, solvers, FFT,
   N-body, headless simulation, result files, and graph
   bridging.
@@ -554,9 +560,11 @@ colors, and sizes plus links in a batched `Viewport3D`.
 `Graph3DControl` provides a fly/orbit camera, raycast
 picking, selection and hover highlights, and decluttered 2D
 labels. The side panel unifies node and link inspection and
-parameter search. View settings expose exactly three
-sliders (movement speed, rotation speed, mesh scale), plus
-label and overlay toggles. Layout biases remain core-only.
+parameter search. View settings expose six sliders
+(movement speed, rotation speed, mesh scale, minimum
+weight/similarity, semantic top-K, and cluster node budget),
+plus label and overlay toggles. Layout biases remain
+core-only.
 
 ### Headless simulation
 
@@ -804,11 +812,49 @@ from `[UNTRUSTED/STAGED]` content.
 - `ToolAllowlist` reads `tool-allowlist.json` and verifies
   its SHA-256. Every entry must name a registered function;
   write-capable functions are marked explicitly.
-- The shipped allowlist covers symbolic, simulation, and
-  knowledge skills.
+- The shipped allowlist covers symbolic, simulation,
+  knowledge, and dictionary skills. Dictionary entries
+  carry an effect (`read`, `stage`, or `trust`); the
+  default policy is read-only.
 - `RcDecoder` can run allowlisted calls after each
   reasoning turn and feed results into the next summary
   context. Without a runner the decoder is unchanged.
+
+### Dictionary tools and the trust path
+
+- **Read** tools retrieve symbols, words, sentences, senses,
+  usages, groups, and reconstructed text. They are enabled
+  with the normal knowledge tools.
+- **Stage/edit** tools create or modify untrusted boxes
+  only. They are opt-in in the Desktop and use bounded
+  text and placeholder-only identity edits.
+- **Trust** tools request promotion of staged symbols,
+  words, sentences, or sentence subgraphs. Promotion runs
+  only through `TrustPromotionService`: dependency and
+  output-gate pre-checks, two-model consensus outside the
+  graph lock, a definition-hash stale check, then a
+  write-lock commit and audit record.
+- Consensus uses two distinct model families and requires
+  both to approve at an agreement score of at least 0.80.
+  The default transport is the local OpenCode gateway at
+  `http://127.0.0.1:4096`; an OpenAI-compatible override is
+  available. Missing credentials, timeouts, parse failures,
+  low scores, and direct conflicts fail closed to
+  `UNCERTAIN`/untrusted. Transient 429/5xx responses retry
+  at most twice with jitter.
+- A Desktop operator confirmation is the explicit fallback
+  when consensus does not approve; direct conflicts stay
+  quarantined. Headless runs deny because no confirmation
+  handler exists.
+- Successful sentence promotions attach a deterministic
+  trusted provenance group/source named for both models.
+  Decisions append JSON lines to `trust-audit.jsonl` beside
+  the executable; keys and authorization headers are never
+  recorded.
+- Trust tools, prompts, and approvals are disabled unless
+  the Desktop stage/trust toggles are on. Trust quotas are
+  10 per run and 1 per turn, reserved before network I/O and
+  refunded on refusal, cancellation, or error.
 
 ### Output gate
 
@@ -954,12 +1000,13 @@ explicit `Compile Include` entries. It covers:
   optimization, and graph algorithms;
 - units, measurement, physics, and extreme scalars;
 - link learning, label ranking, physics simulation,
-  knowledge retrieval, tool use, output gating, and the
-  inference runtime (kernels, attention, KV paging, prefix
-  caching, batched decoding, tokenizer, adapter).
+  knowledge retrieval, dictionary tools, the consensus
+  trust path, output gating, and the inference runtime
+  (kernels, attention, KV paging, prefix caching, batched
+  decoding, tokenizer, adapter).
 
-The default suite reports **454 passed, 0 failed**. With
-`--scale-gate` it runs two more heavy checks (456 total):
+The default suite reports **548 passed, 0 failed**. With
+`--scale-gate` it runs two more heavy checks (550 total):
 the seeded 10k-node/100k-link calibration and a worst-case
 search benchmark with tie-heavy and parallel-edge graphs.
 Re-measure and use the printed count rather than
@@ -970,8 +1017,9 @@ and `REAL_MODEL_A12=<path>` are set.
 
 `OPEN-LRD.Desktop.Tests` is a Windows-only STA runner for
 MVVM primitives, view models, mock and real core services,
-and window/3D lifecycle. It currently reports **55 passed,
-0 failed**.
+and window/3D lifecycle. The runner registers **67 tests**;
+run it on Windows for the printed pass count (WSL checks
+compilation only).
 
 Benchmarks use a Release build. Discard the first pass as
 warm-up and record only a later pass. Store load:
@@ -1004,6 +1052,13 @@ own `.csproj`:
   independent fp32 reference, quantized or dequantized.
 - `tools/TokenizerConformance`: checks the tokenizer
   against external golden vectors.
+- `tools/QualityGate`: runs the C9 int8-vs-reference gate
+  and the non-gating category report.
+- `tools/GcideImport`: imports the `.a12` vocabulary/BPE
+  graph, the full GCIDE corpus, and the lexical cross-links.
+- `tools/Trainer`, `tools/TrainingData`, `tools/TrainingSamples`,
+  `tools/TrainingMeasure`, and `tools/TrainingEval`: C10
+  manifest, sampling, measurement, training, and evaluation.
 - `Generator/`: generates the fixed RC corpus and imports
   published sources. Generated output is ignored.
 - `RCBench/`: inference and attention benchmarks that

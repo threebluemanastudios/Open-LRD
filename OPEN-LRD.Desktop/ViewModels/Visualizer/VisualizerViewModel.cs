@@ -179,6 +179,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
 
         private bool isBusy;
         private string statusMessage = "Ready. Press Refresh Graph to load the 3D presentation snapshot.";
+        private double snapshotProgressPercent;
+        private string snapshotProgressStatus = "Idle";
         private VisualizerLayoutDto? layout;
 
         /// <summary>Gets the collection of nodes currently visible after filtering.</summary>
@@ -783,6 +785,20 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             private set => SetProperty(ref statusMessage, value);
         }
 
+        /// <summary>Gets the current snapshot build percentage.</summary>
+        public double SnapshotProgressPercent
+        {
+            get => snapshotProgressPercent;
+            private set => SetProperty(ref snapshotProgressPercent, Math.Clamp(value, 0, 100));
+        }
+
+        /// <summary>Gets the current snapshot build stage label.</summary>
+        public string SnapshotProgressStatus
+        {
+            get => snapshotProgressStatus;
+            private set => SetProperty(ref snapshotProgressStatus, value);
+        }
+
         /// <summary>Gets the command to reload the 3D graph snapshot from Core.</summary>
         public AsyncRelayCommand RefreshSnapshotCommand { get; }
 
@@ -963,11 +979,22 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         private async Task RefreshSnapshotAsync(CancellationToken cancellationToken)
         {
             IsBusy = true;
+            SnapshotProgressPercent = 0;
+            SnapshotProgressStatus = "Starting snapshot build";
             StatusMessage = "Loading pre-calculated 3D presentation snapshot from Core...";
+            var progress = new Progress<VisualizerSnapshotProgressDto>(update =>
+            {
+                dispatcherService.Invoke(() =>
+                {
+                    if (update.Percent < SnapshotProgressPercent) return;
+                    SnapshotProgressPercent = update.Percent;
+                    if (!string.IsNullOrWhiteSpace(update.Status)) SnapshotProgressStatus = update.Status;
+                });
+            });
 
             try
             {
-                var snapshot = await engineService.BuildGraphSnapshotAsync(MaxNodes, MaxLinks, cancellationToken);
+                var snapshot = await engineService.BuildGraphSnapshotAsync(MaxNodes, MaxLinks, cancellationToken, progress);
                 string fullStoreSummary = string.Empty;
                 if (snapshot.TotalGraphNodes > snapshot.Nodes.Count)
                 {
@@ -1010,6 +1037,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
 
                     ApplyFilters();
                     FrameAllRequestId++;
+                    SnapshotProgressPercent = 100;
+                    SnapshotProgressStatus = "Snapshot complete";
                     StatusMessage = $"Snapshot ready: {VisibleNodes.Count} node(s), {VisibleLinks.Count} link(s) displayed." + fullStoreSummary;
                 });
             }

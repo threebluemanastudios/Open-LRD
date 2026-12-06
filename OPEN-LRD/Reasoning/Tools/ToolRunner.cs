@@ -43,14 +43,24 @@ namespace OPEN_LRD.Reasoning.Tools
         public const int MaximumCallsPerTurn = 8;
 
         private readonly ToolAllowlist allowlist;
+        private readonly DictionaryToolPolicy policy;
         private readonly Dictionary<string, int> callsByFunction = new Dictionary<string, int>(StringComparer.Ordinal);
         private int callCount;
 
-        /// <summary>Creates a runner for one RC run. Counters start at zero.</summary>
+        /// <summary>Creates a runner for one RC run with read-only effects. Counters start at zero.</summary>
         /// <param name="allowlist">The loaded allowlist. Required: there is no default.</param>
         public ToolRunner(ToolAllowlist allowlist)
+            : this(allowlist, null)
+        {
+        }
+
+        /// <summary>Creates a runner for one RC run with an explicit effect policy. Counters start at zero.</summary>
+        /// <param name="allowlist">The loaded allowlist. Required: there is no default.</param>
+        /// <param name="policy">Effect policy. A null policy permits read effects only (fail closed).</param>
+        public ToolRunner(ToolAllowlist allowlist, DictionaryToolPolicy? policy)
         {
             this.allowlist = allowlist ?? throw new ArgumentNullException(nameof(allowlist));
+            this.policy = policy ?? DictionaryToolPolicy.ReadOnly;
         }
 
         /// <summary>Total calls dispatched or refused in this run.</summary>
@@ -63,6 +73,7 @@ namespace OPEN_LRD.Reasoning.Tools
             ArgumentNullException.ThrowIfNull(call);
             ToolAllowEntry? entry = allowlist.Find(call.Name);
             if (entry is null) return Refuse(call.Name, "function is not on the allowlist");
+            if (!policy.Allows(entry.Effect)) return Refuse(call.Name, $"the '{entry.Effect}' tool tier is disabled");
 
             callsByFunction.TryGetValue(call.Name, out int used);
             if (used >= entry.MaxCallsPerRun) return Refuse(call.Name, "per-run call limit reached");
@@ -133,7 +144,7 @@ namespace OPEN_LRD.Reasoning.Tools
             return candidates[0];
         }
 
-        private static bool TryConvert(JsonElement e, Type target, out object? value)
+        internal static bool TryConvert(JsonElement e, Type target, out object? value)
         {
             value = null;
             try
@@ -162,6 +173,44 @@ namespace OPEN_LRD.Reasoning.Tools
                     value = e.GetBoolean();
                     return true;
                 }
+                if (target == typeof(Guid))
+                {
+                    if (e.ValueKind != JsonValueKind.String) return false;
+                    if (!Guid.TryParse(e.GetString(), out Guid id) || id == Guid.Empty) return false;
+                    value = id;
+                    return true;
+                }
+                if (target == typeof(char))
+                {
+                    if (e.ValueKind != JsonValueKind.String) return false;
+                    string? text = e.GetString();
+                    if (text is null || text.Length != 1) return false;
+                    value = text[0];
+                    return true;
+                }
+                if (target.IsEnum)
+                {
+                    if (e.ValueKind != JsonValueKind.String) return false;
+                    string? name = e.GetString();
+                    if (string.IsNullOrWhiteSpace(name)) return false;
+                    if (long.TryParse(name, NumberStyles.Integer, CultureInfo.InvariantCulture, out _)) return false;
+                    if (!Enum.TryParse(target, name, ignoreCase: true, out object? parsed) || parsed is null) return false;
+                    if (!Enum.IsDefined(target, parsed)) return false;
+                    value = parsed;
+                    return true;
+                }
+                if (target == typeof(string[]))
+                {
+                    if (e.ValueKind != JsonValueKind.Array) return false;
+                    var items = new List<string>();
+                    foreach (JsonElement item in e.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.String) return false;
+                        items.Add(item.GetString()!);
+                    }
+                    value = items.ToArray();
+                    return true;
+                }
                 return false;
             }
             catch (FormatException)
@@ -171,7 +220,15 @@ namespace OPEN_LRD.Reasoning.Tools
         }
 
         private static string TypeName(Type t) =>
-            t == typeof(string) ? "a string" : t == typeof(int) ? "an integer" : t == typeof(double) ? "a number" : t == typeof(bool) ? "true or false" : t.Name;
+            t == typeof(string) ? "a string"
+            : t == typeof(int) ? "an integer"
+            : t == typeof(double) ? "a number"
+            : t == typeof(bool) ? "true or false"
+            : t == typeof(Guid) ? "a GUID"
+            : t == typeof(char) ? "a single character"
+            : t == typeof(string[]) ? "an array of strings"
+            : t.IsEnum ? "a valid " + t.Name + " name"
+            : t.Name;
 
         private static string FormatValue(object? value) => value switch
         {
