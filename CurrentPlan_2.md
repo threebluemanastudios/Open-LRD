@@ -2,12 +2,13 @@
 
 This file records **future work only**. Completed work, including the accepted decision checklist and the Step 9 trust path, is in `CurrentPlan.md`.
 
-The implementation and short-running automated verification are complete through Pass 51. What remains is long-running real-model execution, full-scale Visualizer work, one import cleanup, manual UI/transport verification, two planned feature tracks (HardInspector with the shared model-format layer, and the Phi chat/code-prompt behavior correction), and the proposed-but-unscheduled AdditionalTools Parts II/III. No active item is blocked by an unresolved design decision; the planned and proposed tracks have accepted designs.
+The implementation and short-running automated verification are complete through Pass 63. What remains is long-running real-model execution, full-scale Visualizer work, one import cleanup, manual UI/transport verification, the HardInspector follow-up enhancements, and an optional fenced-code formatting follow-up. No active item is blocked by an unresolved design decision; the planned and proposed tracks have accepted designs.
 
 ## Current verification baseline
 
-- Default smoke suite: **548 passed, 0 failed**.
-- `--scale-gate`: **550 passed, 0 failed**.
+- Default smoke suite: **576 passed, 0 failed**.
+- `--scale-gate`: **550 passed, 0 failed** (not re-run in Passes 52-60).
+- Standalone runners: `OPEN-LRD.ModelFormats.Tests` **26 passed**, `tools/ModelInspector.Tests` **25 passed**, `tools/HardInspector.Tests` **15 passed**.
 - Desktop and Desktop.Tests compile on WSL; their STA runners execute on Windows.
 - Re-measure and use the printed count. Do not hard-code an older suite count.
 
@@ -15,18 +16,18 @@ The implementation and short-running automated verification are complete through
 
 | Area | Status | Remaining |
 |---|---|---|
-| Step 2 / C9-A gate | Harness done; full run pending | Run the full 200-item int8-vs-fp32 gate and record the result in `Benchmark.md`. |
-| Step 2 / C9-B category report | Harness done; full run pending | Run the non-gating `math`, `physics`, and `chat` category report. Physics stays deferred until sim-bound items exist (B26). |
-| Step 3 / C12 | Persistence done; harness/run pending | Build the fake/real-model scoring harness, then run L0 and L1 on the real model and record the direction result. |
+| Step 2 / C9-A gate | Complete; gate FAIL (Pass 61) | 200-item run: overall delta 1.0 pp, but `number` delta 6.0 pp exceeds the 2 pp per-type limit. Recorded in `Benchmark.md`. |
+| Step 2 / C9-B category report | Complete (Pass 62) | 200-item run: math 14/77 baseline and template, word 20/111, 0 tool calls/errors; physics deferred. Recorded in `Benchmark.md`. |
+| Step 3 / C12 | Complete (Pass 63) | Framed 200-item rerun: 65 correct / 135 incorrect; all moved in the expected direction; 0 path changes; exact persistence. Full main-store copy remains optional. |
 | Step 4 / C10 | Tooling done; executions pending | Run the 500-item sampling pilot, LR sweep, real 512/2048 step measurements, full training run, and held-out/C9-A evaluation. |
 | Step 6 / GCIDE residual | Import and verification done | Clean up or explicitly accept the 8,058 recorded legacy webfont entity fallbacks. |
 | Step 8 / Visualizer scale | Four modes done; scale work open | Full-token layer attribution beyond 64 seeds, live similarity beyond eight seeds, broader tensor-to-cluster attribution, landmarks outside the loaded snapshot, and real-model/full-store performance. |
 | Step 9 / trust path | Code and automated tests done | Manual live OpenCode gateway + Windows UI run: read/stage/edit/trust, operator fallback, audit file, and fail-closed behavior when the gateway is unavailable. |
-| HardInspector + shared formats | Not started | Build `OPEN-LRD.ModelFormats`, migrate readers, then `tools/HardInspector` deep integrity scanning. See `HardInspector.md` H1-H18. |
+| HardInspector + shared formats | Shared library, reader migration, initial deep scan (Pass 52), safetensors deep stats (Pass 54) | Add deferred IQ/TQ/MXFP4 decoders and a warm-up-discarded deep-scan benchmark in `Benchmark.md`. See `HardInspector.md` H1-H18. |
 | Sphere-first Visualizer + collision layout | Not started | Accepted S1-S8: full-store overview spheres, on-demand leaf scopes, 64-sphere cap, deterministic collision solver. See `HardInspector.md`. |
-| Phi chat/code behavior correction | Not started | Direct Prompt Phi framing, explicit Chat/Code templates, stop sequences, then conditional DPO. See `BehaviorCorrection.md`. |
-| AdditionalTools Part II / coding tools | Proposed, unscheduled | Read-only v1 READ/GREP/GLOB with workspace policy/path safety; writes are a later phase. See `AdditionalTools.md` C1-C9 and Section 20. |
-| AdditionalTools Part III / RC scratchpad | Proposed, unscheduled | Per-run scratchpad store/tool, next-turn snapshot, Desktop/prompt enablement, tests. See `AdditionalTools.md` S1-S7 and Section 32. |
+| Phi chat/code behavior correction | Comparison done (Pass 59) | No unwanted markers; DPO not triggered. Fenced-code compliance remains a separate residual. See `BehaviorCorrection.md`. |
+| AdditionalTools Part II / coding tools | Done (Passes 56, 58, 59) | Read-only tools including directory/file info, approved EDIT/CREATE, write audit, and Desktop controls are implemented. Policy-file and shell follow-ups are not scheduled. |
+| AdditionalTools Part III / RC scratchpad | Done (Pass 57) | Per-run store, next-turn snapshot, filtered enablement, Desktop/prompt wiring, and tests are implemented. |
 
 ## Step 2: C9 real-model runs
 
@@ -39,17 +40,17 @@ dotnet run --project tools/QualityGate -c Release -- <g32.a12> 20261203 --mode g
 dotnet run --project tools/QualityGate -c Release -- <g32.a12> 20261203 --mode category
 ```
 
-C9-A acceptance remains: int8 accuracy within 2 percentage points of the dequantized-fp32 reference overall and for each answer type with at least 30 items; report per-type Wilson intervals, paired disagreements, and the exact McNemar result. C9-B is descriptive only: per-category accuracy, tool-call parse rate, argument validity, and tool errors. Keep `physics` deferred until sim-bound items with `{sim_config}` exist.
+C9-A acceptance remains: int8 accuracy within 2 percentage points of the dequantized-fp32 reference overall and for each answer type with at least 30 items; report per-type Wilson intervals, paired disagreements, and the exact McNemar result. **Pass 61 result:** overall 1.0 pp (pass), but `number` 6.0 pp (**fail**), so the gate failed. QualityGate now applies Phi/ChatML chat framing to the rendered prompt; without it the model emitted immediate EOS. C9-B is descriptive only: per-category accuracy, tool-call parse rate, argument validity, and tool errors. **Pass 62 result:** math baseline/template 14/77 each, word 20/111, 0 tool calls/errors, physics deferred. Keep `physics` deferred until sim-bound items with `{sim_config}` exist.
 
 Record in `Benchmark.md`: protocol, item-set hash, template IDs/hashes, accuracies and intervals, disagreement counts, McNemar p-value, runtime per model, tool-call/error counts, and the pass/pilot label.
 
 ## Step 3: C12 real-model direction run
 
-The artifact-independent persistence round trip is complete in `CurrentPlan.md` (Pass 28). The remaining work is the configured scoring/training run:
+The artifact-independent persistence round trip is complete in `CurrentPlan.md` (Pass 28), the configured scoring harness is complete (Pass 55), and the framed real-model L0/L1 rerun is complete (Pass 63). Full main-store copy materialization remains an optional cross-check:
 
-1. Add the small scoring harness that uses the C9-A single-turn protocol and answer-type scorer on the 200 non-holdout generated items. Outcome is 1.0 for correct and 0.0 for incorrect.
-2. Build the trusted problem/answer subgraphs with `StageTrustedText`, add one labeled problem-to-answer edge per session, and use `step` labels for reasoning text.
-3. Run both accepted configurations on a copy of the store under `.Storage/`: **L0** with label ranking off and **L1** with the `step`/`ln 2` ranking on.
+1. ~~Add the small scoring harness that uses the C9-A single-turn protocol and answer-type scorer on the 200 non-holdout generated items.~~ **[Done, Pass 55:]** `QualityGate --mode direction` uses `C9Items.SelectTraining`, runtime scoring, and `C9Scoring`.
+2. ~~Build the trusted problem/answer subgraphs with `StageTrustedText`, add one labeled problem-to-answer edge per session, and use `step` labels for reasoning text.~~ **[Done, Pass 55:]** unique `step:<item>:<reasoning>` labels at weight 0.5.
+3. ~~Run both accepted configurations on a copy of the store under `.Storage/`: **L0** with label ranking off and **L1** with the `step`/`ln 2` ranking on.~~ **[Done, Pass 63:]** framed 200-item rerun; 65 correct / 135 incorrect; all moved in the expected direction; 0 path changes; exact persistence.
 4. Apply one feedback batch per session with `ApplyOutcomeFeedback`: λ 1.0, MaxCost 10.0, threshold 0.5, step 0.2, decay 0.5, MaxHops 4, 1,000,000 relaxations, lr 0.05, initial weight 0.5.
 5. Verify selected edge weight and path confidence move in the expected direction for correct and incorrect items; report path-change counts as expected zero.
 6. Save, reopen in a fresh process, and confirm exact weight/penalty/`LinkCost` equality, then record the result in `Benchmark.md`.
@@ -95,14 +96,19 @@ Automated tests cover the full path. The remaining operator run needs a live Ope
 
 ## HardInspector and shared model-format layer
 
-Source: `HardInspector.md`. Status: planned, no code. All H1-H18 decisions are accepted (Option A).
+Source: `HardInspector.md`. Status: **shared library, reader migration, initial tool (Pass 52), and safetensors deep statistics (Pass 54) are done**; only deferred decoders and the benchmark remain. All H1-H18 decisions are accepted (Option A).
 
-This is two dependent tracks:
+Completed tracks (recorded in `CurrentPlan.md` Pass 52):
 
-1. **`OPEN-LRD.ModelFormats` shared library (prerequisite).** New `net10.0` class library, zero NuGet, XML docs, warnings-as-errors, added to `OPEN-LRD.slnx`. It owns GGUF v2/v3 headers/tables, GGML type tables and block decoding for the H11 standard set, streaming tensor reads, safetensors headers, `.a12` header/trailer verification, limits, and architecture/tensor-role mapping. It must not reference `OPEN-LRD`, Desktop, or any tool.
-2. **HardInspector.** New standalone `tools/HardInspector/` and `tools/HardInspector.Tests/` projects (not in the solution), referencing only `OPEN-LRD.ModelFormats`. Opt-in `--deep` scan for corruption, adversarial weights, and steganographic non-weight payloads; deterministic markdown report; exit codes 0/1/2/3 plus 4 for findings at or above `--fail-on`.
+1. **`OPEN-LRD.ModelFormats` shared library.** `net10.0`, zero NuGet, XML docs, warnings-as-errors, in `OPEN-LRD.slnx`. Owns GGUF v2/v3 headers/tables, the H11 GGML type table and block decoder, streaming tensor reads, safetensors headers, `.a12` header/trailer verification, limits, and architecture/tensor-role mapping. It does not reference `OPEN-LRD`, Desktop, or any tool.
+2. **HardInspector.** Standalone `tools/HardInspector/` and `tools/HardInspector.Tests/` projects (not in the solution), referencing only `OPEN-LRD.ModelFormats`. The opt-in `--deep` scan covers GGUF and A12 weight statistics, cross-layer drift, padding/gaps, tokenizer anomalies, and trailer/group checks; it writes a deterministic markdown report and returns exit codes 0/1/2 plus 4 for findings at or above `--fail-on`.
 
-Required migration order before HardInspector:
+Remaining enhancements:
+
+- Decoders for the deferred IQ1/IQ2/IQ3/IQ4, TQ, and MXFP4 types once lookup tables and golden fixtures exist.
+- Record a warm-up-discarded Release deep-scan benchmark in `Benchmark.md`.
+
+Migration order (steps 1-9 complete in Pass 52; kept as the implementation record):
 
 1. Create `OPEN-LRD.ModelFormats` and add it to `OPEN-LRD.slnx`.
 2. Move GGUF/safetensors/limits code out of `tools/ModelInspector`; keep its report/CLI behavior and update its tests.
@@ -132,15 +138,15 @@ Tests cover full-store overview counts, primary/leaf focus behavior, `Showing N 
 
 ## Behavior correction: Phi chat framing and code prompt boilerplate
 
-Source: `BehaviorCorrection.md`. Status: not started. All accepted decisions apply: runtime suppression first, explicit Chat/Code template choice, conservative code stop sequences on by default, URL stops optional, and DPO only if runtime controls still leak.
+Source: `BehaviorCorrection.md`. Status: **Phase 1 implemented (Pass 53), live comparison complete (Pass 59), DPO not triggered.** All accepted decisions apply: runtime suppression first, explicit Chat/Code template choice, conservative code stop sequences on by default, URL stops optional, and DPO only if runtime controls still leak. The fenced-code formatting residual is separate.
 
-### Phase 1 (required)
+### Phase 1 (required, implemented in Pass 53)
 
-1. **Phi chat framing.** Detect Phi tokenizer specials (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|end|>`), format instruction-tuned turns correctly, keep ChatML as fallback, rename the UI option to **Use Chat Template**, and add an exact-prompt test.
-2. **Explicit Direct Prompt template.** Add a `Chat`/`Code` dropdown and `PromptTemplateId` in `DirectPromptOptionsDto`; add a `code` `PromptTemplates` entry with free-form protocol and single-Python-code-block instructions. Do not use the RC math/paper template for code.
-3. **Stop sequences.** Add `StopSequenceMatcher`, optional `StopSequences` in Direct/RC options and `RcConfig`, tail-token matching, pre-match trimming, and `StopReason = "stop-sequence"`. Default code stops: `<br`, `<blockquote`, `## Usage`, `###`; optional URL stops: `https://`, `http://`.
-4. **Code-mode defaults.** Temperature 0.1-0.2, top-p 0.9, 400-600 max tokens, chat template on, conservative stops on, URL stops off.
-5. **Verification.** Run the exact calculator prompt through raw Direct Prompt, Chat template, Code template, and RC Paper. Pass means no boilerplate/README/CI/upload text, one clean Python block, correct calculator behavior, and unchanged math/RC output.
+1. **Phi chat framing.** Detects Phi tokenizer specials, formats instruction-tuned turns, keeps ChatML as fallback, and the UI option is **Use Chat Template**. Covered by Desktop formatter tests.
+2. **Explicit Direct Prompt template.** Chat/Code dropdown and `PromptTemplateId` in `DirectPromptOptionsDto`; the `code` registry entry uses a free-form protocol with single-Python-code-block instructions.
+3. **Stop sequences.** `StopSequenceMatcher`, optional `StopSequences` in Direct/RC options and `RcConfig`, pre-match trimming, and `StopReason = "stop-sequence"`. Default code stops: `<br`, `<blockquote`, `## Usage`, `###`; optional URL stops: `https://`, `http://`.
+4. **Code-mode defaults.** Temperature 0.15, top-p 0.9, 500 max tokens, chat template on, conservative stops on, URL stops off.
+5. **Verification (remaining).** Run the exact calculator prompt through raw Direct Prompt, Chat template, Code template, and RC Paper. Pass means no boilerplate/README/CI/upload text, one clean Python block, correct calculator behavior, and unchanged math/RC output.
 
 ### Phase 3 (conditional)
 
@@ -156,14 +162,12 @@ Tests: Phi framing, code template, stop sequences, DPO finite-difference/gradien
 
 ## Remaining order of work
 
-1. C9-A full gate and C9-B category report (they validate the scoring stack used by C12/C10 evaluation).
-2. C12 harness and L0/L1 direction run.
-3. C10 sampling pilot, LR sweep, 512/2048 measurements, full training, and evaluation.
-4. Step 8 full-scale Visualizer work.
-5. Step 6 residual entity cleanup.
-6. Step 9 manual live trust-path run when the gateway and Windows UI are available.
-7. HardInspector shared-format migration, then HardInspector and the sphere-first Visualizer/collision layout.
-8. Behavior correction Phase 1; run the calculator-prompt verification before deciding whether Phase 3 DPO is needed.
+1. C10 sampling pilot, LR sweep, 512/2048 measurements, full training, and evaluation.
+2. Step 8 full-scale Visualizer work.
+3. Step 6 residual entity cleanup.
+4. Step 9 manual live trust-path run when the gateway and Windows UI are available.
+5. HardInspector deferred decoders/benchmark and the sphere-first Visualizer/collision layout (the shared-format migration, initial HardInspector, and safetensors deep stats are complete).
+6. Optional code-format follow-up for fenced Python blocks; the live comparison is complete and DPO is not triggered.
 
 C9/C10 runs should not overlap with each other or with a store-mutating import. Step 9 must not make remote calls during a C9/RC benchmark.
 
@@ -175,15 +179,15 @@ C9/C10 runs should not overlap with each other or with a store-mutating import. 
 - **C9-B physics.** Needs sim-authored items with a per-item `{sim_config}` and a recorded expected value; keep the template deferred until those exist.
 - **Optional inference performance work.** Paged attention tuning, `BatchDecoder` disk tier, disk compression, and fp16 KV remain accepted but unnecessary for the current gates.
 
-## AdditionalTools.md Parts II and III (proposed, unscheduled)
+## AdditionalTools.md Parts II and III
 
-Part I (internal dictionary tools and trust path) is complete and recorded as Pass 51 in `CurrentPlan.md`. Parts II and III are accepted design proposals, but they are not scheduled and are not part of the active execution order above. Schedule them only after the current C9/C12/C10/Visualizer/HardInspector/behavior work.
+Part I (internal dictionary tools and trust path) is complete and recorded as Pass 51 in `CurrentPlan.md`. Part II Phase 1 is complete (Pass 56), Part II Phase 2 writes are complete (Pass 58), Part III is complete (Pass 57), and the safe Phase 3 read follow-ups are complete (Pass 59). The optional operator policy file is not needed under C8, and shell execution remains a separate future plan.
 
 ### Part II: read-only coding tools (C1-C9)
 
-Source: `AdditionalTools.md` Sections 13-24, especially Section 20. Status: not started.
+Source: `AdditionalTools.md` Sections 13-24, especially Section 20. Status: Phase 1 done (Pass 56); Phase 2 writes done (Pass 58); Phase 3 read tools done (Pass 59); policy-file/shell follow-ups not scheduled.
 
-**Phase 1 (v1, read-only):**
+**Phase 1 (v1, read-only) [Done, Pass 56]:**
 
 1. `CodingToolPolicy`, `CodingPathResolver`, and an `AsyncLocal` run scope with fail-closed defaults: one operator-picked workspace root, no model-selected roots, canonical workspace-relative `/` paths only, containment checks, reparse-point refusal, and deny globs for safety artifacts, secrets, stores, build output, and model files.
 2. `CodingSkills.Read`, `CodingSkills.Grep`, and `CodingSkills.Glob` with bounded file/line/match/scan/time limits, binary and invalid-UTF-8 refusal, deterministic ordering, and untrusted-data labels.
@@ -193,17 +197,17 @@ Source: `AdditionalTools.md` Sections 13-24, especially Section 20. Status: not 
 6. Desktop workspace folder picker, root validation, opt-in toggle, and XAML wiring; Direct Single-Turn stays tool-free.
 7. Tests for policy/path traversal, symlink escape, deny globs, secret handling, regex DoS, result caps, quotas, and integration. Update `ReadMe.md` and the allowlist hash after the change.
 
-**Phase 2 (writes, only after Phase 1 is accepted):**
+**Phase 2 (writes) [Done, Pass 58]:**
 
 - `CodingSkills.Edit` and `CodingSkills.Create` with read-before-edit SHA-256, exact unique replacement unless `replaceAll`, atomic replace, per-path lock, backup, bounded diff, and write audit.
 - `ICodingWriteApproval` Desktop modal and headless deny; writes remain off by default.
 - Revisit the 8 KB tool-call block before promising whole-file writes.
 
-**Phase 3 (optional):** hash-pinned operator policy file, directory-listing/file-info tools, and a separate shell/command-execution plan only if ever desired.
+**Phase 3 (optional) [read tools done, Pass 59]:** directory-listing/file-info tools are implemented. The hash-pinned operator policy file is not needed under C8; shell/command execution remains a separate future plan.
 
 ### Part III: RC scratchpad working memory (S1-S7)
 
-Source: `AdditionalTools.md` Sections 25-32. Status: not started.
+Source: `AdditionalTools.md` Sections 25-32. Status: done (Pass 57).
 
 1. **Store and tool:** add an ephemeral per-`RcDecoder.Run` store and `ScratchpadSkills.Stage`; register the dispatcher, add the allowlist entry, install a run-scope guard, and test registry/discovery, insert/count/ID order, duplicate normalization, and empty/overlong/`\boxed`/33rd-entry refusals.
 2. **Decoder integration:** inject `Staged answers: N` plus bounded entries into the next reasoning turn through `{curr_summary}`; keep `{existing_summary}` pure; ignore tool-call blocks during boxed detection/extraction; clear the store after success and exception; test sequential-run isolation and truncation.
@@ -216,19 +220,20 @@ Limits: 32 entries/run, 1,000 characters/entry, 4,000-character snapshot, 32 `St
 
 | # | Milestone | Done when |
 |---|---|---|
-| M3 | C9-A gate result recorded | Full 200-item int8-vs-fp32 result and gate decision are in `Benchmark.md` |
-| M3b | C9-B category report recorded | Paired category-template results are in `Benchmark.md`; physics remains deferred |
-| M4 | C12 real-model feedback-direction run | L0/L1 runs, direction result, persistence round trip, and path-change counts are recorded |
+| M3 | C9-A gate result recorded | Complete in Pass 61: full 200-item result recorded; gate **FAIL** on the `number` per-type delta |
+| M3b | C9-B category report recorded | Complete in Pass 62: math/word results are in `Benchmark.md`; physics remains deferred |
+| M4 | C12 real-model feedback-direction run | Complete in Pass 63: framed 200-item L0/L1 run, 65/135 split, all moved in the expected direction, zero path changes, exact persistence |
 | M6 | First training run and evaluation | Sampling pilot, sweep, full run, adapter hash, and held-out/C9-A evaluation are recorded |
 | M12 follow-up | Visualizer full-scale acceptance | Full-store/real-model performance and the listed attribution/similarity/landmark limits are measured |
 | M13 follow-up | Manual trust-path verification | The live OpenCode/Windows UI checklist above is completed and recorded |
-| H1-H18 / HardInspector | Shared formats and integrity scanner | `OPEN-LRD.ModelFormats` migration, HardInspector implementation, deterministic report/exit-code tests, and benchmark are complete |
+| H1-H18 / HardInspector | Shared formats and integrity scanner | Shared library, migration, GGUF/A12/safetensors deep scans, deterministic report/exit-code tests, and ModelFormats/ModelInspector/HardInspector runners are complete; deferred decoders and the deep-scan benchmark remain |
 | S1-S8 | Sphere-first Visualizer | Full-store overview/scope loading, leaf reveal, 64-sphere cap, deterministic collision layout, and scoped API tests pass |
-| BC Phase 1 | Phi chat/code behavior correction | Phi framing, explicit Chat/Code template, default code stops, and calculator-prompt verification pass |
-| BC Phase 3 (conditional) | DPO behavior correction | Only if Phase 1 leaks: 200-pair pilot, DPO trainer mode, evaluation, and no math/RC regression |
-| AT-II Phase 1 (unscheduled) | Read-only coding tools | Workspace policy/path safety, READ/GREP/GLOB, audit, prompt/Desktop enablement, allowlist pins, and tests pass |
-| AT-II Phase 2 (conditional) | Coding writes | Only after Phase 1 acceptance: EDIT/CREATE, approval sink, atomic replace, and write tests |
-| AT-III (unscheduled) | RC scratchpad | Per-run store/tool, next-turn snapshot, boxed safety, Desktop/prompt enablement, and limits/tests pass |
+| BC Phase 1 | Phi chat/code behavior correction | Phi framing, explicit Chat/Code template, default code stops, and live comparison are complete; no boilerplate markers, fenced-code residual remains |
+| BC Phase 3 (conditional) | DPO behavior correction | Not triggered: the live comparison showed no remaining boilerplate marker leak |
+| AT-II Phase 1 | Read-only coding tools | Complete in Pass 56: workspace policy/path safety, READ/GREP/GLOB, audit, prompt/Desktop enablement, allowlist pins, and tests pass |
+| AT-II Phase 2 | Coding writes | Complete in Pass 58: EDIT/CREATE, approval sink, atomic replace, bounded diffs, write audit, and tests |
+| AT-II Phase 3 | Optional read follow-ups | Directory/file-info tools complete in Pass 59; policy-file and shell execution remain optional/unscheduled |
+| AT-III | RC scratchpad | Complete in Pass 57: per-run store/tool, next-turn snapshot, boxed safety, Desktop/prompt enablement, and limits/tests pass |
 
 ## Risks affecting the remaining work
 

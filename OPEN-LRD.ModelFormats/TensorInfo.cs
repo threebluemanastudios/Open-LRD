@@ -1,6 +1,6 @@
 using System.Linq;
 
-namespace ModelInspector.Inspection
+namespace OPEN_LRD.ModelFormats
 {
     /// <summary>A tensor descriptor common to both formats. Data is never read.</summary>
     public sealed class TensorInfo
@@ -16,6 +16,9 @@ namespace ModelInspector.Inspection
 
         /// <summary>Byte size, or null when the type size is unknown.</summary>
         public ulong? Bytes { get; init; }
+
+        /// <summary>Byte offset relative to the format data section; 0 when not provided.</summary>
+        public ulong DataOffset { get; init; }
 
         /// <summary>Element count (product of Shape).</summary>
         public ulong Elements => Shape.Aggregate(1UL, (a, d) => a * d);

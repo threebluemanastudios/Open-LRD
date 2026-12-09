@@ -7,12 +7,15 @@
 - Cross-platform smoke suite: `dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj`
 - Desktop/WPF tests (Windows/STA only): `dotnet run --project OPEN-LRD.Desktop/Tests/OPEN-LRD.Desktop.Tests.csproj` (on WSL/Linux, compile-check via `dotnet build` or run with Windows `dotnet.exe`).
 - Model inspector tests (standalone): `dotnet run --project tools/ModelInspector.Tests/ModelInspector.Tests.csproj`
+- Shared model-format tests (standalone): `dotnet run --project OPEN-LRD.ModelFormats.Tests/OPEN-LRD.ModelFormats.Tests.csproj`
+- HardInspector tests (standalone): `dotnet run --project tools/HardInspector.Tests/HardInspector.Tests.csproj`
 - No test framework (`dotnet test` is unused) and no single-test filter. Runners execute a fixed `RunAll` list; report the printed pass count rather than hard-coding counts in docs.
 - Warnings are errors (`TreatWarningsAsErrors=true`) with `GenerateDocumentationFile=true` and `.editorconfig` setting `CS1591 = warning`. Every public type/member needs XML `<summary>` docs (only `Desktop.Tests` suppresses `1591`).
 - Opt-in smoke modes: `--scale-gate` (or `OPEN_LRD_RUN_SCALE_GATE=1`), `--dispatch-diag`, and `REAL_MODEL=1 REAL_MODEL_A12=<path>` (combine with `--real-model-only` to skip the rest of the suite; `REAL_MODEL_RC_FULL=1` for full RC budget).
 - There is no CI workflow; verification is local `Debug`/`Release` builds plus the console test runners.
 
 ## Structure and boundaries
+- `OPEN-LRD.ModelFormats/` is the shared, UI-free `net10.0` model file-format library (`OPEN_LRD.ModelFormats`). It owns GGUF/safetensors/A12 header reading, GGML block decoding, streaming tensor reads, and tensor-role mapping. It must not reference `OPEN-LRD`, Desktop, or any tool. `OPEN-LRD` references it; `tools/ModelInspector`, `ModelConverter`, `LogitCheck`, and `HardInspector` reference it instead of recompiling format sources.
 - `OPEN-LRD/` is a UI-free `net10.0` class library (`OPEN_LRD` root namespace with an underscore, despite hyphenated directory/project names). Most domain types (`LRD_Core`, `WordBox`, `SymbolBox`, `UsageBox`, `Node`) are `internal` and exposed to Desktop/tests via `InternalsVisibleTo`.
 - `OPEN-LRD.Desktop/` is the `net10.0-windows` WPF app (`OPEN_LRD.Desktop`). It excludes `Tests/**` from its own compile items; `OPEN-LRD.Desktop/Tests/` is a separate `Exe` project.
 - Strict MVVM rules in `OPEN-LRD.Desktop`: zero business logic in `.xaml.cs` code-behind, and zero `System.Windows.*` references in `ViewModels/` (`CommandRequeryHook` bridges `CommandManager`). Headless `--sim <run.json>` mode enters through `OPEN-LRD.Desktop/App.xaml.cs` (`SimEntry`).
@@ -23,7 +26,7 @@
 
 ## Test, config, and tooling gotchas
 - `OPEN-LRD.SmokeTests` has **no** `ProjectReference` to `OPEN-LRD`; it compiles engine files via explicit `<Compile Include>` entries in `OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj`. Add any new `OPEN-LRD/` source file there if smoke tests compile or exercise it.
-- `RCBench/`, `Generator/`, and `tools/*` (`ModelInspector`, `ModelInspector.Tests`, `ModelConverter`, `LogitCheck`, `TokenizerConformance`) are not in `OPEN-LRD.slnx`. Build/run them from their own `.csproj`.
+- `RCBench/`, `Generator/`, and `tools/*` (`ModelInspector`, `ModelInspector.Tests`, `ModelConverter`, `LogitCheck`, `TokenizerConformance`, `HardInspector`, `HardInspector.Tests`) are not in `OPEN-LRD.slnx`. Build/run them from their own `.csproj`. `OPEN-LRD.ModelFormats.Tests` is also standalone.
 - `RCBench`, `tools/LogitCheck`, and `tools/ModelConverter` set `EnableDefaultCompileItems=false` and compile `OPEN-LRD/Reasoning/Inference/*.cs` directly. Rebuild them after changing inference code (`QMat.GroupSize` is the single quantization group constant, currently `32`).
 - Zero external NuGet packages across runtime and tests. Keep C# pure (`System.Runtime.Intrinsics` and `System.Text.Json` are fine); do not add `unsafe` or `AllowUnsafeBlocks`.
 - Store format (`PartitionedBinaryStore`) is v4, with readers accepting v1–v3. Disk-paged (`OpenDiskStore`) and legacy v1 stores are read-only until `MaterializeDiskStore()` / `UpgradeLegacyDiskStore()`. Do not bump the store format version for an appended record field; use the versioned trailing-field pattern in `FoundationBinarySerializer`.

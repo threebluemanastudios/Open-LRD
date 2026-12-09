@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Shared, UI-free model file-format layer (HardInspector.md H1, H16-H18).
+    Owns GGUF/safetensors/A12 reading, GGML block decoding, and tensor-role mapping.
+    Must not reference OPEN-LRD, Desktop, or any tools/* project. Zero NuGet packages.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>OPEN_LRD.ModelFormats</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+</Project>

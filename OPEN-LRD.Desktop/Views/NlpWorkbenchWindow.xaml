@@ -319,7 +319,13 @@
                         <CheckBox IsChecked="{Binding IncludeUntrustedStagedText}" IsEnabled="{Binding GroundWithCoreKnowledge}" Content="Include Untrusted Staged Text" VerticalAlignment="Center" Margin="0,0,12,0" />
                         <CheckBox IsChecked="{Binding EnableKnowledgeTools}" Content="Enable Knowledge &amp; Math Tools (&lt;tool_call&gt;)" VerticalAlignment="Center" Margin="0,0,12,0" />
                         <CheckBox IsChecked="{Binding EnableStageTools}" IsEnabled="{Binding EnableKnowledgeTools}" Content="Enable Dictionary Stage/Edit Tools" VerticalAlignment="Center" Margin="0,0,12,0" />
-                        <CheckBox IsChecked="{Binding EnableTrustTools}" IsEnabled="{Binding EnableStageTools}" Content="Enable Dictionary Trust Tools (two-model consensus)" VerticalAlignment="Center" />
+                        <CheckBox IsChecked="{Binding EnableTrustTools}" IsEnabled="{Binding EnableStageTools}" Content="Enable Dictionary Trust Tools (two-model consensus)" VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <CheckBox IsChecked="{Binding EnableScratchpadTool}" Content="Enable Scratchpad Tool (stage intermediate answers)" VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <CheckBox IsChecked="{Binding EnableCodingTools}" Content="Enable Read-Only Coding Tools" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <CheckBox IsChecked="{Binding EnableCodingWrites}" IsEnabled="{Binding EnableCodingTools}" Content="Allow Approved Coding Writes" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <TextBox Text="{Binding CodingWorkspacePath, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding EnableCodingTools}"
+                                 Width="210" Margin="0,0,6,0" VerticalAlignment="Center" ToolTip="Operator-selected workspace root" />
+                        <Button Command="{Binding BrowseCodingWorkspaceCommand}" IsEnabled="{Binding EnableCodingTools}" Content="Browse..." VerticalAlignment="Center" />
                     </WrapPanel>
 
                     <TextBox Grid.Row="1"
@@ -359,8 +365,12 @@
                         <TextBlock Text="Top-P:" VerticalAlignment="Center" Margin="0,0,6,0" />
                         <TextBox Text="{Binding TopPText, UpdateSourceTrigger=PropertyChanged}" Width="50" Margin="0,0,12,0" />
                         <TextBlock Text="Seed:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                        <TextBox Text="{Binding SeedText, UpdateSourceTrigger=PropertyChanged}" Width="55" Margin="0,0,14,0" />
-                        <CheckBox IsChecked="{Binding UseChatTemplate}" Content="Use ChatML (&lt;|im_start|&gt;user...&lt;|im_end|&gt;)" VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <TextBox Text="{Binding SeedText, UpdateSourceTrigger=PropertyChanged}" Width="55" Margin="0,0,12,0" />
+                        <TextBlock Text="Template:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <ComboBox ItemsSource="{Binding PromptTemplateChoices}" SelectedValuePath="Id" DisplayMemberPath="DisplayName"
+                                  SelectedValue="{Binding SelectedPromptTemplateId}" Width="180" Margin="0,0,12,0" VerticalAlignment="Center" />
+                        <CheckBox IsChecked="{Binding UseChatTemplate}" Content="Use Chat Template" VerticalAlignment="Center" Margin="0,0,12,0" />
+                        <CheckBox IsChecked="{Binding StopAtUrls}" Content="Stop at URLs" VerticalAlignment="Center" Margin="0,0,12,0" />
                         <CheckBox IsChecked="{Binding GroundWithCoreKnowledge}" Content="Ground with Core Knowledge (Pre-Turn RAG)" VerticalAlignment="Center" Margin="0,0,12,0" />
                         <CheckBox IsChecked="{Binding IncludeUntrustedStagedText}" IsEnabled="{Binding GroundWithCoreKnowledge}" Content="Include Untrusted Staged Text" VerticalAlignment="Center" />
                     </WrapPanel>

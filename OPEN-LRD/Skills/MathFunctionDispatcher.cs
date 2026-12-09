@@ -61,7 +61,8 @@ namespace OPEN_LRD.Skills
             typeof(NumericalMethods), typeof(Optimization), typeof(Geometry3DAndGraphics),
             typeof(TransformsAndSignals), typeof(TimeAndDate), typeof(UnitsAndMeasurement),
             typeof(ManyBodyInteractions), typeof(ExtremeScalars),
-            typeof(SymbolicSkills), typeof(SimSkills), typeof(KnowledgeSkills), typeof(DictionarySkills)
+            typeof(SymbolicSkills), typeof(SimSkills), typeof(KnowledgeSkills), typeof(DictionarySkills),
+            typeof(CodingSkills), typeof(ScratchpadSkills)
         };
 
         private static readonly Type[] DispatchValueTypes =

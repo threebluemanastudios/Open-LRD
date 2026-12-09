@@ -22,6 +22,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Run("RcReasoningViewModel auto-syncs vocabulary only when enabled and mutable", AutoSyncVocabularyOnLoadTest);
             TestHarness.Run("DirectPromptViewModel (Tab 4) trims input, shares loaded model state, and runs single-turn prompts", DirectPromptTab4Test);
             TestHarness.Run("Workbench knowledge grounding and tool toggles flow into inference options", KnowledgeGroundingOptionsTest);
+            TestHarness.Run("RcReasoningViewModel validates coding workspace and forwards coding options", CodingToolsOptionsTest);
             TestHarness.Run("CandidateRankingViewModel filters candidates by confidence", CandidateFilterTest);
             TestHarness.Run("WorkbenchViewModel clears all answers and history", ClearAllTest);
             TestHarness.Run("WorkbenchViewModel saves detailed trace to a .txt file", SaveTraceTest);
@@ -299,7 +300,63 @@ namespace OPEN_LRD.Desktop.Tests
             wb.DirectPrompt.SendPromptCommand.ExecuteAsync().GetAwaiter().GetResult();
             TestHarness.Assert(engine.LastDirectOptions!.GroundWithCoreKnowledge, "Direct grounding toggle must reach the service options.");
             TestHarness.Assert(engine.LastDirectOptions.IncludeUntrustedStagedText, "Direct staged-text toggle must reach the service options.");
-            TestHarness.Assert(!wb.DirectPrompt.UseChatTemplate || engine.LastDirectOptions.UseChatTemplate, "ChatML option must remain independent.");
+            TestHarness.Assert(!wb.DirectPrompt.UseChatTemplate || engine.LastDirectOptions.UseChatTemplate, "Chat template option must remain independent.");
+
+            wb.DirectPrompt.SelectedPromptTemplateId = "code";
+            TestHarness.AssertEqual("0.15", wb.DirectPrompt.TemperatureText, "Code mode should preselect a low temperature.");
+            TestHarness.AssertEqual("0.9", wb.DirectPrompt.TopPText, "Code mode should preselect top-p 0.9.");
+            TestHarness.AssertEqual("500", wb.DirectPrompt.MaxTokensText, "Code mode should preselect a bounded token budget.");
+            wb.DirectPrompt.SendPromptCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.Assert(engine.LastDirectOptions!.PromptTemplateId == "code",
+                "The selected direct prompt template id must reach the service options.");
+            TestHarness.Assert(engine.LastDirectOptions.StopSequences!.Contains("<br"),
+                "Code mode must enable conservative stop sequences by default.");
+            TestHarness.Assert(!engine.LastDirectOptions.StopSequences!.Contains("https://"),
+                "URL stops must stay off until enabled.");
+            wb.DirectPrompt.StopAtUrls = true;
+            wb.DirectPrompt.SendPromptCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.Assert(engine.LastDirectOptions.StopSequences!.Contains("https://"),
+                "Enabling URL stops must add them to the code stop list.");
+        }
+
+        private static void CodingToolsOptionsTest()
+        {
+            string directory = Path.Combine(Path.GetTempPath(), "open-lrd-coding-vm-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                var engine = new MockCoreEngineService { IsInitialized = true, IsModelLoaded = true };
+                var wb = new NlpWorkbenchViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+                TestHarness.Assert(!wb.RcReasoning.EnableCodingTools && wb.RcReasoning.CodingWorkspacePath.Length == 0,
+                    "Coding tools must default off with no workspace.");
+                TestHarness.Assert(!wb.RcReasoning.EnableScratchpadTool, "Scratchpad must default off.");
+                TestHarness.Assert(!wb.RcReasoning.EnableCodingWrites, "Coding writes must default off.");
+                wb.RcReasoning.EnableCodingWrites = true;
+                wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.Assert(engine.LastRcOptions is null, "Writes without coding tools must not reach the service.");
+                TestHarness.Assert(wb.RcReasoning.StatusMessage.Contains("require", StringComparison.OrdinalIgnoreCase),
+                    "Writes without coding tools must produce an explicit status.");
+                wb.RcReasoning.EnableCodingWrites = false;
+                wb.RcReasoning.EnableCodingTools = true;
+                wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.Assert(engine.LastRcOptions is null, "An enabled coding run without a workspace must not reach the service.");
+                TestHarness.Assert(wb.RcReasoning.StatusMessage.Contains("require", StringComparison.OrdinalIgnoreCase),
+                    "A missing workspace must produce an explicit status.");
+                wb.RcReasoning.CodingWorkspacePath = directory;
+                wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.Assert(engine.LastRcOptions!.EnableCodingTools, "Coding toggle must reach the service options.");
+                TestHarness.AssertEqual(directory, engine.LastRcOptions.CodingWorkspacePath, "Workspace path must reach the service options.");
+                wb.RcReasoning.EnableScratchpadTool = true;
+                wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.Assert(engine.LastRcOptions.EnableScratchpadTool, "Scratchpad toggle must flow independently to the service options.");
+                wb.RcReasoning.EnableCodingWrites = true;
+                wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+                TestHarness.Assert(engine.LastRcOptions.EnableCodingWrites, "Approved coding writes must flow to the service options.");
+            }
+            finally
+            {
+                if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+            }
         }
 
         private static void CandidateFilterTest()

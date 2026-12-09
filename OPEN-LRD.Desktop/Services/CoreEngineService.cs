@@ -53,7 +53,7 @@ namespace OPEN_LRD.Desktop.Services
                 ? string.Empty
                 : text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
 
-        private const string ExpectedToolAllowlistSha256 = "fa6486984c4d5495d834248248023ce0bcbd31bf8d955cf2408f74685b306b70";
+        private const string ExpectedToolAllowlistSha256 = "2bb37c72ed3ee6b8443939ed37aa7765bc86f2785e5b84734e9dc000431ab693";
         private const long MaterializeMemoryReserveBytes = 2L * 1024 * 1024 * 1024;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -239,19 +239,27 @@ namespace OPEN_LRD.Desktop.Services
         }
 
         private static ToolRunner LoadKnowledgeTools(bool enableStageTools, bool enableTrustTools,
-            out IDisposable? trustScope)
+            bool enableScratchpadTool, bool includeGeneralTools, bool enableCodingWrites, out IDisposable? trustScope)
         {
             byte[] bytes = File.ReadAllBytes(ResolveToolAllowlistPath());
             var registered = new HashSet<string>(
                 MathFunctionDispatcher.GetFunctionCapabilities().Select(capability => capability.FunctionKey),
                 StringComparer.Ordinal);
             ToolAllowlist allowlist = ToolAllowlist.Load(bytes, ExpectedToolAllowlistSha256, registered);
+            if (includeGeneralTools)
+            {
+                if (!enableScratchpadTool) allowlist = allowlist.Excluding("ScratchpadSkills.Stage");
+            }
+            else if (enableScratchpadTool)
+            {
+                allowlist = allowlist.Only("ScratchpadSkills.Stage");
+            }
             SimSkills.Load(AppContext.BaseDirectory);
             bool stageEnabled = enableStageTools || enableTrustTools;
             if (!enableTrustTools)
             {
                 trustScope = null;
-                return new ToolRunner(allowlist, new DictionaryToolPolicy(stageEnabled, enableTrustTools: false));
+                return new ToolRunner(allowlist, new DictionaryToolPolicy(stageEnabled, enableTrustTools: false, enableCodingWrites));
             }
 
             string auditPath = Path.Combine(AppContext.BaseDirectory, "trust-audit.jsonl");
@@ -263,7 +271,7 @@ namespace OPEN_LRD.Desktop.Services
             service.BeginRun();
             trustScope = DictionaryTrustGate.UseHandler((kind, id) =>
                 Task.Run(() => service.PromoteAsync(kind, id)).GetAwaiter().GetResult());
-            return new ToolRunner(allowlist, new DictionaryToolPolicy(enableStageTools: true, enableTrustTools: true));
+            return new ToolRunner(allowlist, new DictionaryToolPolicy(enableStageTools: true, enableTrustTools: true, enableCodingWrites));
         }
 
         private static bool ConfirmTrustPromotion(string claim)
@@ -306,6 +314,21 @@ namespace OPEN_LRD.Desktop.Services
                 !builder.ToString().Contains(PromptTemplates.TrustToolInstruction, StringComparison.Ordinal))
             {
                 builder.Append("\n\n").Append(PromptTemplates.TrustToolInstruction);
+            }
+            if (options.EnableCodingTools &&
+                !builder.ToString().Contains(PromptTemplates.CodingToolInstruction, StringComparison.Ordinal))
+            {
+                builder.Append("\n\n").Append(PromptTemplates.CodingToolInstruction);
+            }
+            if (options.EnableScratchpadTool &&
+                !builder.ToString().Contains(PromptTemplates.ScratchpadToolInstruction, StringComparison.Ordinal))
+            {
+                builder.Append("\n\n").Append(PromptTemplates.ScratchpadToolInstruction);
+            }
+            if (options.EnableCodingWrites &&
+                !builder.ToString().Contains(PromptTemplates.CodingWriteToolInstruction, StringComparison.Ordinal))
+            {
+                builder.Append("\n\n").Append(PromptTemplates.CodingWriteToolInstruction);
             }
             return builder.ToString();
         }
@@ -1635,7 +1658,8 @@ namespace OPEN_LRD.Desktop.Services
                 {
                     ExtraStopTokens = extraStopTokens.ToArray(),
                     TurnPrefix = rcTurnPrefix,
-                    TurnSuffix = rcTurnSuffix
+                    TurnSuffix = rcTurnSuffix,
+                    StopSequences = options.StopSequences ?? Array.Empty<string>()
                 };
 
                 PromptTemplateEntry template;
@@ -1648,15 +1672,28 @@ namespace OPEN_LRD.Desktop.Services
                     throw new ArgumentException($"Unknown prompt template id '{options.PromptTemplateId}'.", nameof(options));
                 }
                 string effectiveProblem = BuildEffectivePrompt(trimmedProblem, options, template);
+                if (options.EnableCodingWrites && !options.EnableCodingTools)
+                    throw new ArgumentException("Coding writes require coding tools to be enabled.", nameof(options));
+                CodingToolPolicy? codingPolicy = options.EnableCodingTools
+                    ? CodingToolPolicy.Create(options.CodingWorkspacePath,
+                        Path.Combine(AppContext.BaseDirectory, "coding-tool-audit.jsonl"),
+                        options.EnableCodingWrites,
+                        options.EnableCodingWrites ? new DesktopCodingWriteApproval() : null)
+                    : null;
                 bool useTools = options.EnableKnowledgeTools || options.EnableStageTools || options.EnableTrustTools ||
-                    template.ToolSubset.Count > 0;
+                    options.EnableCodingTools || options.EnableScratchpadTool || template.ToolSubset.Count > 0;
+                bool includeGeneralTools = options.EnableKnowledgeTools || options.EnableStageTools ||
+                    options.EnableTrustTools || options.EnableCodingTools || template.ToolSubset.Count > 0;
+                IDisposable? codingScope = null;
                 IDisposable? trustScope = null;
                 ToolRunner? tools = useTools
-                    ? LoadKnowledgeTools(options.EnableStageTools, options.EnableTrustTools, out trustScope)
+                    ? LoadKnowledgeTools(options.EnableStageTools, options.EnableTrustTools,
+                        options.EnableScratchpadTool, includeGeneralTools, options.EnableCodingWrites, out trustScope)
                     : null;
                 var prompts = new RcPrompts(template.Version, template.ReasoningPrompt,
                     template.SummaryPrompt ?? RcPromptTexts.SummaryPrompt);
                 var rc = new RcDecoder(cancellableModel, tokenizer, rcConfig, prompts, gate, tools);
+                if (codingPolicy is not null) codingScope = CodingToolPolicy.Use(codingPolicy);
                 var completedBlocks = new List<string>();
                 int emittedTurnIndex = 0;
 
@@ -1774,6 +1811,7 @@ namespace OPEN_LRD.Desktop.Services
                 }
                 finally
                 {
+                    codingScope?.Dispose();
                     trustScope?.Dispose();
                 }
             }, cancellationToken);
@@ -1805,7 +1843,8 @@ namespace OPEN_LRD.Desktop.Services
                 ILocalModel baseModel;
                 IRcTokenizer tokenizer;
                 HashSet<int> stopTokens = new();
-                bool hasChatSpecials = false;
+                bool hasPhiSpecials = false;
+                bool hasChatMlSpecials = false;
 
                 lock (modelSync)
                 {
@@ -1819,8 +1858,8 @@ namespace OPEN_LRD.Desktop.Services
                         baseModel = loadedDecoder;
                         tokenizer = loadedTokenizer;
                         CollectStopTokens(loadedTokenizer, loadedWeightModel.Vocab, stopTokens);
-                        hasChatSpecials = loadedTokenizer.Specials.ContainsKey("<|im_start|>") &&
-                                          loadedTokenizer.Specials.ContainsKey("<|im_end|>");
+                        hasPhiSpecials = DirectPromptFormatter.HasPhiSpecials(loadedTokenizer.Specials);
+                        hasChatMlSpecials = DirectPromptFormatter.HasChatMlSpecials(loadedTokenizer.Specials);
                     }
                     else
                     {
@@ -1829,9 +1868,14 @@ namespace OPEN_LRD.Desktop.Services
                 }
 
                 string effectivePrompt = BuildEffectivePrompt(trimmedPrompt, options);
-                string formattedPrompt = options.UseChatTemplate && hasChatSpecials
-                    ? $"<|im_start|>user\n{effectivePrompt}<|im_end|>\n<|im_start|>assistant\n"
-                    : effectivePrompt;
+                string templatedPrompt = DirectPromptFormatter.ApplyTemplate(effectivePrompt, options.PromptTemplateId);
+                string formattedPrompt = DirectPromptFormatter.ApplyChatFraming(
+                    templatedPrompt, options.UseChatTemplate, hasPhiSpecials, hasChatMlSpecials);
+                IReadOnlyList<string> stopSequences = options.StopSequences ??
+                    (string.Equals(options.PromptTemplateId, PromptTemplates.Code.Id, StringComparison.Ordinal)
+                        ? PromptTemplates.CodeStopSequences
+                        : Array.Empty<string>());
+                var stopMatcher = new StopSequenceMatcher(stopSequences);
 
                 int[] promptTokens = tokenizer.Encode(formattedPrompt);
                 if (promptTokens.Length == 0)
@@ -1867,6 +1911,7 @@ namespace OPEN_LRD.Desktop.Services
 
                 var sampler = new Sampler(options.Seed);
                 var generated = new List<int>();
+                var completion = new StringBuilder();
                 var window = new StringBuilder();
                 var repetition = new RepetitionGuard();
                 string path = "direct-prompt";
@@ -1885,6 +1930,13 @@ namespace OPEN_LRD.Desktop.Services
 
                         generated.Add(next);
                         string piece = tokenizer.Decode(new[] { next });
+                        completion.Append(piece);
+                        if (stopMatcher.TryFind(completion.ToString(), out int stopAt, out _))
+                        {
+                            completion.Length = stopAt;
+                            stopReason = "stop-sequence";
+                            break;
+                        }
                         window.Append(piece);
                         if (window.Length > gate.Window) window.Remove(0, window.Length - gate.Window);
                         gate.Check(window.ToString(), path, generated.Count - 1, next);
@@ -1907,7 +1959,7 @@ namespace OPEN_LRD.Desktop.Services
                         logits = cancellable.Forward(next, cancellable.Length);
                     }
 
-                    string fullText = tokenizer.Decode(generated).Trim();
+                    string fullText = (stopReason == "stop-sequence" ? completion.ToString() : tokenizer.Decode(generated)).Trim();
                     string firstLine = fullText.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? fullText;
                     if (firstLine.Length > 140) firstLine = firstLine[..140] + "...";
 

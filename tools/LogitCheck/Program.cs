@@ -5,7 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using OPEN_LRD.Reasoning.Inference;
-using ModelInspector.Inspection;
+using OPEN_LRD.ModelFormats;
+using OPEN_LRD.ModelFormats.Gguf;
 
 // C5 logit check. Usage: LogitCheck <model.gguf> <model.a12> [prompt text]
 // 1) Tokenizer checks on the stored vocabulary (round trips, specials, pre-tokenizer).

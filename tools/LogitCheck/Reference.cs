@@ -3,7 +3,8 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
-using ModelInspector.Inspection;
+using OPEN_LRD.ModelFormats;
+using OPEN_LRD.ModelFormats.Gguf;
 using OPEN_LRD.Reasoning.Inference;
 
 namespace LogitCheck

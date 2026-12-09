@@ -11,4 +11,7 @@
     <RootNamespace>ModelInspector</RootNamespace>
     <AssemblyName>ModelInspector</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../OPEN-LRD.ModelFormats/OPEN-LRD.ModelFormats.csproj" />
+  </ItemGroup>
 </Project>

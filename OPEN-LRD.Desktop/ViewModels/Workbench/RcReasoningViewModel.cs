@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
@@ -38,6 +39,10 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
         private bool enableKnowledgeTools;
         private bool enableTrustTools;
         private bool enableStageTools;
+        private bool enableCodingTools;
+        private bool enableCodingWrites;
+        private bool enableScratchpadTool;
+        private string codingWorkspacePath = string.Empty;
         private Guid? lastSessionId;
         private string lastExtractedAnswer = string.Empty;
         private string statusMessage = "Load a converted .a12 weight file (weights & BPE vocab stay in flat SIMD buffers; stage \\boxed{} answers to add graph nodes).";
@@ -199,6 +204,34 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             set => SetProperty(ref enableStageTools, value);
         }
 
+        /// <summary>Gets or sets whether read-only coding workspace tools are available mid-run.</summary>
+        public bool EnableCodingTools
+        {
+            get => enableCodingTools;
+            set => SetProperty(ref enableCodingTools, value);
+        }
+
+        /// <summary>Gets or sets the operator-selected coding workspace root.</summary>
+        public string CodingWorkspacePath
+        {
+            get => codingWorkspacePath;
+            set => SetProperty(ref codingWorkspacePath, value);
+        }
+
+        /// <summary>Gets or sets whether approved coding writes are available mid-run.</summary>
+        public bool EnableCodingWrites
+        {
+            get => enableCodingWrites;
+            set => SetProperty(ref enableCodingWrites, value);
+        }
+
+        /// <summary>Gets or sets whether the per-run RC scratchpad tool is available mid-run.</summary>
+        public bool EnableScratchpadTool
+        {
+            get => enableScratchpadTool;
+            set => SetProperty(ref enableScratchpadTool, value);
+        }
+
         /// <summary>Gets the status message for RC operations.</summary>
         public string StatusMessage
         {
@@ -255,6 +288,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
         /// <summary>Gets command to browse for a .lora file.</summary>
         public RelayCommand BrowseLoraCommand { get; }
 
+        /// <summary>Gets command to select the read-only coding workspace root.</summary>
+        public RelayCommand BrowseCodingWorkspaceCommand { get; }
+
         /// <summary>Gets command to attach the .lora adapter.</summary>
         public AsyncRelayCommand AttachLoraCommand { get; }
 
@@ -297,6 +333,12 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
                 if (!string.IsNullOrEmpty(p)) LoraFilePath = p;
             }, () => !IsBusy);
 
+            BrowseCodingWorkspaceCommand = new RelayCommand(() =>
+            {
+                string? p = dialogService.OpenFolderDialog("Select read-only coding workspace");
+                if (!string.IsNullOrEmpty(p)) CodingWorkspacePath = p;
+            }, () => !IsBusy);
+
             AttachLoraCommand = new AsyncRelayCommand(AttachLoraAsync, () => !IsBusy && engineService.IsModelLoaded && !string.IsNullOrWhiteSpace(LoraFilePath));
             DetachLoraCommand = new RelayCommand(DetachLora, () => !IsBusy && engineService.IsModelLoaded);
 
@@ -329,6 +371,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             ImportVocabularyCommand?.RaiseCanExecuteChanged();
             UnloadModelCommand?.RaiseCanExecuteChanged();
             BrowseLoraCommand?.RaiseCanExecuteChanged();
+            BrowseCodingWorkspaceCommand?.RaiseCanExecuteChanged();
             AttachLoraCommand?.RaiseCanExecuteChanged();
             DetachLoraCommand?.RaiseCanExecuteChanged();
             RunRcCommand?.RaiseCanExecuteChanged();
@@ -552,6 +595,16 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
                 StatusMessage = "Seed must be a non-negative integer.";
                 return;
             }
+            if (EnableCodingTools && (string.IsNullOrWhiteSpace(CodingWorkspacePath) || !Directory.Exists(CodingWorkspacePath.Trim())))
+            {
+                StatusMessage = "Coding tools require an existing workspace folder. Pick one before running.";
+                return;
+            }
+            if (EnableCodingWrites && !EnableCodingTools)
+            {
+                StatusMessage = "Coding writes require read-only coding tools to be enabled first.";
+                return;
+            }
 
             IsBusy = true;
             StatusMessage = "Starting RcDecoder loop...";
@@ -582,7 +635,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             {
                 var opts = new RcRunOptionsDto(maxTurns, hR, hS, 0.7, 0.8, seed, AutoStageAnswer,
                     GroundWithCoreKnowledge, IncludeUntrustedStagedText, EnableKnowledgeTools, SelectedPromptTemplateId,
-                    EnableTrustTools, EnableStageTools);
+                    EnableTrustTools, EnableStageTools, StopSequences: null, EnableCodingTools, CodingWorkspacePath.Trim(),
+                    EnableScratchpadTool, EnableCodingWrites);
                 var result = await engineService.RunRcInferenceAsync(trimmedProblem, opts, progress, cancellationToken);
                 activeRun = false;
                 await dispatcherService.InvokeAsync(() =>

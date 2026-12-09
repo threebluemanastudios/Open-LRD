@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
-namespace ModelInspector.Inspection
+namespace OPEN_LRD.ModelFormats.Gguf
 {
     /// <summary>A parsed GGUF metadata value. Arrays larger than <see cref="Limits.MaxStoredArray"/> keep only their count.</summary>
     public sealed class GgufValue
@@ -41,6 +41,17 @@ namespace ModelInspector.Inspection
 
         /// <summary>Offset from the start of the data section.</summary>
         public ulong Offset { get; init; }
+
+        /// <summary>Element count (product of <see cref="Dims"/>).</summary>
+        public ulong Elements
+        {
+            get
+            {
+                ulong elements = 1;
+                foreach (ulong d in Dims) elements *= d;
+                return elements;
+            }
+        }
     }
 
     /// <summary>Parsed GGUF header: version, metadata, and tensor table. The tensor data is never read.</summary>
@@ -73,29 +84,13 @@ namespace ModelInspector.Inspection
 
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
-        /// <summary>Known ggml types: element size in bytes and elements per block (K-quant and legacy blocks).</summary>
-        private static readonly Dictionary<uint, (ulong BlockBytes, ulong BlockElems)> GgmlTypes = new()
-        {
-            [0] = (4, 1),    // F32
-            [1] = (2, 1),    // F16
-            [2] = (18, 32),  // Q4_0
-            [3] = (20, 32),  // Q4_1
-            [6] = (22, 32),  // Q5_0
-            [7] = (24, 32),  // Q5_1
-            [8] = (34, 32),  // Q8_0
-            [30] = (2, 1),   // BF16
-        };
-
         /// <summary>Human-readable name for a ggml type code, or "type N" when unknown.</summary>
-        public static string GgmlTypeName(uint code) => code switch
-        {
-            0 => "F32", 1 => "F16", 2 => "Q4_0", 3 => "Q4_1", 6 => "Q5_0", 7 => "Q5_1", 8 => "Q8_0", 30 => "BF16",
-            _ => $"type {code}",
-        };
+        public static string GgmlTypeName(uint code) => GgmlType.Name(code);
 
         /// <summary>Parses the header of a GGUF file.</summary>
         /// <param name="path">Path to the file.</param>
-        /// <exception cref="InspectionException">The header is invalid, truncated, or out of bounds.</exception>
+        /// <param name="keepStringArrays">Keep full string arrays (tokenizer vocabularies) even above the storage cap.</param>
+        /// <exception cref="ModelFormatException">The header is invalid, truncated, or out of bounds.</exception>
         public static GgufHeader Read(string path, bool keepStringArrays = false)
         {
             using FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
@@ -103,20 +98,20 @@ namespace ModelInspector.Inspection
             long length = fs.Length;
 
             uint magic = ReadU32(r, fs, length);
-            if (magic != Magic) throw new InspectionException("Not a GGUF file (bad magic).");
+            if (magic != Magic) throw new ModelFormatException("Not a GGUF file (bad magic).");
             uint version = ReadU32(r, fs, length);
-            if (version != 2 && version != 3) throw new InspectionException($"Unsupported GGUF version {version} (supported: 2, 3).");
+            if (version != 2 && version != 3) throw new ModelFormatException($"Unsupported GGUF version {version} (supported: 2, 3).");
 
             ulong tensorCount = ReadU64(r, fs, length);
             ulong kvCount = ReadU64(r, fs, length);
-            if (tensorCount > Limits.MaxTensorCount) throw new InspectionException($"Tensor count {tensorCount} exceeds the cap {Limits.MaxTensorCount}.");
-            if (kvCount > Limits.MaxMetadataCount) throw new InspectionException($"Metadata count {kvCount} exceeds the cap {Limits.MaxMetadataCount}.");
+            if (tensorCount > Limits.MaxTensorCount) throw new ModelFormatException($"Tensor count {tensorCount} exceeds the cap {Limits.MaxTensorCount}.");
+            if (kvCount > Limits.MaxMetadataCount) throw new ModelFormatException($"Metadata count {kvCount} exceeds the cap {Limits.MaxMetadataCount}.");
 
             var metadata = new Dictionary<string, GgufValue>(StringComparer.Ordinal);
             for (ulong i = 0; i < kvCount; i++)
             {
                 string key = ReadString(r, fs, length);
-                if (metadata.ContainsKey(key)) throw new InspectionException($"Duplicate metadata key '{key}'.");
+                if (metadata.ContainsKey(key)) throw new ModelFormatException($"Duplicate metadata key '{key}'.");
                 uint type = ReadU32(r, fs, length);
                 metadata[key] = ReadValue(r, fs, length, type, allowArray: true, keepStringArrays);
             }
@@ -125,24 +120,24 @@ namespace ModelInspector.Inspection
             if (metadata.TryGetValue("general.alignment", out GgufValue? align))
             {
                 if (align.Scalar is not null && TryUnsigned(align.Scalar, out ulong a)) alignment = a;
-                else throw new InspectionException("general.alignment is not an unsigned integer.");
+                else throw new ModelFormatException("general.alignment is not an unsigned integer.");
             }
             if (alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096)
-                throw new InspectionException($"general.alignment {alignment} must be a power of two no larger than 4096.");
+                throw new ModelFormatException($"general.alignment {alignment} must be a power of two no larger than 4096.");
 
             var tensors = new List<GgufTensor>((int)tensorCount);
             var names = new HashSet<string>(StringComparer.Ordinal);
             for (ulong i = 0; i < tensorCount; i++)
             {
                 string name = ReadString(r, fs, length);
-                if (!names.Add(name)) throw new InspectionException($"Duplicate tensor name '{name}'.");
+                if (!names.Add(name)) throw new ModelFormatException($"Duplicate tensor name '{name}'.");
                 uint nDims = ReadU32(r, fs, length);
-                if (nDims == 0 || nDims > Limits.MaxDims) throw new InspectionException($"Tensor '{name}' has {nDims} dimensions (allowed 1 to {Limits.MaxDims}).");
+                if (nDims == 0 || nDims > Limits.MaxDims) throw new ModelFormatException($"Tensor '{name}' has {nDims} dimensions (allowed 1 to {Limits.MaxDims}).");
                 ulong[] dims = new ulong[nDims];
                 for (int d = 0; d < dims.Length; d++)
                 {
                     dims[d] = ReadU64(r, fs, length);
-                    if (dims[d] == 0) throw new InspectionException($"Tensor '{name}' has a zero dimension.");
+                    if (dims[d] == 0) throw new ModelFormatException($"Tensor '{name}' has a zero dimension.");
                 }
                 uint type = ReadU32(r, fs, length);
                 ulong offset = ReadU64(r, fs, length);
@@ -157,14 +152,14 @@ namespace ModelInspector.Inspection
             }
 
             long dataStart = AlignUp(fs.Position, alignment);
-            if (dataStart > length) throw new InspectionException("File ends before the data section starts.");
+            if (dataStart > length) throw new ModelFormatException("File ends before the data section starts.");
 
             foreach (GgufTensor t in tensors)
             {
                 if (t.Bytes is null) continue;
                 ulong start = (ulong)dataStart + t.Offset;
                 if (start < (ulong)dataStart || start > (ulong)length || t.Bytes.Value > (ulong)length - start)
-                    throw new InspectionException($"Tensor '{t.Name}' data lies outside the file.");
+                    throw new ModelFormatException($"Tensor '{t.Name}' data lies outside the file.");
             }
 
             return new GgufHeader
@@ -183,14 +178,14 @@ namespace ModelInspector.Inspection
             ulong elements = 1;
             foreach (ulong d in dims)
             {
-                if (elements > ulong.MaxValue / d) throw new InspectionException($"Tensor '{name}' element count overflows.");
+                if (elements > ulong.MaxValue / d) throw new ModelFormatException($"Tensor '{name}' element count overflows.");
                 elements *= d;
             }
-            if (!GgmlTypes.TryGetValue(type, out var info)) return null;
-            if (elements % info.BlockElems != 0) throw new InspectionException($"Tensor '{name}' element count is not a multiple of its block size.");
-            ulong blocks = elements / info.BlockElems;
-            if (blocks > ulong.MaxValue / info.BlockBytes) throw new InspectionException($"Tensor '{name}' byte size overflows.");
-            return blocks * info.BlockBytes;
+            if (!GgmlType.TryGetBlock(type, out int blockElements, out int blockBytes)) return null;
+            if (elements % (ulong)blockElements != 0) throw new ModelFormatException($"Tensor '{name}' element count is not a multiple of its block size.");
+            ulong blocks = elements / (ulong)blockElements;
+            if (blocks > ulong.MaxValue / (ulong)blockBytes) throw new ModelFormatException($"Tensor '{name}' byte size overflows.");
+            return blocks * (ulong)blockBytes;
         }
 
         private static GgufValue ReadValue(BinaryReader r, FileStream fs, long length, uint type, bool allowArray, bool keepStringArrays = false)
@@ -206,17 +201,17 @@ namespace ModelInspector.Inspection
                 case 6: return Scalar(type, BitConverter.Int32BitsToSingle((int)ReadU32(r, fs, length)));
                 case 7:
                     byte b = ReadByte(r, fs, length);
-                    if (b > 1) throw new InspectionException("Boolean metadata value is not 0 or 1.");
+                    if (b > 1) throw new ModelFormatException("Boolean metadata value is not 0 or 1.");
                     return Scalar(type, b == 1);
                 case 8: return Scalar(type, ReadString(r, fs, length));
                 case 10: return Scalar(type, ReadU64(r, fs, length));
                 case 11: return Scalar(type, (long)ReadU64(r, fs, length));
                 case 12: return Scalar(type, BitConverter.Int64BitsToDouble((long)ReadU64(r, fs, length)));
                 case 9:
-                    if (!allowArray) throw new InspectionException("Nested arrays are not allowed.");
+                    if (!allowArray) throw new ModelFormatException("Nested arrays are not allowed.");
                     return ReadArray(r, fs, length, keepStringArrays);
                 default:
-                    throw new InspectionException($"Unknown metadata value type {type}.");
+                    throw new ModelFormatException($"Unknown metadata value type {type}.");
             }
         }
 
@@ -224,8 +219,8 @@ namespace ModelInspector.Inspection
         {
             uint elemType = ReadU32(r, fs, length);
             ulong count = ReadU64(r, fs, length);
-            if (count > Limits.MaxArrayCount) throw new InspectionException($"Array length {count} exceeds the cap {Limits.MaxArrayCount}.");
-            if (elemType == 9) throw new InspectionException("Nested arrays are not allowed.");
+            if (count > Limits.MaxArrayCount) throw new ModelFormatException($"Array length {count} exceeds the cap {Limits.MaxArrayCount}.");
+            if (elemType == 9) throw new ModelFormatException("Nested arrays are not allowed.");
             // String arrays (the tokenizer vocabulary and merges) are kept in full only when the caller asks.
             bool keep = count <= (ulong)Limits.MaxStoredArray || (keepStringArrays && elemType == 8);
             List<object?>? kept = keep ? new List<object?>((int)count) : null;
@@ -240,6 +235,8 @@ namespace ModelInspector.Inspection
         private static GgufValue Scalar(uint type, object value) => new GgufValue { Type = type, Scalar = value };
 
         /// <summary>Converts an unsigned integer scalar to ulong. Returns false for other types or negative values.</summary>
+        /// <param name="v">Scalar value.</param>
+        /// <param name="value">Converted value.</param>
         public static bool TryUnsigned(object? v, out ulong value)
         {
             switch (v)
@@ -263,7 +260,7 @@ namespace ModelInspector.Inspection
         // Every read goes through Need, so a short file is reported as truncated, never as an unhandled EOF.
         private static byte[] Need(BinaryReader r, FileStream fs, long length, int count)
         {
-            if (count < 0 || fs.Position + count > length) throw new InspectionException("File is truncated inside the header.");
+            if (count < 0 || fs.Position + count > length) throw new ModelFormatException("File is truncated inside the header.");
             return r.ReadBytes(count);
         }
 
@@ -278,7 +275,7 @@ namespace ModelInspector.Inspection
         private static string ReadString(BinaryReader r, FileStream fs, long length)
         {
             ulong n = ReadU64(r, fs, length);
-            if (n > Limits.MaxStringBytes) throw new InspectionException($"String length {n} exceeds the cap {Limits.MaxStringBytes}.");
+            if (n > Limits.MaxStringBytes) throw new ModelFormatException($"String length {n} exceeds the cap {Limits.MaxStringBytes}.");
             byte[] bytes = Need(r, fs, length, (int)n);
             try
             {
@@ -286,7 +283,7 @@ namespace ModelInspector.Inspection
             }
             catch (DecoderFallbackException)
             {
-                throw new InspectionException("String is not valid UTF-8.");
+                throw new ModelFormatException("String is not valid UTF-8.");
             }
         }
     }

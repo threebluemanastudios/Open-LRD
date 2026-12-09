@@ -1,4 +1,4 @@
-namespace ModelInspector.Inspection
+namespace OPEN_LRD.ModelFormats
 {
     /// <summary>
     /// Caps applied to untrusted header input (D20). Every count and length read from a file is checked against these
@@ -29,5 +29,11 @@ namespace ModelInspector.Inspection
 
         /// <summary>Largest tensor count in a safetensors header.</summary>
         public const int MaxSafetensorsTensors = 100_000;
+
+        /// <summary>Largest A12 JSON header accepted, in bytes.</summary>
+        public const int MaxA12HeaderBytes = 64 * 1024 * 1024;
+
+        /// <summary>Bytes in the trailing SHA-256 checksum of an A12 file.</summary>
+        public const int A12TrailerBytes = 32;
     }
 }

@@ -45,6 +45,14 @@
     { "function": "DictionarySkills.EditWordPartOfSpeech", "effect": "stage", "writesFiles": false, "maxCallsPerRun": 50 },
     { "function": "DictionarySkills.EditSentenceSense", "effect": "stage", "writesFiles": false, "maxCallsPerRun": 50 },
     { "function": "DictionarySkills.EditSentenceWords", "effect": "stage", "writesFiles": false, "maxCallsPerRun": 50 },
-    { "function": "DictionarySkills.RemoveStaged", "effect": "stage", "writesFiles": false, "maxCallsPerRun": 50 }
+    { "function": "DictionarySkills.RemoveStaged", "effect": "stage", "writesFiles": false, "maxCallsPerRun": 50 },
+    { "function": "CodingSkills.Read", "effect": "read", "writesFiles": false, "maxCallsPerRun": 50 },
+    { "function": "CodingSkills.Grep", "effect": "read", "writesFiles": false, "maxCallsPerRun": 20 },
+    { "function": "CodingSkills.Glob", "effect": "read", "writesFiles": false, "maxCallsPerRun": 20 },
+    { "function": "ScratchpadSkills.Stage", "effect": "read", "writesFiles": false, "maxCallsPerRun": 32 },
+    { "function": "CodingSkills.Edit", "effect": "write", "writesFiles": true, "maxCallsPerRun": 10 },
+    { "function": "CodingSkills.Create", "effect": "write", "writesFiles": true, "maxCallsPerRun": 5 },
+    { "function": "CodingSkills.ListDirectory", "effect": "read", "writesFiles": false, "maxCallsPerRun": 50 },
+    { "function": "CodingSkills.FileInfo", "effect": "read", "writesFiles": false, "maxCallsPerRun": 50 }
   ]
 }

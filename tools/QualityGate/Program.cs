@@ -12,7 +12,7 @@ namespace QualityGate
     internal static class Program
     {
         private const string ExpectedOutputGateSha256 = "df17540567ad8bd5f9a3e7997bce1d3e3533843dcf1b6eff4b7368152932f325";
-        private const string ExpectedToolAllowlistSha256 = "fa6486984c4d5495d834248248023ce0bcbd31bf8d955cf2408f74685b306b70";
+        private const string ExpectedToolAllowlistSha256 = "2bb37c72ed3ee6b8443939ed37aa7765bc86f2785e5b84734e9dc000431ab693";
 
         private static int Main(string[] args)
         {
@@ -29,6 +29,12 @@ namespace QualityGate
 
         private static int Run(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--direction-self-test")
+            {
+                DirectionHarness.SelfTest();
+                Console.WriteLine("direction self-test passed");
+                return 0;
+            }
             if (args.Length < 2 || args.Contains("--help", StringComparer.OrdinalIgnoreCase))
             {
                 PrintUsage();
@@ -44,9 +50,9 @@ namespace QualityGate
 
             var options = Options.Parse(args.Skip(2).ToArray());
             string mode = options.Get("--mode", "gate");
-            if (mode != "gate" && mode != "category" && mode != "manifest")
+            if (mode != "gate" && mode != "category" && mode != "direction" && mode != "manifest")
             {
-                Console.Error.WriteLine("--mode must be gate, category, or manifest.");
+                Console.Error.WriteLine("--mode must be gate, category, direction, or manifest.");
                 return 2;
             }
             int limit = options.GetInt("--limit", C9Items.DefaultCount);
@@ -58,9 +64,11 @@ namespace QualityGate
             string generated = options.Get("--generated", Path.Combine(root, "Generator", "out", "generated-seed1.jsonl"));
             string published = options.Get("--published", Path.Combine(root, "Generator", "out", "published.jsonl"));
             var items = C9Items.Load(generated, published);
-            C9Manifest manifest = C9Items.Select(items, seed, limit);
+            C9Manifest manifest = mode == "direction"
+                ? C9Items.SelectTraining(items, seed, limit)
+                : C9Items.Select(items, seed, limit);
             string? category = options.GetOrNull("--category");
-            if (category is not null)
+            if (category is not null && mode != "direction")
             {
                 manifest.Items = manifest.Items.Where(item => string.Equals(item.Category, category, StringComparison.Ordinal)).ToList();
                 manifest.Selected = manifest.Items.Count;
@@ -75,7 +83,7 @@ namespace QualityGate
             }
             if (manifest.Selected == 0)
             {
-                Console.Error.WriteLine("No held-out items matched the selection.");
+                Console.Error.WriteLine("No items matched the selection.");
                 return 1;
             }
 
@@ -95,6 +103,13 @@ namespace QualityGate
                 return 0;
             }
 
+            string? directionStore = options.GetOrNull("--store");
+            if (mode == "direction" && string.IsNullOrWhiteSpace(directionStore))
+            {
+                Console.Error.WriteLine("--store is required for --mode direction.");
+                return 2;
+            }
+
             OutputGate gate = LoadGate(root);
             ToolAllowlist allowlist = LoadAllowlist(root);
             Console.WriteLine($"loading {modelPath}...");
@@ -102,7 +117,12 @@ namespace QualityGate
             var tokenizer = new ByteLevelTokenizer(model.Vocab);
             var runner = new QualityGateRunner(model, tokenizer, gate, allowlist, context, maxNew, outDirectory);
             Console.WriteLine($"items {manifest.Selected}, seed {seed}, model {model.FileSha256[..12]}, mode {mode}");
-            string summary = mode == "gate" ? runner.RunGate(manifest) : runner.RunCategory(manifest);
+            string summary = mode switch
+            {
+                "gate" => runner.RunGate(manifest),
+                "category" => runner.RunCategory(manifest),
+                _ => runner.RunDirection(manifest, directionStore!, outDirectory),
+            };
             Console.Write(summary);
             Console.WriteLine("wrote " + outDirectory);
             return 0;
@@ -148,7 +168,9 @@ namespace QualityGate
 
         private static void PrintUsage()
         {
-            Console.Error.WriteLine("Usage: QualityGate <model.a12> <seed> [--mode gate|category|manifest] [--limit 200] [--max-new 512] [--context 8192]");
+            Console.Error.WriteLine("Usage: QualityGate <model.a12> <seed> [--mode gate|category|direction|manifest] [--limit 200] [--max-new 512] [--context 8192]");
+            Console.Error.WriteLine("       direction requires --store <copied-store-dir>; optional --out <dir>.");
+            Console.Error.WriteLine("       --direction-self-test runs the synthetic feedback harness without a model.");
             Console.Error.WriteLine("       [--generated <generated.jsonl>] [--published <published.jsonl>] [--category word|math|physics|chat] [--out <dir>]");
         }
 

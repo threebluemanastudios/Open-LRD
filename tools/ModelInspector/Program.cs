@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using ModelInspector.Inspection;
+using OPEN_LRD.ModelFormats;
 
 // Read-only model header inspector (plan C2a, decision D20).
 // Usage: ModelInspector <model.gguf|model.safetensors> [--out <report.md>] [--append <file.md>]
@@ -43,7 +44,7 @@ static int Run(string[] args)
     {
         report = Inspector.Inspect(input);
     }
-    catch (InspectionException e)
+    catch (ModelFormatException e)
     {
         Console.Error.WriteLine($"error: {e.Message}");
         return 1;

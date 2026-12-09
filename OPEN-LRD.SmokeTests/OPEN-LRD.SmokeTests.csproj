@@ -65,10 +65,17 @@
     <Compile Include="../OPEN-LRD/Skills/ManyBodyInteractions.cs" />
     <Compile Include="../OPEN-LRD/Skills/SymbolicSkills.cs" />
     <Compile Include="../OPEN-LRD/Skills/SimSkills.cs" />
+    <Compile Include="../OPEN-LRD/Skills/ScratchpadSkills.cs" />
+    <Compile Include="../OPEN-LRD/Skills/CodingSkills.cs" />
+    <Compile Include="../OPEN-LRD/Skills/CodingToolPolicy.cs" />
+    <Compile Include="../OPEN-LRD/Skills/CodingPathResolver.cs" />
+    <Compile Include="../OPEN-LRD/Skills/CodingToolAudit.cs" />
     <Compile Include="../OPEN-LRD/Skills/ToolAllowlist.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Tools/ToolCallProtocol.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Tools/ToolRunner.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/PromptTemplate.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/ScratchpadStore.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/StopSequenceMatcher.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/PromptTemplates.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Normalize.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/RopeSpec.cs" />

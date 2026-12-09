@@ -5,7 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using OPEN_LRD.Reasoning.Inference;
-using ModelInspector.Inspection;
+using OPEN_LRD.ModelFormats;
+using OPEN_LRD.ModelFormats.Gguf;
 
 // Converts a BF16 GGUF (Phi-4-mini-reasoning, phi3 architecture) to the A1.2 runtime format.
 // Usage: ModelConverter <source.gguf> <output.a12>
@@ -27,7 +28,7 @@ static int Run(string[] args)
         ConvertModel(src, dst);
         return 0;
     }
-    catch (InspectionException e)
+    catch (ModelFormatException e)
     {
         Console.Error.WriteLine("error: " + e.Message);
         return 1;

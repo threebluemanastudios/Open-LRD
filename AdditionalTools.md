@@ -1,9 +1,9 @@
 # Additional Tools Plan: AI Access to Internal Dictionary Functions, a Coding Workspace, and an RC Scratchpad
 
-Status (Part III): Proposed 2026-12-05. Sections 25-32 add an ephemeral, per-RC-run
-        scratchpad for staging intermediate answers and important facts. It has no
-        Recall tool, no persistence, no graph/dictionary writes, and no summary or
-        next-turn prompt changes; only the initial tool advertisement is added.
+Status (Part III): **Implemented in Pass 57 (2026-12-05).** Sections 25-32 add an
+        ephemeral, per-RC-run scratchpad for staging intermediate answers and important
+        facts. It has no Recall tool, no persistence, no graph/dictionary writes, and no
+        summary or next-turn prompt changes; only the initial tool advertisement is added.
 Status (Part I): Accepted and implemented 2026-12-05. Detailed appendix for **Step 9:
         The Trust Path**, recorded as Pass 51 in `CurrentPlan.md`. Remaining future
         work lives in `CurrentPlan_2.md`; this file keeps the full tool surface, file
@@ -13,9 +13,9 @@ Status (Part I): Accepted and implemented 2026-12-05. Detailed appendix for **St
         `.plans/ConsensusPlan.txt` are adapted to the actual `OPEN_LRD` static
         `GraphSynchronization`, foundation dictionaries, and `NodeLinkProvenance`;
         the older `OpenLRD`/`NodeTrustLevel`/`node.Metadata` examples are not used.
-Status (Part II): Proposed; decisions C1-C9 accepted 2026-12-05. Sections 13-24 add a
-        read-only coding workspace (READ/GREP/GLOB). EDIT/CREATE is a deferred,
-        design-only phase; no coding-tool code lands until Part II Phase 1 is scheduled.
+Status (Part II): **Implemented through Pass 59 (2026-12-06).** Sections 13-24 add a
+        coding workspace with read-only READ/GREP/GLOB/ListDirectory/FileInfo and approved
+        EDIT/CREATE writes.
 Scope (Part III): Give the RC reasoning loop a bounded per-run working-memory tool for
        staging intermediate answers and facts, with deterministic duplicate suppression
        and automatic injection into the next reasoning context.
@@ -40,9 +40,8 @@ Document map:
 
 ## Part III — RC Scratchpad Working Memory
 
-Status: Proposed 2026-12-05. Design-only until the phases in 32.1 are scheduled. Scratchpad
-state is ephemeral and exists only for one `RcDecoder.Run`; nothing in this part is
-implemented yet.
+Status: **Implemented in Pass 57 (2026-12-05).** Scratchpad state is ephemeral and exists
+only for one `RcDecoder.Run`.
 
 ## 25. Purpose, Scope, and Non-Goals
 
@@ -343,7 +342,7 @@ allowlist hash change. Report the printed pass counts rather than hard-coding to
 
 ## 32. Phases, Files, Decisions, and Acceptance
 
-### 32.1 Implementation phases
+### 32.1 Implementation phases [Done, Pass 57]
 
 1. **Store and tool:** add `ScratchpadStore`, `ScratchpadSkills.Stage`, dispatcher
    registration, allowlist entry, run-scope guard, and tests 1-4.
@@ -1028,9 +1027,9 @@ with two free models as the default consensus transport.
 
 ## Part II — Coding Tools
 
-Status: read-only v1 proposed. Decisions C1-C9 are accepted (2026-12-05). Phase 1 ships
-READ, GREP, and GLOB only; EDIT and CREATE are designed in 16.4 and deferred to Phase 2.
-Nothing in this part is implemented yet.
+Status: **implemented through Pass 58 (2026-12-05).** Decisions C1-C9 are accepted.
+Phase 1 ships READ, GREP, and GLOB with policy, path safety, audit, allowlist, prompt, and
+Desktop controls. Phase 2 adds approved EDIT/CREATE with atomic writes and write audit.
 
 ## 13. Current State and Constraints
 
@@ -1077,19 +1076,19 @@ Other relevant facts:
 
 ## 14. Scope, Non-Goals, and Threat Model
 
-### 14.1 v1 scope: read-only
+### 14.1 Implemented read scope
 
 - `CodingSkills.Read`: read a bounded line range from one UTF-8 file.
 - `CodingSkills.Grep`: search text under the workspace with bounded results.
 - `CodingSkills.Glob`: find files by workspace-relative glob pattern.
-- No writes, no process execution, no network, no graph mutation.
+- No process execution, no network, no graph mutation.
 - Coding reads never create trusted dictionary entries. If text is later promoted through
   the dictionary path, that path's output gate and approval rules still apply.
 
-### 14.2 Deferred write design
+### 14.2 Implemented write design
 
-- `CodingSkills.Edit` and `CodingSkills.Create` are designed in 16.4 but not shipped in
-  v1.
+- `CodingSkills.Edit` and `CodingSkills.Create` are shipped behind `EnableCodingWrites`
+  (Pass 58).
 - They require a separate Desktop toggle and a per-call approval sink; headless runs
   cannot approve.
 - They remain line-level, small-file operations because of the 8 KB tool-call block.
@@ -1306,9 +1305,9 @@ src/Skills/CodingSkills.cs
 Error results are one short line, for example
 `[ERROR] path escapes the workspace root: ../secret.txt`.
 
-### 16.4 Tier W: write design (deferred to Phase 2)
+### 16.4 Tier W: approved writes [Done, Pass 58]
 
-Not shipped in v1. This section is the accepted design for the later phase.
+Shipped behind `EnableCodingWrites` and per-call approval.
 
 | Registry key | Signature | Behavior |
 |---|---|---|
@@ -1595,7 +1594,7 @@ new `OPEN-LRD/` source file to the explicit `<Compile Include>` list in
     controls.
 16. Audit: read calls produce records with relative paths, hashes, and no content; the
     ring buffer is bounded.
-17. Phase 2 tests (documented, not active in v1): approval deny/allow, hash mismatch,
+17. Phase 2 tests [implemented Pass 58]: approval deny/allow, hash mismatch,
     zero/multiple matches, atomic failure, protected paths, diff bounds, and audit
     approval ids.
 
@@ -1617,7 +1616,7 @@ totals.
 
 Accepted 2026-12-05. C1-C9 are recorded in Section 22.
 
-### Phase 1: read-only v1
+### Phase 1: read-only v1 [Done, Pass 56]
 
 1. `CodingToolPolicy`, `CodingPathResolver`, and the `AsyncLocal` scope with fail-closed
    defaults.
@@ -1632,7 +1631,7 @@ Accepted 2026-12-05. C1-C9 are recorded in Section 22.
 Phase 1 does not depend on Part I. If Part I's shared effect/policy plumbing lands first,
 reuse it; otherwise keep `CodingToolPolicy` standalone.
 
-### Phase 2: writes
+### Phase 2: writes [Done, Pass 58]
 
 1. `CodingSkills.Edit` and `CodingSkills.Create`.
 2. `ICodingWriteApproval`, Desktop modal, and headless deny.
@@ -1642,10 +1641,9 @@ reuse it; otherwise keep `CodingToolPolicy` standalone.
 
 ### Phase 3: optional follow-ups
 
-- Operator-tuned policy file with hash pinning.
-- Additional read tools (directory listing, file info) only if real runs need them.
-- A separate shell/command-execution plan, if ever desired. Do not attach it to this
-  read path.
+- Operator-tuned policy file with hash pinning. **Not needed under C8;** compiled constants remain the accepted v1 policy.
+- Additional read tools (directory listing, file info). **Done, Pass 59:** `CodingSkills.ListDirectory` and `CodingSkills.FileInfo`.
+- A separate shell/command-execution plan, if ever desired. **Not part of this read path; remains unscheduled.**
 
 ## 21. Expected Files
 
@@ -1675,7 +1673,7 @@ Modified:
 - `ReadMe.md`
 - `CurrentPlan_2.md`
 
-Phase 2 adds `ICodingWriteApproval` and its Desktop implementation to this list.
+Phase 2 also adds `ICodingWriteApproval` and `DesktopCodingWriteApproval` (Pass 58).
 
 ## 22. Decisions to Ratify (C1-C9)
 

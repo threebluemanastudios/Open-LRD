@@ -56,6 +56,14 @@ namespace OPEN_LRD.SmokeTests
                 return;
             }
 
+            if (Array.Exists(args, arg => string.Equals(arg, "--behavior-check", StringComparison.OrdinalIgnoreCase)))
+            {
+                string? behaviorModel = Environment.GetEnvironmentVariable("REAL_MODEL_A12");
+                if (string.IsNullOrWhiteSpace(behaviorModel)) throw new InvalidOperationException("Set REAL_MODEL_A12 for --behavior-check.");
+                BehaviorComparison.Run(behaviorModel);
+                return;
+            }
+
             if (Array.Exists(args, arg => string.Equals(arg, "--real-model-only", StringComparison.OrdinalIgnoreCase)))
             {
                 RealModelTests.RunAll();
@@ -137,6 +145,9 @@ namespace OPEN_LRD.SmokeTests
             PromptRenderingTests.RunAll();
             RcDecoderTests.RunAll();
             RepetitionGuardTests.RunAll();
+            CodingToolTests.RunAll();
+            ScratchpadToolTests.RunAll();
+            StopSequenceTests.RunAll();
             OutputGateTests.RunAll();
 
             Console.WriteLine($"{passed} passed, {failed} failed");

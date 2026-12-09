@@ -131,6 +131,33 @@ namespace QualityGate
             return manifest;
         }
 
+        public static C9Manifest SelectTraining(IReadOnlyList<C9Item> all, ulong seed, int count)
+        {
+            if (count < 1) throw new ArgumentOutOfRangeException(nameof(count));
+            List<C9Item> training = all.Where(item => !item.Heldout).ToList();
+            foreach (C9Item item in training) item.Category = CategoryOf(item);
+            var manifest = new C9Manifest
+            {
+                Seed = seed,
+                Requested = count,
+                AvailableHeldout = training.Count,
+            };
+            List<C9Item> selected = training
+                .OrderBy(item => SortKey(seed, item.Id), StringComparer.Ordinal)
+                .ThenBy(item => item.Id, StringComparer.Ordinal)
+                .Take(count)
+                .ToList();
+            manifest.Selected = selected.Count;
+            manifest.Items = selected;
+            foreach (C9Item item in selected)
+            {
+                manifest.PerAnswerType[item.AnswerType] = manifest.PerAnswerType.GetValueOrDefault(item.AnswerType) + 1;
+                manifest.PerCategory[item.Category] = manifest.PerCategory.GetValueOrDefault(item.Category) + 1;
+            }
+            manifest.ItemsSha256 = ListHash(selected);
+            return manifest;
+        }
+
         public static string ListHash(IReadOnlyList<C9Item> items)
         {
             var text = new StringBuilder();

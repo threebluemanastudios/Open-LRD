@@ -152,12 +152,12 @@ namespace QualityGate
         public int FormatCompliant { get; set; }
     }
 
-    internal sealed class QualityGateRunner
+    internal sealed partial class QualityGateRunner
     {
-        public const string ExpectedToolAllowlistSha256 = "fa6486984c4d5495d834248248023ce0bcbd31bf8d955cf2408f74685b306b70";
+        public const string ExpectedToolAllowlistSha256 = "2bb37c72ed3ee6b8443939ed37aa7765bc86f2785e5b84734e9dc000431ab693";
         public const string ExpectedOutputGateSha256 = "df17540567ad8bd5f9a3e7997bce1d3e3533843dcf1b6eff4b7368152932f325";
 
-        private readonly WeightModel model;
+        private WeightModel model = null!;
         private readonly ByteLevelTokenizer tokenizer;
         private readonly PromptTemplateEntry paper = PromptTemplates.Paper;
         private readonly OutputGate gate;
@@ -208,8 +208,10 @@ namespace QualityGate
             {
                 var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, Environment.ProcessorCount);
                 var prefixCache = new PrefixCache(narrow, KvMode.Int8, 64, 512L * 1024 * 1024);
+                int runtimeIndex = 0;
                 foreach (C9Item item in manifest.Items)
                 {
+                runtimeIndex++;
                 string prompt = Render(paper, item.Problem, null);
                 int[] tokens = tokenizer.Encode(prompt);
                 if (tokens.Length >= context)
@@ -233,6 +235,7 @@ namespace QualityGate
                     RuntimePromptTokens = runtime.PromptTokens,
                     RuntimeCompletionTokens = runtime.CompletionTokens,
                 });
+                Console.WriteLine($"runtime {runtimeIndex}/{manifest.Items.Count} {item.Id} finish={runtime.FinishReason} tokens={runtime.CompletionTokens} elapsed={runtimeWatch.Elapsed.TotalSeconds:F0}s");
                 }
             }
             runtimeWatch.Stop();
@@ -245,8 +248,10 @@ namespace QualityGate
             var reference = new IncrementalReference(model.Weights, context);
             (_, int[] prefixTokens) = PrefixPlan(paper, null);
             ReferencePrefix? snapshot = prefixTokens.Length > 0 ? reference.CapturePrefix(prefixTokens) : null;
+            int referenceIndex = 0;
             foreach ((C9Item item, GateItemResult result) in manifest.Items.Zip(results))
             {
+                referenceIndex++;
                 if (result.RuntimeFinish == "context") continue;
                 string prompt = Render(paper, item.Problem, null);
                 int[] tokens = tokenizer.Encode(prompt);
@@ -263,6 +268,7 @@ namespace QualityGate
                 result.ReferenceCompletionTokens = referenceRun.CompletionTokens;
                 result.ReferencePrefixHit = hit;
                 if (hit) report.PrefixItems++;
+                Console.WriteLine($"reference {referenceIndex}/{manifest.Items.Count} {item.Id} finish={referenceRun.FinishReason} tokens={referenceRun.CompletionTokens} elapsed={referenceWatch.Elapsed.TotalSeconds:F0}s");
             }
             referenceWatch.Stop();
             report.ReferenceSeconds = referenceWatch.Elapsed.TotalSeconds;
@@ -324,8 +330,11 @@ namespace QualityGate
                     TemplateSha256 = template.Sha256,
                     MaxNewTokens = categoryLimit,
                 };
+                int categoryIndex = 0;
+                var categoryWatch = Stopwatch.StartNew();
                 foreach (C9Item item in group)
                 {
+                    categoryIndex++;
                     CategoryItemResult baseline = RunCategoryItem(item, paper, decoder, manifest.Seed, categoryLimit, allowTools: false);
                     CategoryItemResult categoryRun = template.Id == paper.Id || (category == "word")
                         ? baseline
@@ -358,6 +367,8 @@ namespace QualityGate
                             }
                         }
                     }
+                    int tokens = categoryRun.Turns.Sum(turn => C9CountTokens(tokenizer, turn.Output));
+                    Console.WriteLine($"category {category} {categoryIndex}/{group.Count()} {item.Id} rounds={categoryRun.Turns.Count} tokens={tokens} elapsed={categoryWatch.Elapsed.TotalSeconds:F0}s");
                 }
                 summaries[category] = summary;
                 report.Categories.Add(summary);
@@ -519,7 +530,9 @@ namespace QualityGate
             RuntimeText = reason,
         };
 
-        private static string Render(PromptTemplateEntry template, string problem, string? simConfig)
+        private static int C9CountTokens(ByteLevelTokenizer tokenizer, string text) => tokenizer.Encode(text).Length;
+
+        private string Render(PromptTemplateEntry template, string problem, string? simConfig)
         {
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (string name in PromptTemplate.Placeholders(template.ReasoningPrompt))
@@ -532,7 +545,19 @@ namespace QualityGate
                     _ => throw new InvalidOperationException($"Unexpected template placeholder '{{{name}}}'."),
                 };
             }
-            return PromptTemplate.RenderSkippingEmpty(template.ReasoningPrompt, values);
+            string rendered = PromptTemplate.RenderSkippingEmpty(template.ReasoningPrompt, values);
+            return ApplyChatFraming(rendered);
+        }
+
+        private string ApplyChatFraming(string prompt)
+        {
+            IReadOnlyDictionary<string, int> specials = tokenizer.Specials;
+            if (specials.ContainsKey("<|system|>") && specials.ContainsKey("<|user|>") &&
+                specials.ContainsKey("<|assistant|>") && specials.ContainsKey("<|end|>"))
+                return "<|user|>" + prompt + "<|end|><|assistant|>";
+            if (specials.ContainsKey("<|im_start|>") && specials.ContainsKey("<|im_end|>"))
+                return "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
+            return prompt;
         }
 
         private (string PrefixText, int[] PrefixTokens) PrefixPlan(PromptTemplateEntry template, string? simConfig)

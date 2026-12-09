@@ -13,6 +13,9 @@ namespace OPEN_LRD.Skills
 
         /// <summary>Promote an untrusted candidate to trusted state. Disabled unless explicitly enabled with approval.</summary>
         Trust = 2,
+
+        /// <summary>Write or create files. Disabled unless explicitly enabled with per-call approval.</summary>
+        Write = 3,
     }
 
     /// <summary>
@@ -25,15 +28,17 @@ namespace OPEN_LRD.Skills
         public static DictionaryToolPolicy ReadOnly { get; } = new DictionaryToolPolicy(enableStageTools: false, enableTrustTools: false);
 
         /// <summary>Policy that permits every effect, including trust.</summary>
-        public static DictionaryToolPolicy All { get; } = new DictionaryToolPolicy(enableStageTools: true, enableTrustTools: true);
+        public static DictionaryToolPolicy All { get; } = new DictionaryToolPolicy(enableStageTools: true, enableTrustTools: true, enableWriteTools: true);
 
         /// <summary>Creates a policy. Trust stays disabled unless stage is also enabled.</summary>
         /// <param name="enableStageTools">True to permit Stage/Edit effects.</param>
         /// <param name="enableTrustTools">True to permit Trust effects; ignored unless <paramref name="enableStageTools"/> is also true.</param>
-        public DictionaryToolPolicy(bool enableStageTools, bool enableTrustTools)
+        /// <param name="enableWriteTools">True to permit file-write effects when the coding policy also has an approval sink.</param>
+        public DictionaryToolPolicy(bool enableStageTools, bool enableTrustTools, bool enableWriteTools = false)
         {
             EnableStageTools = enableStageTools;
             EnableTrustTools = enableStageTools && enableTrustTools;
+            EnableWriteTools = enableWriteTools;
         }
 
         /// <summary>True when Stage/Edit effects are permitted.</summary>
@@ -41,6 +46,9 @@ namespace OPEN_LRD.Skills
 
         /// <summary>True when Trust effects are permitted. Requires stage to be enabled.</summary>
         public bool EnableTrustTools { get; }
+
+        /// <summary>True when file-write effects are permitted.</summary>
+        public bool EnableWriteTools { get; }
 
         /// <summary>Returns whether the given effect is permitted by this policy.</summary>
         /// <param name="effect">Effect tier requested by the allowlist entry.</param>
@@ -50,6 +58,7 @@ namespace OPEN_LRD.Skills
             DictionaryToolEffect.Read => true,
             DictionaryToolEffect.Stage => EnableStageTools,
             DictionaryToolEffect.Trust => EnableTrustTools,
+            DictionaryToolEffect.Write => EnableWriteTools,
             _ => false,
         };
     }

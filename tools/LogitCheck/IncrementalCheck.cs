@@ -3,7 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using ModelInspector.Inspection;
+using OPEN_LRD.ModelFormats;
+using OPEN_LRD.ModelFormats.Gguf;
 using OPEN_LRD.Reasoning.Inference;
 using OPEN_LRD.Tools;
 

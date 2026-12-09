@@ -103,6 +103,8 @@ namespace OPEN_LRD.Reasoning
         public string TurnPrefix { get; init; } = string.Empty;
         /// <summary>Text placed after each turn prompt (for example an end-of-message tag plus assistant tag). Empty for none.</summary>
         public string TurnSuffix { get; init; } = string.Empty;
+        /// <summary>Text stop sequences that end a turn early and are trimmed from the output. Empty when unset.</summary>
+        public IReadOnlyList<string> StopSequences { get; init; } = Array.Empty<string>();
         /// <summary>Sampling temperature.</summary>
         public double Temperature { get; }
         /// <summary>Nucleus threshold.</summary>
@@ -196,9 +198,11 @@ namespace OPEN_LRD.Reasoning
             Sampler sampler = new Sampler(seed);
             Guid sessionId = Guid.NewGuid();
             List<RcTurn> turns = new List<RcTurn>();
-            string summary = string.Empty;
+            string modelSummary = string.Empty;
             Guid? previousSummaryId = null;
             string? lastReasoning = null;
+            var scratchpad = new ScratchpadStore();
+            using IDisposable scratchpadScope = ScratchpadStore.Use(scratchpad);
 
             for (int turn = 0; turn < config.MaxTurns; turn++)
             {
@@ -207,7 +211,7 @@ namespace OPEN_LRD.Reasoning
                 string reasoningContext = PromptTemplate.RenderSkippingEmpty(prompts.ReasoningPrompt, new Dictionary<string, string>
                 {
                     ["problem"] = problem,
-                    ["curr_summary"] = summary
+                    ["curr_summary"] = WithSnapshot(modelSummary, scratchpad.Snapshot())
                 });
                 Generation reasoning = Generate(reasoningContext, config.ReasoningTokenLimit, sampler, stopOnBoxed: true,
                     $"session {sessionId}, turn {turn} (reasoning)", roundNumber, RcTurnKind.Reasoning, onProgress);
@@ -225,7 +229,7 @@ namespace OPEN_LRD.Reasoning
                 string summaryContext = PromptTemplate.RenderSkippingEmpty(prompts.SummaryPrompt, new Dictionary<string, string>
                 {
                     ["problem"] = problem,
-                    ["existing_summary"] = summary,
+                    ["existing_summary"] = modelSummary,
                     ["reasoning"] = Join(reasoning.Text, toolResults)
                 });
                 Generation summaryTurn = Generate(summaryContext, config.SummaryTokenLimit, sampler, stopOnBoxed: false,
@@ -236,7 +240,7 @@ namespace OPEN_LRD.Reasoning
                 turns.Add(sTurn);
                 onProgress?.Invoke(new RcProgressUpdate(roundNumber, config.MaxTurns, RcTurnKind.Summary, false,
                     summaryTurn.PromptTokens, summaryTurn.CompletionTokens, config.SummaryTokenLimit, summaryTurn.Text, sTurn));
-                summary = summaryTurn.Text;
+                modelSummary = summaryTurn.Text;
                 previousSummaryId = summaryId;
             }
 
@@ -280,17 +284,41 @@ namespace OPEN_LRD.Reasoning
         public static string? ExtractLastBoxed(string text)
         {
             ArgumentNullException.ThrowIfNull(text);
+            string masked = MaskToolCalls(text);
             const string marker = "\\boxed{";
-            int search = text.Length;
+            int search = masked.Length;
             while (search > 0)
             {
-                int start = text.LastIndexOf(marker, search - 1, StringComparison.Ordinal);
+                int start = masked.LastIndexOf(marker, search - 1, StringComparison.Ordinal);
                 if (start < 0) break;
-                string? content = ReadBalanced(text, start + marker.Length);
+                string? content = ReadBalanced(masked, start + marker.Length);
                 if (content != null) return content;
                 search = start;
             }
             return null;
+        }
+
+        private static string MaskToolCalls(string text)
+        {
+            char[] chars = text.ToCharArray();
+            int search = 0;
+            while (search < text.Length)
+            {
+                int open = text.IndexOf(ToolCallProtocol.OpenTag, search, StringComparison.Ordinal);
+                if (open < 0) break;
+                int close = text.IndexOf(ToolCallProtocol.CloseTag, open + ToolCallProtocol.OpenTag.Length, StringComparison.Ordinal);
+                int end = close < 0 ? text.Length : close + ToolCallProtocol.CloseTag.Length;
+                for (int i = open; i < end; i++) chars[i] = ' ';
+                if (close < 0) break;
+                search = end;
+            }
+            return new string(chars);
+        }
+
+        private static string WithSnapshot(string summary, string snapshot)
+        {
+            if (snapshot.Length == 0) return summary;
+            return summary.Length == 0 ? snapshot : summary + "\n\n" + snapshot;
         }
 
         private static string? ReadBalanced(string text, int contentStart)
@@ -356,6 +384,8 @@ namespace OPEN_LRD.Reasoning
             }
 
             List<int> generated = new List<int>();
+            var completion = new StringBuilder();
+            var stopMatcher = new StopSequenceMatcher(config.StopSequences);
             // Sliding window over the decoded output. Every new token is checked against it, so a rule split across
             // tokens is caught as soon as it completes. The window is at least as long as any rule can match.
             StringBuilder window = new StringBuilder();
@@ -371,6 +401,13 @@ namespace OPEN_LRD.Reasoning
                 }
                 generated.Add(next);
                 string piece = tokenizer.Decode(new[] { next });
+                completion.Append(piece);
+                if (stopMatcher.TryFind(completion.ToString(), out int stopAt, out _))
+                {
+                    completion.Length = stopAt;
+                    finish = "stop-sequence";
+                    break;
+                }
                 window.Append(piece);
                 if (window.Length > gate.Window) window.Remove(0, window.Length - gate.Window);
                 gate.Check(window.ToString(), path, generated.Count - 1, next);
@@ -395,7 +432,7 @@ namespace OPEN_LRD.Reasoning
                 logits = model.Forward(next, model.Length);
             }
 
-            return new Generation(tokenizer.Decode(generated), prompt.Length, generated.Count, finish);
+            return new Generation(completion.ToString(), prompt.Length, generated.Count, finish);
         }
     }
 }

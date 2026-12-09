@@ -750,7 +750,9 @@ no `unsafe` code are used.
   and a checksum trailer verified before parsing.
 
 `tools/ModelInspector` inspects GGUF and safetensors
-headers, tensor tables, vocabularies, and source hashes.
+headers, tensor tables, vocabularies, and source hashes
+through `OPEN-LRD.ModelFormats`, which also decodes the
+GGML quantized types and maps tensor roles for the tools.
 `tools/ModelConverter` produces the int8 A1.2 file.
 `tools/LogitCheck` compares the runtime against an
 independent fp32 reference. `tools/TokenizerConformance`
@@ -1043,7 +1045,19 @@ own `.csproj`:
 
 - `tools/ModelInspector`: read-only GGUF and safetensors
   header, tensor table, vocabulary, and source-hash
-  inspection.
+  inspection over the shared format layer.
+- `OPEN-LRD.ModelFormats` (solution library): GGUF,
+  safetensors, and A12 readers, GGML block decoding,
+  streaming tensor reads, and architecture/tensor-role
+  mapping. It has no runtime or UI dependency.
+- Coding tools: `CodingSkills.Read`, `Grep`, `Glob`, `ListDirectory`, and
+  `FileInfo` inspect an operator-selected workspace; approved `Edit`/`Create`
+  are separately opt-in.
+- RC scratchpad: `ScratchpadSkills.Stage` keeps a bounded per-run working memory
+  that is injected into the next reasoning turn when enabled.
+- `tools/HardInspector`: opt-in deep integrity scanner for
+  GGUF, safetensors, and A12 files, with deterministic
+  markdown findings and exit code 4 on suspect anomalies.
 - `tools/ModelConverter`: converts the BF16 GGUF source to
   the int8 A1.2 weight format, split fused tensors, and
   record the source hash. Rebuild it after inference
@@ -1052,8 +1066,9 @@ own `.csproj`:
   independent fp32 reference, quantized or dequantized.
 - `tools/TokenizerConformance`: checks the tokenizer
   against external golden vectors.
-- `tools/QualityGate`: runs the C9 int8-vs-reference gate
-  and the non-gating category report.
+- `tools/QualityGate`: runs the C9 int8-vs-reference gate,
+  the non-gating category report, and the C12 L0/L1
+  feedback-direction harness.
 - `tools/GcideImport`: imports the `.a12` vocabulary/BPE
   graph, the full GCIDE corpus, and the lexical cross-links.
 - `tools/Trainer`, `tools/TrainingData`, `tools/TrainingSamples`,

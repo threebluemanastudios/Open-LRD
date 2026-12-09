@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
 using OPEN_LRD.Desktop.Mvvm;
 using OPEN_LRD.Desktop.Services;
+using OPEN_LRD.Reasoning;
 
 namespace OPEN_LRD.Desktop.ViewModels.Workbench
 {
@@ -26,6 +29,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
         private string topPText = "0.8";
         private string seedText = "1";
         private bool useChatTemplate = true;
+        private string selectedPromptTemplateId = "chat";
+        private bool stopAtUrls;
         private bool groundWithCoreKnowledge;
         private bool includeUntrustedStagedText;
         private string modelStatus = "No .a12 model loaded";
@@ -79,7 +84,44 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             set => SetProperty(ref seedText, value);
         }
 
-        /// <summary>Gets or sets whether to wrap input with ChatML (&lt;|im_start|&gt;user...&lt;|im_end|&gt;) when supported by the vocabulary.</summary>
+        /// <summary>Gets the Chat/Code direct-prompt template choices.</summary>
+        public IReadOnlyList<PromptTemplateChoiceDto> PromptTemplateChoices { get; } =
+            PromptTemplates.All
+                .Where(entry => entry.Id is "chat" or "code")
+                .Select(entry => new PromptTemplateChoiceDto(entry.Id, DescribeTemplate(entry), entry.Category))
+                .ToArray();
+
+        private static string DescribeTemplate(PromptTemplateEntry entry) => entry.Id switch
+        {
+            "code" => "Code (One Python Block)",
+            _ => "Chat (Free-form)",
+        };
+
+        /// <summary>Gets or sets the selected direct-prompt template id (chat or code).</summary>
+        public string SelectedPromptTemplateId
+        {
+            get => selectedPromptTemplateId;
+            set
+            {
+                if (!SetProperty(ref selectedPromptTemplateId, value)) return;
+                if (string.Equals(value, PromptTemplates.Code.Id, StringComparison.Ordinal))
+                {
+                    TemperatureText = "0.15";
+                    TopPText = "0.9";
+                    MaxTokensText = "500";
+                    UseChatTemplate = true;
+                }
+            }
+        }
+
+        /// <summary>Gets or sets whether optional URL stop sequences are enabled for Code mode.</summary>
+        public bool StopAtUrls
+        {
+            get => stopAtUrls;
+            set => SetProperty(ref stopAtUrls, value);
+        }
+
+        /// <summary>Gets or sets whether to wrap input with the tokenizer's chat template (Phi or ChatML) when supported.</summary>
         public bool UseChatTemplate
         {
             get => useChatTemplate;
@@ -163,6 +205,15 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             GC.SuppressFinalize(this);
         }
 
+        private IReadOnlyList<string> BuildStopSequences()
+        {
+            if (!string.Equals(SelectedPromptTemplateId, PromptTemplates.Code.Id, StringComparison.Ordinal))
+                return Array.Empty<string>();
+            var sequences = new List<string>(PromptTemplates.CodeStopSequences);
+            if (StopAtUrls) sequences.AddRange(PromptTemplates.UrlStopSequences);
+            return sequences;
+        }
+
         private async Task SendPromptAsync(CancellationToken cancellationToken)
         {
             string trimmed = PromptText?.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim() ?? string.Empty;
@@ -220,7 +271,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             try
             {
                 var opts = new DirectPromptOptionsDto(maxTok, temp, topP, seed, UseChatTemplate,
-                    GroundWithCoreKnowledge, IncludeUntrustedStagedText);
+                    GroundWithCoreKnowledge, IncludeUntrustedStagedText, SelectedPromptTemplateId, BuildStopSequences());
                 var result = await engineService.RunDirectPromptAsync(trimmed, opts, progress, cancellationToken);
                 activeRun = false;
                 await dispatcherService.InvokeAsync(() =>
@@ -232,7 +283,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
                         ? $"Blocked by OutputGate: {result.BlockReason}"
                         : result.StopReason == "repetition"
                             ? "Direct response stopped: repetition detected."
-                            : "Direct response complete.";
+                            : result.StopReason == "stop-sequence"
+                                ? "Direct response stopped: stop sequence reached."
+                                : "Direct response complete.";
 
                     OnCompleted?.Invoke(result);
                 });

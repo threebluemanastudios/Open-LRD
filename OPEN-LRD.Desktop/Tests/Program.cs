@@ -27,6 +27,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             // Step 4: Module 3 - Graph/LinkLearning, Expressions/Skills & RcDecoder Workbench
             WorkbenchViewModelTests.RunAll();
+            DirectPromptFormatterTests.RunAll();
 
             // Step 5: Module 4 - 3D Visualizer, Node/Link Parameter Search & 3-Slider View Settings
             VisualizerViewModelTests.RunAll();

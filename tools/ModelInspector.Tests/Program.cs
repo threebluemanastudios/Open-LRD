@@ -4,6 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using ModelInspector.Inspection;
+using OPEN_LRD.ModelFormats;
+using OPEN_LRD.ModelFormats.Gguf;
+using OPEN_LRD.ModelFormats.Safetensors;
 
 // Tests for the model inspector. Each case writes a small file to a temp folder and checks the result.
 // Run: dotnet run --project tools/ModelInspector.Tests/ModelInspector.Tests.csproj
@@ -73,12 +76,12 @@ void AssertThrows(Action action, string contains)
     {
         action();
     }
-    catch (InspectionException e)
+    catch (ModelFormatException e)
     {
         Assert(e.Message.Contains(contains, StringComparison.Ordinal), $"message '{e.Message}' does not contain '{contains}'");
         return;
     }
-    throw new Exception("expected InspectionException");
+    throw new Exception("expected ModelFormatException");
 }
 
 string Path_(string name) => Path.Combine(dir, name);

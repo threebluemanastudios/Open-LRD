@@ -22,9 +22,9 @@ namespace OPEN_LRD.SmokeTests
         {
             return () =>
             {
-                string[] expected = { "paper", "word", "math", "physics", "chat" };
+                string[] expected = { "paper", "word", "math", "physics", "chat", "code" };
                 Assert(PromptTemplates.All.Select(entry => entry.Id).SequenceEqual(expected),
-                    "Registry ids must be paper, word, math, physics, chat in order.");
+                    "Registry ids must be paper, word, math, physics, chat, code in order.");
                 Assert(PromptTemplates.All.Select(entry => entry.Sha256).Distinct().Count() == expected.Length,
                     "Every template must have a distinct content hash.");
                 foreach (PromptTemplateEntry entry in PromptTemplates.All)
@@ -69,8 +69,12 @@ namespace OPEN_LRD.SmokeTests
                        PromptTemplates.Physics.ToolSubset.Contains("SimSkills.ReadResultSummary"),
                     "Physics exposes both sim tools.");
                 Assert(PromptTemplates.Chat.ToolSubset.Count == 0, "Chat is tool-free.");
+                Assert(PromptTemplates.Code.AnswerProtocol == PromptAnswerProtocol.Free, "Code is free-form.");
+                Assert(PromptTemplates.Code.Category == "code" && PromptTemplates.Code.ToolSubset.Count == 0,
+                    "Code is a tool-free code category.");
                 Assert(PromptTemplates.ForCategory("math").Id == "math", "Category lookup finds math.");
                 Assert(PromptTemplates.ForCategory("chat").Id == "chat", "Category lookup finds chat.");
+                Assert(PromptTemplates.ForCategory("code").Id == "code", "Category lookup finds code.");
             };
         }
 

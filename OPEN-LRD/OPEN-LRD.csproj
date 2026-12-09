@@ -14,6 +14,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../OPEN-LRD.ModelFormats/OPEN-LRD.ModelFormats.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="OPEN-LRD.ManualUiTests" />
     <InternalsVisibleTo Include="OPEN-LRD.SmokeTests" />
     <InternalsVisibleTo Include="OPEN-LRD.Desktop" />

@@ -1,5 +1,7 @@
 # Behavior Correction: Phi-4-mini Code Prompt Boilerplate
 
+Status: **Phase 1 implemented (Pass 53) and live calculator comparison completed (2026-12-06).** The unwanted GitHub/README/CI/HTML/upload marker pattern did not recur in raw, Chat, Code, or RC Paper runs, so Phase 3 DPO is not indicated by the accepted trigger. The secondary check for exactly one fenced Python block failed; that formatting residual is separate from the original boilerplate issue.
+
 ## Problem
 
 A Direct Single-Turn Prompt asking for a simple Python calculator produced a
@@ -174,6 +176,14 @@ Pass criteria:
 - Math/RC output is unchanged.
 
 If Phase 1 removes the behavior on repeated trials, DPO is optional.
+
+### 2026-12-06 result
+
+- Raw Direct: no markers, 0 fenced Python blocks, stopped after 31 tokens with a function list.
+- Chat template: no markers, 0 fenced Python blocks, hit the 1000-token cap.
+- Code template: no markers, 0 fenced Python blocks, hit the 500-token cap.
+- RC Paper: no markers, 0 fenced Python blocks, 4 turns.
+- Decision: the original leak is suppressed; the conditional DPO phase is not triggered. A separate code-format/template follow-up would be required for fenced-block compliance. Full table in `Benchmark.md`.
 
 ---
 

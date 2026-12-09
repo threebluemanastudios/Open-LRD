@@ -1414,3 +1414,115 @@ Command (Release, 2 iterations; no separate warm-up pass, so treat these as desc
 Median materialize is 10,034.7 ms and allocation is 3,588 to 3,769 MB, against the pre-remediation 19,291.5 ms and 7,873 MB. The core open path is unchanged at about 24 s because it still recalculates presentations for the paged-open mode.
 
 The materialize budget is an absolute process working-set limit. Desktop derives it from `GlobalMemoryStatusEx` (available physical memory minus a 2 GiB reserve, capped at 75% of total memory) and supports `OPEN_LRD_MATERIALIZE_MEMORY_LIMIT_MB` as an explicit override. A failed budget check or cancellation leaves the store attached and disk-paged; it does not install a partial state.
+
+
+## Behavior correction calculator comparison (2026-12-06)
+
+Release build on the local Phi-4-mini g32 A12 (`sha256 667c38cad7c781d3aa9bcd78363d137c730aec99997b009c38e2a72096e16912`). Prompt: `Generate a simple python calculator.` Command: `REAL_MODEL_A12=<g32.a12> DOTNET_GCConserveMemory=9 dotnet run -c Release --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj -- --behavior-check`. Full transcripts: untracked `Generator/out/behavior-comparison.md`.
+
+| Mode | Settings | Finish | Tokens | Seconds | Unwanted markers | Fenced Python blocks |
+|---|---|---|---:|---:|---:|---:|
+| Direct raw | temp 0.7, top-p 0.8, 1000 max, seed 61205 | end | 31 | 7.1 | none | 0 |
+| Direct Chat template + Phi framing | temp 0.7, top-p 0.8, 1000 max, seed 61205 | length | 1000 | 200.0 | none | 0 |
+| Direct Code template + Phi framing + code stops | temp 0.15, top-p 0.9, 500 max, seed 61205 | length | 500 | 107.0 | none | 0 |
+| RC Paper | 2 turns, H_R 512, H_S 128, seed 61205 | length | 4 turns | 623.1 | none | 0 |
+
+Result: the original GitHub/README/CI/HTML/upload marker pattern did **not** recur in any mode, so the conditional DPO trigger (runtime controls still leak the pattern) was not met. The secondary pass criterion of exactly one clean fenced Python block also failed: raw stopped after a function list, and Chat/Code/RC produced unfenced reasoning or code before the length cap. Calculator behavior was therefore not verified from a fenced artifact. This is a code-format/template residual, not the original boilerplate leak.
+
+
+## C12 L0/L1 feedback-direction run (2026-12-06; superseded)
+
+Release command:
+
+`DOTNET_GCConserveMemory=9 dotnet tools/QualityGate/bin/Release/net10.0/QualityGate.dll Phi-4-mini-reasoning-GGUF/Phi-4-mini-reasoning-g32.a12 20261203 --mode direction --store in-memory --out .Storage/c12-direction-full --limit 200 --max-new 512 --context 8192`
+
+**Provisional correctness labels:** this run used an unframed paper prompt, so most C12 reasoning outputs were empty. Direction and persistence mechanics are valid; the correctness/outcome run must be repeated with the Pass 61 Phi chat framing.
+
+Model payload SHA-256 `667c38cad7c781d3aa9bcd78363d137c730aec99997b009c38e2a72096e16912`. The harness selected the deterministic 200-item non-holdout set, scored each item with the C9-A single-turn paper protocol, staged unique problem/answer sentences with one `step:<item-id>:<reasoning>` `Custom` edge at weight 0.5, and applied one feedback batch per item with λ 1.0, MaxCost 10.0, threshold 0.5, step 0.2, decay 0.5, MaxHops 4, 1,000,000 relaxations, and lr 0.05.
+
+| Configuration | Items | Correct (provisional) | Incorrect (provisional) | Applied | Correct items moved up | Incorrect items moved down | Path changes | Persistence |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| L0, label ranking off | 200 | 7 | 193 | 200 | 7/7 | 193/193 | 0 | exact after export/reopen |
+| L1, `step`/ln 2 ranking on | 200 | 7 | 193 | 200 | 7/7 | 193/193 | 0 | exact after export/reopen |
+
+Both configurations moved edge confidence and path confidence in the expected direction for every applied item. Path-change counts are zero, as expected for unique direct problem-to-answer pairs. The harness exported `store-L0` and `store-L1`, reopened each in a fresh core, and matched confidence, `LinkCost`, and path score exactly (gravity output `persisted True`).
+
+Environment note: the run used the harness `--store in-memory` mode because materializing the full 661 MiB GCIDE store in this 11 GiB WSL instance exceeded practical time. Problem and answer texts carry unique item suffixes, so the direction result does not depend on preexisting graph topology. A full main-store copy run remains an optional cross-check, not a result dependency. Raw reports are in untracked `.Storage/c12-direction-full/`. Post-run audit (2026-12-07): this Pass 60 run predates the QualityGate Phi chat-framing fix, so most C12 reasoning strings were empty and the correctness labels are not reliable. The direction mechanics/persistence result stands, but the correctness/outcome run must be repeated with framed prompts.
+
+
+## C9-A full gate run (2026-12-07)
+
+Release command:
+
+`DOTNET_GCConserveMemory=9 dotnet tools/QualityGate/bin/Release/net10.0/QualityGate.dll Phi-4-mini-reasoning-GGUF/Phi-4-mini-reasoning-g32.a12 20261203 --mode gate --out .Storage/c9a-gate`
+
+| Item | Value |
+|---|---|
+| Model payload SHA-256 | `667c38cad7c781d3aa9bcd78363d137c730aec99997b009c38e2a72096e16912` |
+| Manifest | 200 held-out items, seed `20261203`, list `6c6c226eafcce2d84de0ce1cf2b4484c693673ea2160c56a9f6051751a2eefae` |
+| Template | `paper` (`paper-appendix-N-v1`) wrapped in Phi `<\|user\|>...<\|end\|><\|assistant\|>` chat framing |
+| Limits | max new 512, context 8192, greedy |
+| Runtime int8 | 25,810.95 s |
+| Reference fp32 | 84,694.81 s |
+| Skipped / prefix reuse | 0 / 200 |
+
+Prompt framing was required: without it, the model emitted EOS immediately (0 completion tokens). With framing, 199/200 runtime items and 197/200 reference items reached the 512-token cap; only 3 reference items closed `\boxed{}`.
+
+| Answer type | Items | Runtime int8 | Reference fp32 | Delta | Gate |
+|---|---:|---:|---:|---:|---|
+| overall | 200 | 33/200 = 16.5% (Wilson 12.0–22.3) | 31/200 = 15.5% (11.1–21.2) | 1.0 pp | pass |
+| number | 50 | 16/50 = 32.0% (20.8–45.8) | 13/50 = 26.0% (15.9–39.6) | 6.0 pp | **fail** |
+| choice | 50 | 17/50 = 34.0% (22.4–47.8) | 17/50 = 34.0% (22.4–47.8) | 0.0 pp | pass |
+| span | 50 | 0/50 = 0.0% (0.0–7.1) | 1/50 = 2.0% (0.4–10.5) | 2.0 pp | pass |
+| text | 50 | 0/50 = 0.0% (0.0–7.1) | 0/50 = 0.0% (0.0–7.1) | 0.0 pp | pass |
+
+Paired outcomes: both correct 10, runtime-only 23, reference-only 21, both wrong 146. Exact McNemar p = **0.8804**.
+
+Gate decision: **FAIL**. The overall delta is within 2 pp, but the `number` answer type exceeds the per-type 2 pp limit (6 pp). This is a real quantization-loss gate failure under the accepted C9-A rule, although the common 512-token exhaustion and low absolute accuracy mean the result mainly identifies prompt/length sensitivity rather than a clean quantization ranking. Raw reports are in untracked `.Storage/c9a-gate/`.
+
+
+## C9-B category report (2026-12-08)
+
+Release command:
+
+`DOTNET_GCConserveMemory=9 dotnet tools/QualityGate/bin/Release/net10.0/QualityGate.dll Phi-4-mini-reasoning-GGUF/Phi-4-mini-reasoning-g32.a12 20261203 --mode category --out .Storage/c9b-category`
+
+| Item | Value |
+|---|---|
+| Model payload SHA-256 | `667c38cad7c781d3aa9bcd78363d137c730aec99997b009c38e2a72096e16912` |
+| Manifest | 200 held-out items, seed `20261203`, list `6c6c226eafcce2d84de0ce1cf2b4484c693673ea2160c56a9f6051751a2eefae` |
+| Framing | Phi `<\|user\|>...<\|end\|><\|assistant\|>` chat framing (Pass 61 fix) |
+| Context / limits | 8192; math 768 new tokens, word 512; greedy |
+| Wall clock | ~12 h 1 m |
+| Physics / chat | Physics deferred (B26, no sim-bound items); no chat items in the manifest |
+
+| Category | Template | Items | Baseline | Category run | Paired disagreements | Tool calls | Tool errors | Format compliant |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| math | `math` (`f8c64527...`) | 77 | 14/77 = 18.2% (Wilson 11.2–28.2) | 14/77 = 18.2% | 14 | 0 | 0 | 12/77 |
+| word | `word` (`5b031436...`) | 111 | 20/111 = 18.0% (Wilson 12.0–26.2) | 20/111 = 18.0% | 0 | 0 | 0 | 0/111 |
+| physics | deferred | 0 | — | — | — | — | — | — |
+
+C9-B is descriptive and non-gating. The math template enabled `SymbolicSkills.*`, but the model made no tool calls, so there were no tool parse failures, disallowed calls, argument failures, or tool errors. As in C9-A, nearly all generations hit the token cap; math had 12/77 boxed-format completions and word had none. Raw reports are in untracked `.Storage/c9b-category/`.
+
+
+## C12 L0/L1 rerun with chat framing (2026-12-08; final)
+
+Release command:
+
+`DOTNET_GCConserveMemory=9 dotnet tools/QualityGate/bin/Release/net10.0/QualityGate.dll Phi-4-mini-reasoning-GGUF/Phi-4-mini-reasoning-g32.a12 20261203 --mode direction --store in-memory --out .Storage/c12-direction-rerun --limit 200 --max-new 512 --context 8192`
+
+| Item | Value |
+|---|---|
+| Model payload SHA-256 | `667c38cad7c781d3aa9bcd78363d137c730aec99997b009c38e2a72096e16912` |
+| Manifest | 200 non-holdout items, seed `20261203`, list `6c6c226eafcce2d84de0ce1cf2b4484c693673ea2160c56a9f6051751a2eefae` |
+| Protocol | C9-A paper prompt wrapped in Phi chat framing; unique item-suffixed problem/answer nodes; one `step:<item>:<reasoning>` edge at weight 0.5 |
+| Limits | max new 512, context 8192, greedy |
+| Wall clock | 7 h 34 m |
+| Store scope | `--store in-memory`; full-store copy remains optional |
+
+| Configuration | Items | Correct | Incorrect | Applied | Correct items moved up | Incorrect items moved down | Path changes | Persistence |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| L0, label ranking off | 200 | 65 | 135 | 200 | 65/65 | 135/135 | 0 | exact after export/reopen |
+| L1, `step`/ln 2 ranking on | 200 | 65 | 135 | 200 | 65/65 | 135/135 | 0 | exact after export/reopen |
+
+This supersedes the provisional 2026-12-06 run. Framing raised the scored-correct count from 7 to 65; all feedback moved in the expected direction, with zero path changes and exact confidence/LinkCost/path-score persistence. Raw reports are in untracked `.Storage/c12-direction-rerun/`.

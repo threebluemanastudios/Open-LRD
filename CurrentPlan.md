@@ -30,7 +30,7 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 - Passes 5-29 advanced the default suite to **476 passed, 0 failed**; `--scale-gate` adds two and reports **478 passed, 0 failed**.
 - Pass 30 (2026-12-04, `CurrentPlan_2.md` B27/B3/B28/Step 3.0b): **490 passed, 0 failed**; `--scale-gate` **492 passed, 0 failed**. Debug solution build: 0 warnings, 0 errors; `Generator` also builds clean.
 - Pass 31 (2026-12-04, `CurrentPlan_2.md` Step 1): **493 passed, 0 failed**; `--scale-gate` **495 passed, 0 failed**. `IncrementalReference` also passed the real-file Step 1 checks on the Phi-4-mini A12/BF16 pair.
-- Pass 32 (2026-12-04, `CurrentPlan_2.md` Step 2): **496 passed, 0 failed**; `--scale-gate` **498 passed, 0 failed**. Added the `tools/QualityGate` harness and real-model pilots; the full 200-item C9-A gate and C9-B category runs are not yet run.
+- Pass 32 (2026-12-04, `CurrentPlan_2.md` Step 2): **496 passed, 0 failed**; `--scale-gate` **498 passed, 0 failed**. Added the `tools/QualityGate` harness and real-model pilots; the full runs were later completed in Passes 61 (C9-A) and 62 (C9-B).
 - Pass 33 (2026-12-04, `CurrentPlan_2.md` Step 7): **497 passed, 0 failed**; `--scale-gate` **499 passed, 0 failed**. Added public CLI/host import facades, `GcideImport --import-a12-vocab` and `--cross-link-gcide`, GCIDE-sense discovery, A12 auto-chaining, and the GCIDE pipeline auto-chain hook.
 - Pass 34 (2026-12-04, `CurrentPlan_2.md` Steps 2.2/7.3 Desktop): **497 passed, 0 failed**; `--scale-gate` **499 passed, 0 failed**. Added the RC prompt-template dropdown and the ToolsWindow GCIDE cross-link action; Desktop and Desktop.Tests compile with 0 warnings/errors.
 - Pass 35 (2026-12-04, `CurrentPlan_2.md` Steps 4b/4c): **504 passed, 0 failed**; `--scale-gate` **506 passed, 0 failed**. Added the fp64 reference training module and finite-difference coverage for RMSNorm, RoPE, GQA attention, SwiGLU, dense linear, and the full adapter loss.
@@ -50,6 +50,18 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 - Pass 49 (2026-12-04, Visualizer camera framing): **510 passed, 0 failed**; `--scale-gate` **512 passed, 0 failed**. Frame All / initial overview now includes active layout-bucket and sub-cluster sphere bounds, with a larger framing distance (2.8× instead of 2.2×). Focused views include the selected bucket sphere so the whole virtual sphere fits instead of cropping it. Desktop compile-checked on WSL.
 - Pass 50 (2026-12-05, `Remediation.md` executed scope): **519 passed, 0 failed**; `--scale-gate` **521 passed, 0 failed**. Completed and verified R-1–R-18. New work in this pass: checkpoint export rejects a non-empty target with `CheckpointExportException` and the Desktop asks for confirmation (R-16); graph-backed runs use an isolated core instead of resetting `LRD_Core.Instance`, and the skill path rejects `graphDir` configs (R-17); expression calls use an explicit type/method allowlist with a 100,000 integer-argument cap and `ExpressionCallLimitException` (R-18); the skill path rejects custom law labels with a clear message that graph laws require the headless/CLI path (R-10). `OPEN-LRD`, `OPEN-LRD.Desktop`, and `OPEN-LRD.SmokeTests` build with 0 warnings and 0 errors.
 - Pass 51 (2026-12-05, `CurrentPlan_2.md` Step 9 trust path): **548 passed, 0 failed**; `--scale-gate` **550 passed, 0 failed**. Completed the two-model consensus trust path: read/stage/edit/trust dictionary tools, fail-closed policy and per-run approval gate, consensus evaluator with distinct-family and score checks, audited promotion service with quotas/stale checks, operator fallback, provenance attachment, bounded transport retries, and Desktop toggles/audit sink. Debug solution and QualityGate builds pass; Release solution build passes via an artifacts path because a locked WSL `bin/Release` file prevented the default output copy. Only the manual live OpenCode/Windows UI run remains.
+- Pass 52 (2026-12-05, `CurrentPlan_2.md` HardInspector + shared formats): **548 passed, 0 failed** on the default smoke suite; `--scale-gate` not re-run. Added `OPEN-LRD.ModelFormats` (GGUF/safetensors/A12 readers, GGML block decoder for the H11 set, streaming tensor reads, architecture/tensor-role mapping), migrated `ModelInspector`/`ModelConverter`/`LogitCheck` to it, and added `tools/HardInspector` + tests. Standalone runners: `OPEN-LRD.ModelFormats.Tests` **26 passed**, `tools/ModelInspector.Tests` **25 passed**, `tools/HardInspector.Tests` **12 passed**. Solution build: 0 warnings, 0 errors.
+- Pass 60 (2026-12-06, `CurrentPlan_2.md` C12 L0/L1 direction): completed one Release `QualityGate --mode direction` run over 200 non-holdout items. L0/L1 both applied 200 feedback batches; all 7 correct items moved up, all 193 incorrect items moved down, path changes were 0, and exported stores reopened with exact confidence/LinkCost/path-score equality. The run used `--store in-memory` because full-store materialization exceeded practical time in the 11 GiB WSL instance. **Provisional:** the run predates the Pass 61 chat-framing fix, so most reasoning outputs were empty and the correctness labels need a rerun. Default smoke remains **576 passed**.
+- Pass 61 (2026-12-07, `CurrentPlan_2.md` C9-A): fixed QualityGate prompt framing so the paper template is wrapped in Phi chat turns; without framing the model emitted immediate EOS. Completed the full 200-item int8-vs-fp32 gate in 25,811 s runtime + 84,695 s reference. Overall int8 accuracy was 16.5% vs 15.5% fp32 (1.0 pp), but the `number` type was 32.0% vs 26.0% (6.0 pp), so the per-type gate **failed**. McNemar p = 0.8804; recorded in `Benchmark.md`.
+- Pass 62 (2026-12-08, `CurrentPlan_2.md` C9-B): completed the 200-item non-gating category run in ~12 h. Math baseline/template were both 14/77 (18.2%), word both 20/111 (18.0%); math made 0 tool calls, had 0 tool errors, and 12/77 boxed-format completions. Physics remains deferred; recorded in `Benchmark.md`.
+- Pass 63 (2026-12-08, `CurrentPlan_2.md` C12 rerun): completed the framed 200-item L0/L1 direction run in 7 h 34 m. Both configurations scored 65 correct / 135 incorrect; all 65 correct moved up and all 135 incorrect moved down, with 0 path changes and exact persistence. Recorded in `Benchmark.md`.
+- Pass 59 (2026-12-06, `CurrentPlan_2.md` behavior comparison): live calculator comparison completed on the real Phi-4-mini g32 A12. Raw, Chat, Code, and RC Paper produced **no** GitHub/README/CI/HTML/upload markers, so conditional DPO was not triggered. The secondary one-fenced-Python-block criterion failed in all modes; recorded in `Benchmark.md`. Default smoke unchanged at **576 passed** after the AdditionalTools read-tool follow-up.
+- Pass 58 (2026-12-05, `CurrentPlan_2.md` AdditionalTools Part II Phase 2): **575 passed, 0 failed** on the default smoke suite; `--scale-gate` not re-run. Added approved `CodingSkills.Edit`/`Create`, write-effect allowlist entries and pins, `ICodingWriteApproval` with a Desktop modal, per-path locks, hash re-checks, atomic replace/create, BOM/EOL preservation, bounded diffs, write audit fields, write prompt instruction, and Desktop write toggle/validation. Solution, Desktop.Tests, and QualityGate builds: 0 warnings, 0 errors; Desktop STA runner not executed on WSL.
+- Pass 57 (2026-12-05, `CurrentPlan_2.md` AdditionalTools Part III): **572 passed, 0 failed** on the default smoke suite; `--scale-gate` not re-run. Added the per-run `ScratchpadStore` and `ScratchpadSkills.Stage`, snapshot injection through `{curr_summary}` while keeping `{existing_summary}` pure, tool-call-aware `\boxed{}` masking, filtered scratchpad allowlist loading, prompt advertisement, Desktop toggle/option, and smoke/Desktop coverage. Solution and Desktop.Tests builds: 0 warnings, 0 errors; Desktop STA runner not executed on WSL.
+- Pass 56 (2026-12-05, `CurrentPlan_2.md` AdditionalTools Part II Phase 1): **564 passed, 0 failed** on the default smoke suite; `--scale-gate` not re-run. Added read-only `CodingSkills.Read`/`Grep`/`Glob`, fail-closed `CodingToolPolicy` with workspace-relative path containment/reparse refusal/deny globs, bounded `CodingToolAudit`, `AsyncLocal` run scope, dispatcher/allowlist entries with updated pins, conditional coding prompt instruction, and Desktop workspace toggle/path/picker. Solution, Desktop.Tests, and QualityGate builds: 0 warnings, 0 errors; Desktop STA runner not executed on WSL.
+- Pass 55 (2026-12-05, `CurrentPlan_2.md` C12 scoring harness): **554 passed, 0 failed** on the default smoke suite; `--scale-gate` not re-run. Added `QualityGate --mode direction` to score 200 non-holdout items with the C9-A protocol, stage trusted problem/answer sentences, add unique `step:` labeled edges at weight 0.5, run L0/L1 feedback with the accepted hyperparameters, verify up/down direction and zero path changes, export both stores, and compare confidence/LinkCost/path score after reopen. Synthetic `--direction-self-test` passes; real model/store runs remain pending. QualityGate Debug/Release builds: 0 warnings, 0 errors.
+- Pass 54 (2026-12-05, `CurrentPlan_2.md` HardInspector follow-up): **554 passed, 0 failed** on the default smoke suite; `--scale-gate` not re-run. Added bounded safetensors deep weight statistics (including BF16/F16/F8 and integer types), HF tensor-role/layer mapping, and safetensors cross-layer drift. HardInspector tests **15 passed**; ModelFormats **26 passed**. Solution and Release tool builds: 0 warnings, 0 errors.
+- Pass 53 (2026-12-05, `CurrentPlan_2.md` Behavior correction Phase 1): **554 passed, 0 failed** on the default smoke suite; `--scale-gate` not re-run. Added Phi chat framing (with ChatML fallback), the explicit Chat/Code direct-prompt templates, `StopSequenceMatcher`, code-mode stop sequences/defaults, and Desktop template/stop controls. Solution build: 0 warnings, 0 errors; Desktop tests compile-checked on WSL.
 - `OPEN-LRD.csproj` builds with `-p:EnableWindowsTargeting=true` on WSL.
 
 ## Summary
@@ -119,6 +131,18 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 | Pass 49: Visualizer camera framing | [Done] | Overview framing includes virtual sphere bounds and backs off to 2.8×; focused framing includes the selected bucket sphere rather than cropping it. Current suites: 510 default / 512 scale-gate |
 | Pass 50: remediation scope R-1 to R-18 | [Done] | Checkpoint overwrite protection, isolated graph-backed cores, skill `graphDir`/custom-law rejection, and allowlisted expression calls with explicit limits. Current suites: 519 default / 521 scale-gate |
 | Pass 51: Step 9 trust path | [Done] | Read/stage/edit/trust dictionary tools; fail-closed policy and per-run gate; two-model consensus with distinct families, score threshold, conflict quarantine, quotas, stale checks, audit log, operator fallback, provenance attachment, retries, and Desktop toggles. Automated suites: 548 default / 550 scale-gate; manual live OpenCode/UI run remains |
+| Pass 52: shared model formats and HardInspector | [Done] | New `OPEN-LRD.ModelFormats` library (GGUF/safetensors/A12 readers, H11 GGML decoder, streaming reads, architecture roles); ModelInspector/Converter/LogitCheck migrated; `tools/HardInspector` deep integrity scan with deterministic report and exit codes. Default smoke 548; ModelFormats 26, ModelInspector 25, HardInspector 12 |
+| Pass 53: Behavior correction Phase 1 | [Done] | Phi chat framing with ChatML fallback, explicit Chat/Code direct templates, `StopSequenceMatcher`, code-mode stop sequences/defaults, and Desktop template/URL-stop controls. Default smoke 554; Desktop compiles; live calculator verification remains |
+| Pass 54: HardInspector safetensors deep stats | [Done] | Bounded safetensors weight statistics for float, integer, bool, and F8 dtypes; HF-style role/layer mapping; cross-layer drift. HardInspector 15, ModelFormats 26, smoke 554; deep-scan benchmark remains |
+| Pass 55: C12 direction scoring harness | [Done] | `QualityGate --mode direction` scores non-holdout items, stages problem/answer edges, runs L0/L1 feedback, verifies direction/path stability and persistence; synthetic self-test passes. Real 200-item model/store runs remain |
+| Pass 56: AdditionalTools Part II Phase 1 | [Done] | Read-only coding tools with policy/path safety, audit, allowlist pins, prompt instruction, Desktop controls, and smoke/Desktop coverage. Writes remain deferred |
+| Pass 57: AdditionalTools Part III RC scratchpad | [Done] | Per-run bounded scratchpad, automatic next-turn snapshots, tool-call-safe boxed handling, filtered enablement, prompt/Desktop wiring, and tests. No persistence or graph mutation |
+| Pass 58: AdditionalTools Part II Phase 2 writes | [Done] | Approved EDIT/CREATE, write allowlist effects/pins, atomic writes, preserved BOM/EOL, bounded diffs, write audit, prompt/Desktop controls, and tests |
+| Pass 59: Behavior comparison and AdditionalTools read follow-ups | [Done] | Real calculator comparison recorded: no boilerplate markers, fenced-code criterion failed, DPO not triggered. Added approved-read `ListDirectory`/`FileInfo`, refreshed pins, tests, and docs |
+| Pass 60: C12 L0/L1 direction run | [Provisional] | 200-item Release run; direction/persistence passed with 0 path changes, but unframed prompts produced mostly empty outputs. Correctness labels require a rerun after the Pass 61 framing fix |
+| Pass 61: C9-A full gate + prompt framing | [Done/Fail] | Added Phi chat framing; 200-item gate: overall delta 1.0 pp, `number` delta 6.0 pp, McNemar p=0.8804, gate **FAIL**. Recorded |
+| Pass 62: C9-B category report | [Done] | 200-item non-gating run (~12 h): math 14/77 baseline and template, word 20/111; 0 tool calls/errors; physics deferred. Recorded |
+| Pass 63: C12 framed L0/L1 rerun | [Done] | 200-item run: 65 correct / 135 incorrect; 65/65 up, 135/135 down; 0 path changes; exact persistence. Recorded |
 | Phase 5: tests | [Done] | Baseline 412 passed / scale 414; final default 436 passed / scale 438. Full-budget real-model opt-in also passed (combined suite 438 passed) |
 | Phase 6: answer promotion | [Deferred] | Design not settled |
 
@@ -467,7 +491,7 @@ Verified in the default smoke suite (**475 passed, 0 failed**) and `--scale-gate
 | Item | Status | Where |
 |---|---|---|
 | Apply feedback and round-trip adjusted weight/penalty/path score | [Done] | `CoreDiskStreamingTests.OutcomeFeedbackCheckpointRoundTrip` |
-| Fake-model scoring harness and real L0/L1 C12 runs | [Open] | Requires an evaluation harness and the real-model run; tracked in `CurrentPlan_2.md` |
+| Fake-model scoring harness and real L0/L1 C12 runs | [Done; C12 rerun pending] | Harness completed in Pass 55; first real run in Pass 60 verified direction/persistence, but correctness labels need the Pass 61 framing fix. Tracked in `CurrentPlan_2.md` |
 
 ## Pass 29: actual GCIDE corpus reader, bounded sample, and A12 payload check (2026-12-04) [Done; correction in Pass 39]
 
@@ -529,8 +553,8 @@ Added `tools/QualityGate`, the C9-A/C9-B evaluation harness. It is a separate co
 | Greedy direct generation over runtime int8 and the dequantized reference, with runtime prefix caching and reference prefix replay | [Done] | `tools/QualityGate/C9Generation.cs`, `Runner.cs` |
 | C9-A gate report and transcript JSONL | [Done] | `gate-report.json`, `gate-transcripts.jsonl` |
 | C9-B paired category report with template-controlled tool loop | [Done] | `category-report.json`, `category-transcripts.jsonl` |
-| Full 200-item C9-A run on the real model | [Not run] | Use `dotnet run --project tools/QualityGate -c Release -- <g32.a12> 20261203 --mode gate` |
-| Full C9-B category run | [Not run] | Add `--mode category`; physics stays deferred (B26) |
+| Full 200-item C9-A run on the real model | [Done; Pass 61] | Gate **FAIL**: overall delta 1.0 pp, `number` delta 6.0 pp; see `Benchmark.md` |
+| Full C9-B category run | [Done; Pass 62] | Math 14/77 baseline/template, word 20/111; physics stays deferred (B26) |
 | Desktop category dropdown | [Done] | Pass 34 |
 
 Pilots on the real Phi-4-mini pair:
@@ -838,6 +862,191 @@ Implemented the AI dictionary-tool and two-model consensus promotion path descri
 | Manual live verification | [Open] | Requires a running OpenCode gateway, a live model, and the Windows UI; tracked in `CurrentPlan_2.md` |
 
 Verification: Debug solution build 0 warnings/0 errors; Release solution build 0 warnings/0 errors via an artifacts path; QualityGate builds 0 errors; default smoke **548 passed, 0 failed**; `--scale-gate` **550 passed, 0 failed**. Desktop and Desktop.Tests compile-checked on WSL.
+
+## Pass 52: shared model formats and HardInspector (2026-12-05) [Done]
+
+Implemented the accepted Option A shared-format layer and the initial HardInspector from `HardInspector.md` H1-H18. The library is in the solution; the tools stay standalone. Default smoke remains 548/0; the three standalone runners pass.
+
+| Item | Status | Where |
+|---|---|---|
+| Shared library project and solution entry | [Done] | `OPEN-LRD.ModelFormats/OPEN-LRD.ModelFormats.csproj`, `OPEN-LRD.slnx` |
+| GGUF and safetensors header readers, limits, and exception moved out of ModelInspector | [Done] | `Gguf/GgufReader.cs`, `Safetensors/SafetensorsReader.cs`, `Limits.cs`, `ModelFormatException.cs` |
+| H11 GGML type table and block decoder (F32/F16/BF16/F64, integers, Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q8_1, Q2_K/Q3_K/Q4_K/Q5_K/Q6_K/Q8_K) | [Done] | `Gguf/GgmlType.cs`, `Gguf/GgmlBlockDecoder.cs` |
+| Streaming row/range/element reads | [Done] | `Gguf/GgufTensorReader.cs` |
+| A12 trailer verifier and read-only header/tensor-table reader | [Done] | `A12/A12TrailerVerifier.cs`, `A12/A12HeaderReader.cs` |
+| Architecture roles for phi3/llama/mistral/qwen2 | [Done] | `Architecture/TensorRole.cs`, `ArchitectureMap.cs`, `ModelDescriptor.cs` |
+| ModelInspector/ModelConverter/LogitCheck migration | [Done] | Project references replace `ModelInspector/Inspection/*.cs` compile includes; behavior-preserving tests pass |
+| HardInspector CLI, weight stats, cross-layer drift, region checks, classifier, report | [Done] | `tools/HardInspector/*`; deep GGUF and A12 scan, header-only safetensors with a noted deep-scan limitation |
+| Shared-format and integrity tests | [Done] | `OPEN-LRD.ModelFormats.Tests` 26, `tools/HardInspector.Tests` 12, `tools/ModelInspector.Tests` 25 |
+| Remaining enhancements | [Open] | Safetensors deep streaming stats, deferred IQ/TQ/MXFP4 decoders, and warm-up-discarded deep-scan timing in `Benchmark.md`; tracked in `CurrentPlan_2.md` |
+
+## Pass 63: C12 framed L0/L1 rerun (2026-12-08) [Done]
+
+Repeated the C12 direction run with the Pass 61 Phi chat framing.
+
+| Item | Result |
+|---|---|
+| Run | 200 items, seed `20261203`, max new 512, context 8192, greedy |
+| Store | `--store in-memory`; full-store copy remains optional |
+| L0 | 65 correct / 135 incorrect; 65/65 correct up, 135/135 incorrect down; 200 applied; 0 path changes |
+| L1 | 65 correct / 135 incorrect; 65/65 correct up, 135/135 incorrect down; 200 applied; 0 path changes |
+| Persistence | Both exported stores reopened with exact confidence, LinkCost, and path-score equality |
+| Wall clock | 7 h 34 m |
+| Artifacts | Untracked `.Storage/c12-direction-rerun/`; recorded in `Benchmark.md` |
+
+This supersedes the provisional Pass 60 correctness labels. The framed run raised scored-correct from 7 to 65.
+
+## Pass 62: C9-B category report (2026-12-08) [Done]
+
+Completed the non-gating category run with the Pass 61 chat framing.
+
+| Category | Result |
+|---|---|
+| math | 77 items; baseline 14/77 (18.2%), math template 14/77; 14 paired disagreements; 0 tool calls/errors; 12/77 format-compliant |
+| word | 111 items; baseline 20/111 (18.0%), word template identical; 0 disagreements; 0 tool calls |
+| physics | Deferred per B26 (no sim-bound items) |
+| chat | No chat items in the manifest |
+| Wall clock | ~12 h 1 m |
+| Artifacts | Untracked `.Storage/c9b-category/`; recorded in `Benchmark.md` |
+
+The `math` template enabled `SymbolicSkills.*`, but the model made no tool calls. Most generations hit the token cap, so the report is descriptive only.
+
+## Pass 61: C9-A full gate and prompt framing (2026-12-07) [Done/Fail]
+
+`QualityGate` now wraps rendered prompts in the model's chat format (Phi `<|user|>...<|end|><|assistant|>`, ChatML fallback) because the raw paper prompt made the model emit EOS immediately.
+
+| Item | Result |
+|---|---|
+| Run | 200 items, seed `20261203`, max new 512, context 8192, greedy |
+| Runtime int8 | 25,810.95 s, 33/200 correct (16.5%) |
+| Reference fp32 | 84,694.81 s, 31/200 correct (15.5%) |
+| Overall delta | 1.0 pp (pass) |
+| Per-type delta | `number` 32.0% vs 26.0% = 6.0 pp (**fail**); `choice` 0 pp; `span` 2 pp; `text` 0 pp |
+| Paired outcomes | both 10, runtime-only 23, reference-only 21, both wrong 146; McNemar p = 0.8804 |
+| Decision | **FAIL** on the `number` per-type limit. Most items exhausted 512 tokens; only 3 reference items closed `\boxed{}` |
+| Artifacts | Untracked `.Storage/c9a-gate/`; recorded in `Benchmark.md` |
+
+The Pass 60 C12 correctness labels are now provisional: that run used the unframed prompt and mostly empty outputs. C12 should be repeated after the framing fix; its persistence/direction mechanics remain verified.
+
+## Pass 60: C12 L0/L1 feedback-direction run (2026-12-06) [Provisional]
+
+Completed the configured C12 direction run and both configurations. **The correctness labels below are provisional:** this run predates the Pass 61 QualityGate chat-framing fix, so most reasoning outputs were empty. Direction and persistence mechanics remain valid; a framed rerun is required.
+
+| Item | Status | Result |
+|---|---|---|
+| L0 label ranking off | [Provisional] | 200 items, 7 correct / 193 incorrect (unframed outputs); 7/7 up, 193/193 down; 200 applied; 0 path changes |
+| L1 `step`/ln 2 ranking on | [Provisional] | 200 items, 7 correct / 193 incorrect (unframed outputs); 7/7 up, 193/193 down; 200 applied; 0 path changes |
+| Persistence | [Done] | Both exported stores reopened and matched confidence, LinkCost, and path score exactly |
+| Store scope | [Caveat] | Run used `--store in-memory`; full main-store materialization was impractical in the 11 GiB WSL instance. Unique item-suffixed problem/answer nodes keep the result topology-independent |
+| Artifacts | [Done] | Untracked `.Storage/c12-direction-full/` reports and stores; results summarized in `Benchmark.md` |
+
+## Pass 59: Behavior comparison and AdditionalTools read follow-ups (2026-12-06) [Done]
+
+Completed the live behavior comparison and the safe AdditionalTools read follow-ups.
+
+| Item | Status | Where |
+|---|---|---|
+| Calculator comparison | [Done] | Raw/Chat/Code/RC Paper on the real model; no unwanted markers; fenced-code criterion failed; full table in `Benchmark.md` |
+| DPO decision | [Not triggered] | Accepted trigger is a remaining boilerplate leak; none occurred. Code-format compliance remains a separate residual |
+| Directory listing | [Done] | `CodingSkills.ListDirectory`, sorted/bounded, denied/reparse pruning |
+| File info | [Done] | `CodingSkills.FileInfo`, size/hash/lines/EOL, binary/large-file handling |
+| Allowlist and prompt | [Done] | Two read entries, pinned SHA `2bb37c72...`, updated read-tool prompt text |
+| Tests | [Done] | Directory/file-info smoke coverage and updated allowlist/registry expectations |
+| Optional policy file / shell | [Not scheduled] | Compiled policy remains the C8 choice; shell execution stays a separate future plan |
+
+## Pass 58: AdditionalTools Part II Phase 2 writes (2026-12-05) [Done]
+
+Completed the approved write surface for the coding workspace.
+
+| Item | Status | Where |
+|---|---|---|
+| EDIT | [Done] | Exact replacement, read-before-edit SHA-256, zero/multiple-match refusal, optional replaceAll, BOM/EOL preservation |
+| CREATE | [Done] | Existing parent only, no overwrite, 8 KB content cap, atomic new-file move |
+| Approval | [Done] | `ICodingWriteApproval`, Desktop modal, ownership of approval ID, headless/missing sink denial |
+| Safety | [Done] | Write toggle required, per-path lock, source hash re-check, temp file plus atomic replace/create, post-write hash verification |
+| Audit and diff | [Done] | Before/after hashes, approval ID, byte count, bounded 40-line/2,000-character diff |
+| Allowlist and prompt | [Done] | `CodingSkills.Edit`/`Create` as write effects, pinned SHA `9d0fecc2...`, write prompt instruction |
+| Desktop | [Done] | `EnableCodingWrites`, validation, and approval modal; still off by default |
+| Tests | [Done] | Approved edit/create, BOM/CRLF preservation, hash/match/approval refusals, overwrite refusal, containment/deny, write policy/audit |
+| Optional follow-ups | [Optional] | Operator policy file, directory/file-info tools, and shell execution are not part of the shipped scope |
+
+## Pass 57: AdditionalTools Part III RC scratchpad (2026-12-05) [Done]
+
+Implemented the ephemeral RC working-memory tool with automatic next-turn injection.
+
+| Item | Status | Where |
+|---|---|---|
+| Store and tool | [Done] | `Reasoning/ScratchpadStore.cs`, `Skills/ScratchpadSkills.cs`; 32 entries, 1,000 characters each, normalized duplicate IDs |
+| Run scope | [Done] | New store per `RcDecoder.Run`, installed with `AsyncLocal`, cleared after success or exception |
+| Snapshot injection | [Done] | Reasoning `{curr_summary}` receives bounded `Staged answers: N`; summary `{existing_summary}` stays pure |
+| `\boxed{}` safety | [Done] | Stage refuses boxed content; decoder masks complete and unterminated tool-call text for stop/extraction |
+| Enablement | [Done] | `EnableScratchpadTool` default off, independent of knowledge tools; filtered allowlist exposes only the intended tier |
+| Prompt and UI | [Done] | `PromptTemplates.ScratchpadToolInstruction`, Desktop checkbox, option flow |
+| Allowlist and pins | [Done] | `ScratchpadSkills.Stage` entry and updated SHA `887766de...` in all three pins |
+| Tests | [Done] | Eight scratchpad smoke checks, updated coding allowlist check, and Desktop option coverage |
+| Persistence / recall / writes | [Not applicable] | Explicitly out of scope for v1 |
+
+## Pass 56: AdditionalTools Part II Phase 1 (2026-12-05) [Done]
+
+Implemented the read-only coding workspace tools and their operator-controlled policy.
+
+| Item | Status | Where |
+|---|---|---|
+| Workspace policy and scope | [Done] | `Skills/CodingToolPolicy.cs`; one operator root per run, fail-closed `AsyncLocal` scope, compiled deny globs, refused roots |
+| Path safety | [Done] | `Skills/CodingPathResolver.cs`; relative `/` paths only, containment, control/`..`/absolute/ADS refusal, reparse-point refusal |
+| READ | [Done] | Bounded UTF-8 line ranges, raw-byte hash, BOM/EOL reporting, 512-character line cap, `nextStartLine` truncation |
+| GREP | [Done] | Non-backtracking regex, path/fileGlob/context, per-file hashes, 200 ms regex and 1 s scan budgets |
+| GLOB | [Done] | `*`/`?`/`**`, sorted relative paths, 20,000-entry/200-result caps |
+| Audit | [Done] | `Skills/CodingToolAudit.cs`; 256-record ring, optional 1 MiB JSONL log, no content or absolute roots |
+| Registry and allowlist | [Done] | Dispatcher registration, three v2 read entries, pinned SHA `cedae3e4...`, smoke pin check |
+| Prompt | [Done] | `PromptTemplates.CodingToolInstruction` appended only when coding tools are enabled |
+| Desktop | [Done] | `EnableCodingTools`, workspace path, folder picker, validation, and option flow |
+| Tests | [Done] | Nine smoke coding-tool checks plus Desktop workspace/options coverage |
+| Writes / Phase 2 | [Deferred] | EDIT/CREATE, approvals, and write audit remain in AdditionalTools.md Section 20 |
+
+## Pass 55: C12 direction scoring harness (2026-12-05) [Done]
+
+Added the configured scoring/training harness; the real 200-item L0/L1 run remains open.
+
+| Item | Status | Where |
+|---|---|---|
+| Non-holdout selection | [Done] | `C9Items.SelectTraining` selects the deterministic 200-item non-holdout set with counts and list hash |
+| Outcome scoring | [Done] | `QualityGate --mode direction` uses the C9-A single-turn paper-template protocol and `C9Scoring` to emit 1.0/0.0 outcomes |
+| Trusted edge staging | [Done] | `StageTrustedText` for problem/answer, then one `step:<item-id>:<reasoning>` labeled `Custom` edge at weight 0.5 |
+| L0/L1 feedback | [Done] | Accepted λ 1.0, MaxCost 10.0, threshold 0.5, step 0.2, decay 0.5, MaxHops 4, 1,000,000 relaxations, lr 0.05; L1 adds `step`/ln 2 ranking |
+| Direction checks | [Done] | Correct items must raise confidence, incorrect items must lower it; path changes must stay zero |
+| Persistence check | [Done] | Exports `store-L0`/`store-L1`, reopens each in a fresh core, and requires exact confidence, LinkCost, and path-score equality |
+| Synthetic self-test | [Done] | `QualityGate --direction-self-test` covers up/down feedback and exact round-trip without a model/store |
+| Real 200-item run | [Open] | Run both configurations on a copied `.Storage/` store and record in `Benchmark.md` |
+
+## Pass 54: HardInspector safetensors deep statistics (2026-12-05) [Done]
+
+Extended HardInspector deep scans from GGUF/A12 to safetensors while keeping the shared format layer UI-free.
+
+| Item | Status | Where |
+|---|---|---|
+| Bounded safetensors row streaming | [Done] | `tools/HardInspector/SafetensorsWeightStats.cs`; samples rows with `--max-tensor-bytes` and skips unsafe row widths |
+| Dtype decoding | [Done] | F64/F32/F16/BF16, F8 E4M3/E5M2, I/U 8/16/32/64, BOOL; unknown dtypes are reported descriptor-only |
+| Weight findings | [Done] | NaN/Inf, dead rows, row-norm robust outliers; cross-layer RMS drift |
+| Hugging Face names | [Done] | `TensorRole.Classify`/`LayerOf` now map `model.layers.N.*`, `model.embed_tokens`, `model.norm`, and `lm_head` |
+| Shared offsets | [Done] | `SafetensorsHeader.DataStart` and `TensorInfo.DataOffset` expose validated stream positions |
+| Tests | [Done] | HardInspector 15 (clean/outlier/BF16-NaN safetensors), ModelFormats 26 |
+| Deep-scan benchmark | [Open] | Record a warm-up-discarded Release benchmark in `Benchmark.md` |
+
+## Pass 53: Behavior correction Phase 1 (2026-12-05) [Done]
+
+Implemented the runtime controls from `BehaviorCorrection.md` Phase 1. The live calculator-prompt verification and conditional DPO phase remain.
+
+| Item | Status | Where |
+|---|---|---|
+| Phi chat framing with ChatML fallback | [Done] | `Services/DirectPromptFormatter.cs`; detects `<|system|>`/`<|user|>`/`<|assistant|>`/`<|end|>` and emits the accepted exact format |
+| Explicit Chat/Code direct-prompt template selection | [Done] | `PromptTemplates.Code` (`code-v1`), `DirectPromptOptionsDto.PromptTemplateId`, DirectPrompt dropdown |
+| Text stop sequences | [Done] | `Reasoning/StopSequenceMatcher.cs`; direct prompt and `RcConfig` trim the matched sequence and report `stop-sequence` |
+| Code-mode defaults | [Done] | Code template preselects temperature 0.15, top-p 0.9, 500 tokens, chat framing on, conservative stops on, URL stops off |
+| UI rename and controls | [Done] | "Use Chat Template" label plus Template and Stop-at-URLs controls in `NlpWorkbenchWindow.xaml` |
+| Tests | [Done] | Smoke stop-sequence/template coverage (554 default); Desktop formatter and view-model option tests compile-checked on WSL |
+| Live calculator verification | [Open] | Run raw/Chat/Code/RC Paper prompt comparison on the real model; tracked in `CurrentPlan_2.md` |
+| Phase 3 DPO | [Conditional] | Only if runtime controls still leak; tracked in `CurrentPlan_2.md` |
 
 ## Stream 1: LRD_Core [Done]
 

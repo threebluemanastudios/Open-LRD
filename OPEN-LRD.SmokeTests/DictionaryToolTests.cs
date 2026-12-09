@@ -82,7 +82,7 @@ namespace OPEN_LRD.SmokeTests
             AssertThrows<InvalidDataException>(() => Allow(@"{""version"":2,""tools"":[
   {""function"":""SymbolicSkills.Simplify"",""writesFiles"":false,""maxCallsPerRun"":2}]}"), "version 2 requires an effect");
             AssertThrows<InvalidDataException>(() => Allow(@"{""version"":2,""tools"":[
-  {""function"":""SymbolicSkills.Simplify"",""effect"":""write"",""writesFiles"":false,""maxCallsPerRun"":2}]}"), "unknown effect refused");
+  {""function"":""SymbolicSkills.Simplify"",""effect"":""execute"",""writesFiles"":false,""maxCallsPerRun"":2}]}"), "unknown effect refused");
             AssertThrows<InvalidDataException>(() => Allow(@"{""version"":3,""tools"":[]}"), "unknown version refused");
         }
 

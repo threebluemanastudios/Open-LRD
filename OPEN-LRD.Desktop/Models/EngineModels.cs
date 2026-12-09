@@ -182,7 +182,12 @@ namespace OPEN_LRD.Desktop.Models
         bool EnableKnowledgeTools = false,
         string PromptTemplateId = "paper",
         bool EnableTrustTools = false,
-        bool EnableStageTools = false);
+        bool EnableStageTools = false,
+        IReadOnlyList<string>? StopSequences = null,
+        bool EnableCodingTools = false,
+        string CodingWorkspacePath = "",
+        bool EnableScratchpadTool = false,
+        bool EnableCodingWrites = false);
 
     /// <summary>One selectable prompt-template entry for the RC category dropdown.</summary>
     public sealed record PromptTemplateChoiceDto(string Id, string DisplayName, string Category);
@@ -195,7 +200,9 @@ namespace OPEN_LRD.Desktop.Models
         ulong Seed = 1,
         bool UseChatTemplate = true,
         bool GroundWithCoreKnowledge = false,
-        bool IncludeUntrustedStagedText = false);
+        bool IncludeUntrustedStagedText = false,
+        string? PromptTemplateId = null,
+        IReadOnlyList<string>? StopSequences = null);
 
     /// <summary>Live streaming progress update emitted during RC or Direct Single-Turn generation.</summary>
     public sealed record InferenceStreamUpdateDto(

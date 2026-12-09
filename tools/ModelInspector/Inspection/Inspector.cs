@@ -4,6 +4,9 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using OPEN_LRD.ModelFormats;
+using OPEN_LRD.ModelFormats.Gguf;
+using OPEN_LRD.ModelFormats.Safetensors;
 
 namespace ModelInspector.Inspection
 {
@@ -41,13 +44,13 @@ namespace ModelInspector.Inspection
 
         /// <summary>Inspects a file.</summary>
         /// <param name="path">Path to a .gguf or .safetensors file.</param>
-        /// <exception cref="InspectionException">The file is refused or invalid.</exception>
+        /// <exception cref="ModelFormatException">The file is refused or invalid.</exception>
         public static ModelReport Inspect(string path)
         {
-            if (!File.Exists(path)) throw new InspectionException("File not found.");
+            if (!File.Exists(path)) throw new ModelFormatException("File not found.");
             string ext = Path.GetExtension(path).ToLowerInvariant();
             if (Array.IndexOf(RefusedExtensions, ext) >= 0)
-                throw new InspectionException($"Refused: '{ext}' is a pickle or checkpoint format that can run code on load. Use GGUF or safetensors.");
+                throw new ModelFormatException($"Refused: '{ext}' is a pickle or checkpoint format that can run code on load. Use GGUF or safetensors.");
 
             long size = new FileInfo(path).Length;
             string sha = Sha256Hex(path);
@@ -55,7 +58,7 @@ namespace ModelInspector.Inspection
 
             if (ext == ".gguf") return InspectGguf(path, name, size, sha);
             if (ext == ".safetensors") return InspectSafetensors(path, name, size, sha);
-            throw new InspectionException($"Refused: unknown extension '{ext}'. Supported: .gguf, .safetensors.");
+            throw new ModelFormatException($"Refused: unknown extension '{ext}'. Supported: .gguf, .safetensors.");
         }
 
         private static ModelReport InspectGguf(string path, string name, long size, string sha)

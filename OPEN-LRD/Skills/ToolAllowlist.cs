@@ -51,6 +51,24 @@ namespace OPEN_LRD.Skills
         /// <param name="function">Registry key.</param>
         public ToolAllowEntry? Find(string function) => function is null ? null : entries.GetValueOrDefault(function);
 
+        /// <summary>Returns a filtered allowlist containing only the named functions. Unknown names are ignored.</summary>
+        /// <param name="functions">Function keys to keep.</param>
+        public ToolAllowlist Only(params string[] functions)
+        {
+            ArgumentNullException.ThrowIfNull(functions);
+            var keep = new HashSet<string>(functions, StringComparer.Ordinal);
+            return new ToolAllowlist(entries.Values.Where(entry => keep.Contains(entry.Function)));
+        }
+
+        /// <summary>Returns a filtered allowlist without the named functions. Unknown names are ignored.</summary>
+        /// <param name="functions">Function keys to remove.</param>
+        public ToolAllowlist Excluding(params string[] functions)
+        {
+            ArgumentNullException.ThrowIfNull(functions);
+            var remove = new HashSet<string>(functions, StringComparer.Ordinal);
+            return new ToolAllowlist(entries.Values.Where(entry => !remove.Contains(entry.Function)));
+        }
+
         /// <summary>Verifies the hash, parses the bytes, and checks every entry against the function registry.</summary>
         /// <param name="bytes">File contents.</param>
         /// <param name="expectedSha256Hex">Expected SHA-256, 64 hex characters.</param>
@@ -128,6 +146,7 @@ namespace OPEN_LRD.Skills
                 "read" => DictionaryToolEffect.Read,
                 "stage" => DictionaryToolEffect.Stage,
                 "trust" => DictionaryToolEffect.Trust,
+                "write" => DictionaryToolEffect.Write,
                 _ => throw new InvalidDataException($"'{entry.Function}' has an unknown effect '{entry.Effect}'."),
             };
         }
