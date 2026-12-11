@@ -64,23 +64,16 @@ namespace QualityGate
             string generated = options.Get("--generated", Path.Combine(root, "Generator", "out", "generated-seed1.jsonl"));
             string published = options.Get("--published", Path.Combine(root, "Generator", "out", "published.jsonl"));
             var items = C9Items.Load(generated, published);
-            C9Manifest manifest = mode == "direction"
-                ? C9Items.SelectTraining(items, seed, limit)
-                : C9Items.Select(items, seed, limit);
             string? category = options.GetOrNull("--category");
             if (category is not null && mode != "direction")
             {
-                manifest.Items = manifest.Items.Where(item => string.Equals(item.Category, category, StringComparison.Ordinal)).ToList();
-                manifest.Selected = manifest.Items.Count;
-                manifest.ItemsSha256 = C9Items.ListHash(manifest.Items);
-                manifest.PerAnswerType.Clear();
-                manifest.PerCategory.Clear();
-                foreach (C9Item item in manifest.Items)
-                {
-                    manifest.PerAnswerType[item.AnswerType] = manifest.PerAnswerType.GetValueOrDefault(item.AnswerType) + 1;
-                    manifest.PerCategory[item.Category] = manifest.PerCategory.GetValueOrDefault(item.Category) + 1;
-                }
+                // Filter before selection so a dedicated cell run (e.g. --category physics) selects
+                // within that category instead of only seeing its share of the stratified default.
+                items = items.Where(item => string.Equals(item.Category, category, StringComparison.Ordinal)).ToList();
             }
+            C9Manifest manifest = mode == "direction"
+                ? C9Items.SelectTraining(items, seed, limit)
+                : C9Items.Select(items, seed, limit);
             if (manifest.Selected == 0)
             {
                 Console.Error.WriteLine("No items matched the selection.");
@@ -101,6 +94,26 @@ namespace QualityGate
                 Console.WriteLine($"per category {string.Join(", ", manifest.PerCategory.Select(kv => kv.Key + "=" + kv.Value))}");
                 Console.WriteLine("wrote " + outDirectory);
                 return 0;
+            }
+
+            if (mode == "category" && manifest.Items.Any(item => !string.IsNullOrEmpty(item.SimConfig)))
+            {
+                string simConfigsSource = options.Get("--sim-configs",
+                    Path.Combine(root, "tools", "QualityGate", "sim-configs"));
+                EnsureSimRuntime(root, simConfigsSource);
+                SimSkills.Load(AppContext.BaseDirectory);
+                foreach (C9Item item in manifest.Items)
+                {
+                    if (string.IsNullOrEmpty(item.SimConfig)) continue;
+                    string configPath = Path.Combine(AppContext.BaseDirectory, "sim-configs", item.SimConfig);
+                    if (!File.Exists(configPath))
+                    {
+                        throw new FileNotFoundException(
+                            $"Sim config '{item.SimConfig}' for item {item.Id} was not found under '{simConfigsSource}'. " +
+                            "Generate items with 'Generator sim' and point --sim-configs at the output sim-configs folder.",
+                            configPath);
+                    }
+                }
             }
 
             string? directionStore = options.GetOrNull("--store");
@@ -126,6 +139,33 @@ namespace QualityGate
             Console.Write(summary);
             Console.WriteLine("wrote " + outDirectory);
             return 0;
+        }
+
+        // Stages sim-skills.json (if missing) and the per-item sim configs next to the executable, where
+        // SimSkills reads them (sim-configs/<name>.json and the fixed sim-output root under the exe dir).
+        private static void EnsureSimRuntime(string root, string simConfigsSource)
+        {
+            string beside = Path.Combine(AppContext.BaseDirectory, SimSkills.ConfigFileName);
+            if (!File.Exists(beside))
+            {
+                string source = Path.Combine(root, "OPEN-LRD", "Config", SimSkills.ConfigFileName);
+                if (!File.Exists(source))
+                {
+                    throw new FileNotFoundException($"Configuration file '{SimSkills.ConfigFileName}' was not found.", source);
+                }
+                File.Copy(source, beside);
+            }
+
+            if (Directory.Exists(simConfigsSource))
+            {
+                string dest = Path.Combine(AppContext.BaseDirectory, "sim-configs");
+                Directory.CreateDirectory(dest);
+                foreach (string file in Directory.GetFiles(simConfigsSource, "*.json"))
+                {
+                    string target = Path.Combine(dest, Path.GetFileName(file));
+                    if (!File.Exists(target)) File.Copy(file, target);
+                }
+            }
         }
 
         private static OutputGate LoadGate(string root)
@@ -171,7 +211,7 @@ namespace QualityGate
             Console.Error.WriteLine("Usage: QualityGate <model.a12> <seed> [--mode gate|category|direction|manifest] [--limit 200] [--max-new 512] [--context 8192]");
             Console.Error.WriteLine("       direction requires --store <copied-store-dir>; optional --out <dir>.");
             Console.Error.WriteLine("       --direction-self-test runs the synthetic feedback harness without a model.");
-            Console.Error.WriteLine("       [--generated <generated.jsonl>] [--published <published.jsonl>] [--category word|math|physics|chat] [--out <dir>]");
+            Console.Error.WriteLine("       [--generated <generated.jsonl>] [--published <published.jsonl>] [--category word|math|physics|chat] [--out <dir>] [--sim-configs <dir>]");
         }
 
         private sealed class Options

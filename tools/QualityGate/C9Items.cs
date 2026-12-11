@@ -19,6 +19,7 @@ namespace QualityGate
         public string? Generator { get; set; }
         public string? Source { get; set; }
         public string Category { get; set; } = "";
+        public string? SimConfig { get; set; }
     }
 
     internal sealed class C9Manifest
@@ -165,7 +166,12 @@ namespace QualityGate
             {
                 text.Append(item.Id).Append('\u001f')
                     .Append(item.Category).Append('\u001f')
-                    .Append(item.AnswerType).Append('\u001e');
+                    .Append(item.AnswerType);
+                if (!string.IsNullOrEmpty(item.SimConfig))
+                {
+                    text.Append('\u001f').Append(item.SimConfig);
+                }
+                text.Append('\u001e');
             }
             return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString()))).ToLowerInvariant();
         }

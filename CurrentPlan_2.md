@@ -17,7 +17,7 @@ The implementation and short-running automated verification are complete through
 | Area | Status | Remaining |
 |---|---|---|
 | Step 2 / C9-A gate | Complete; gate FAIL (Pass 61) | 200-item run: overall delta 1.0 pp, but `number` delta 6.0 pp exceeds the 2 pp per-type limit. Recorded in `Benchmark.md`. |
-| Step 2 / C9-B category report | Complete (Pass 62) | 200-item run: math 14/77 baseline and template, word 20/111, 0 tool calls/errors; physics deferred. Recorded in `Benchmark.md`. |
+| Step 2 / C9-B category report | Complete (Pass 62); physics items built, run pending | 200-item run: math 14/77 baseline and template, word 20/111, 0 tool calls/errors; physics was deferred in Pass 62, then 40 sim-authored items (B26) were built (`Generator sim`, tracked in `tools/QualityGate/sim-items-seed20261203.jsonl` + `sim-configs/`, smoke-verified 580 passed). The C9-B physics category run itself has not been executed yet. Recorded in `Benchmark.md`. |
 | Step 3 / C12 | Complete (Pass 63) | Framed 200-item rerun: 65 correct / 135 incorrect; all moved in the expected direction; 0 path changes; exact persistence. Full main-store copy remains optional. |
 | Step 4 / C10 | Fast training path done (Pass 64); executions pending | 512-token step measured (474 s, Pass 64); run the 500-item sampling pilot, LR sweep, 2048-token measurement, full training, and evaluation. |
 | Step 6 / GCIDE residual | Import and verification done | Clean up or explicitly accept the 8,058 recorded legacy webfont entity fallbacks. |
@@ -40,7 +40,7 @@ dotnet run --project tools/QualityGate -c Release -- <g32.a12> 20261203 --mode g
 dotnet run --project tools/QualityGate -c Release -- <g32.a12> 20261203 --mode category
 ```
 
-C9-A acceptance remains: int8 accuracy within 2 percentage points of the dequantized-fp32 reference overall and for each answer type with at least 30 items; report per-type Wilson intervals, paired disagreements, and the exact McNemar result. **Pass 61 result:** overall 1.0 pp (pass), but `number` 6.0 pp (**fail**), so the gate failed. QualityGate now applies Phi/ChatML chat framing to the rendered prompt; without it the model emitted immediate EOS. C9-B is descriptive only: per-category accuracy, tool-call parse rate, argument validity, and tool errors. **Pass 62 result:** math baseline/template 14/77 each, word 20/111, 0 tool calls/errors, physics deferred. Keep `physics` deferred until sim-bound items with `{sim_config}` exist.
+C9-A acceptance remains: int8 accuracy within 2 percentage points of the dequantized-fp32 reference overall and for each answer type with at least 30 items; report per-type Wilson intervals, paired disagreements, and the exact McNemar result. **Pass 61 result:** overall 1.0 pp (pass), but `number` 6.0 pp (**fail**), so the gate failed. QualityGate now applies Phi/ChatML chat framing to the rendered prompt; without it the model emitted immediate EOS. C9-B is descriptive only: per-category accuracy, tool-call parse rate, argument validity, and tool errors. **Pass 62 result:** math baseline/template 14/77 each, word 20/111, 0 tool calls/errors, physics deferred. Sim-bound items now exist (40 items built by `Generator sim --count 40 --seed 20261203 --out tools/QualityGate`; each carries a `{sim_config}` config run through `SimRunner` for its expected answer, and the QualityGate physics cell is wired to the `physics` template + `SimSkills` tool path); executing the C9-B physics category run remains open.
 
 Record in `Benchmark.md`: protocol, item-set hash, template IDs/hashes, accuracies and intervals, disagreement counts, McNemar p-value, runtime per model, tool-call/error counts, and the pass/pilot label.
 
@@ -176,7 +176,7 @@ C9/C10 runs should not overlap with each other or with a store-mutating import. 
 - **Benchmark reporting decision.** Decide whether fp32 performance gates should also report cold-start numbers; the current goal is met under the warm-up method.
 - **Release note for the v3 to v4 penalty reset.** Due at the first release.
 - **Phase 6 answer promotion.** Design is not settled; out of scope.
-- **C9-B physics.** Needs sim-authored items with a per-item `{sim_config}` and a recorded expected value; keep the template deferred until those exist.
+- **C9-B physics.** Sim-authored items built (40 held-out items, 7 question kinds, expected values computed by running each config; `Generator sim`, tracked under `tools/QualityGate/`). Remaining: execute the `--mode category --category physics` run and record it in `Benchmark.md`.
 - **Optional inference performance work.** Paged attention tuning, `BatchDecoder` disk tier, disk compression, and fp16 KV remain accepted but unnecessary for the current gates.
 
 ## AdditionalTools.md Parts II and III
@@ -221,7 +221,7 @@ Limits: 32 entries/run, 1,000 characters/entry, 4,000-character snapshot, 32 `St
 | # | Milestone | Done when |
 |---|---|---|
 | M3 | C9-A gate result recorded | Complete in Pass 61: full 200-item result recorded; gate **FAIL** on the `number` per-type delta |
-| M3b | C9-B category report recorded | Complete in Pass 62: math/word results are in `Benchmark.md`; physics remains deferred |
+| M3b | C9-B category report recorded | Complete in Pass 62: math/word results are in `Benchmark.md`; physics items built (40 sim-authored, smoke-verified), physics category run pending |
 | M4 | C12 real-model feedback-direction run | Complete in Pass 63: framed 200-item L0/L1 run, 65/135 split, all moved in the expected direction, zero path changes, exact persistence |
 | M6 | First training run and evaluation | Sampling pilot, sweep, full run, adapter hash, and held-out/C9-A evaluation are recorded |
 | M12 follow-up | Visualizer full-scale acceptance | Full-store/real-model performance and the listed attribution/similarity/landmark limits are measured |

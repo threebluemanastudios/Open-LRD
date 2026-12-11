@@ -1,0 +1,40 @@
+{
+  "Module": "nbody",
+  "Dimensions": 2,
+  "Dt": 0.01,
+  "Steps": 100,
+  "Seed": 801788,
+  "OutputDir": "c9b-physics",
+  "RunName": "c9b-s20261203-010",
+  "Format": "csv",
+  "DiagnosticsEvery": 5,
+  "Softening": 0.05,
+  "Laws": {
+    "pairForce": "Newtonian gravity"
+  },
+  "Particles": [
+    {
+      "Mass": 1,
+      "Position": [
+        -1.5,
+        0
+      ],
+      "Velocity": [
+        0,
+        0.6
+      ]
+    },
+    {
+      "Mass": 2,
+      "Position": [
+        1.5,
+        0
+      ],
+      "Velocity": [
+        0,
+        -0.3
+      ]
+    }
+  ],
+  "GraphDir": null
+}

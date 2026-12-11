@@ -6,12 +6,15 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using OPEN_LRD.PhysicsSim.Headless;
+using OPEN_LRD.PhysicsSim.Output;
 using OPEN_LRD.Reasoning;
 
 // RC corpus generator (plan D18, decisions in ReasoningLayer2.md).
 // Generated items have exact reference answers computed by the generator itself.
 // Usage:
 //   dotnet run --project Generator -- generate --count N --seed S [--out Generator/out]
+//   dotnet run --project Generator -- sim [--count N] [--seed S] [--out dir]
 //   dotnet run --project Generator -- selftest
 // Published sources (GSM8K, MATH, ARC, DROP) are imported separately; see README notes in the plan.
 
@@ -24,13 +27,14 @@ static int Run(string[] args)
     {
         case "selftest": return SelfTest();
         case "generate": return Generate(args);
+        case "sim": return GenerateSim(args);
         default: return Usage();
     }
 }
 
 static int Usage()
 {
-    Console.Error.WriteLine("Usage: Generator generate --count N --seed S [--out dir] | selftest");
+    Console.Error.WriteLine("Usage: Generator generate --count N --seed S [--out dir] | sim [--count N] [--seed S] [--out dir] | selftest");
     return 2;
 }
 
@@ -89,6 +93,227 @@ static int Generate(string[] args)
     Console.WriteLine($"wrote {count} items ({heldout} held out) to {jsonl}");
     Console.WriteLine($"manifest {manifest}, sha256 {m.JsonlSha256}");
     return 0;
+}
+
+// Sim-authored C9-B physics items (B26): each item carries a per-item sim config file name (injected into the
+// physics template's {sim_config} placeholder) and an expected answer computed by actually running that config
+// through SimRunner. Answers are formatted G6, exactly as SimSkills.ReadResultSummary prints them, so a model
+// that runs the sim through the tool path and copies the value scores exact. All sim items are held out.
+static int GenerateSim(string[] args)
+{
+    int count = 40;
+    ulong seed = 20261203;
+    string outDir = Path.Combine("Generator", "out");
+    for (int i = 1; i < args.Length; i++)
+    {
+        switch (args[i])
+        {
+            case "--count" when i + 1 < args.Length: count = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+            case "--seed" when i + 1 < args.Length: seed = ulong.Parse(args[++i], CultureInfo.InvariantCulture); break;
+            case "--out" when i + 1 < args.Length: outDir = args[++i]; break;
+            default: Console.Error.WriteLine($"Unknown argument {args[i]}"); return 2;
+        }
+    }
+    if (count < 1 || count > 500) { Console.Error.WriteLine("sim count must be 1 to 500."); return 2; }
+
+    Directory.CreateDirectory(outDir);
+    string configsDir = Path.Combine(outDir, "sim-configs");
+    Directory.CreateDirectory(configsDir);
+    string workRoot = Path.Combine(outDir, "sim-work");
+    var items = new List<Item>();
+    var configJsonByItem = new List<string>();
+    try
+    {
+        if (Directory.Exists(workRoot)) Directory.Delete(workRoot, recursive: true);
+        Directory.CreateDirectory(workRoot);
+        for (int n = 0; n < count; n++)
+        {
+            (Item item, string json) = MakeSimItem(seed, n, workRoot);
+            items.Add(item);
+            configJsonByItem.Add(json);
+        }
+
+        // Determinism check: rebuild every item (config + simulated answer) and compare.
+        int mismatches = 0;
+        for (int n = 0; n < items.Count; n++)
+        {
+            (Item again, string againJson) = MakeSimItem(seed, n, workRoot);
+            if (again.Answer != items[n].Answer || again.Problem != items[n].Problem ||
+                again.SimConfig != items[n].SimConfig || againJson != configJsonByItem[n]) mismatches++;
+        }
+        if (mismatches != 0) { Console.Error.WriteLine($"Sim determinism check failed for {mismatches} items."); return 1; }
+    }
+    finally
+    {
+        try { if (Directory.Exists(workRoot)) Directory.Delete(workRoot, recursive: true); } catch { /* best effort */ }
+    }
+
+    string jsonl = Path.Combine(outDir, $"sim-items-seed{seed}.jsonl");
+    using (var sw = new StreamWriter(jsonl, false, new UTF8Encoding(false)))
+    {
+        foreach (Item it in items) sw.WriteLine(JsonSerializer.Serialize(it));
+    }
+    for (int n = 0; n < items.Count; n++)
+    {
+        File.WriteAllText(Path.Combine(configsDir, items[n].SimConfig!), configJsonByItem[n], new UTF8Encoding(false));
+    }
+
+    var perKind = items.GroupBy(i => i.Generator).OrderBy(g => g.Key, StringComparer.Ordinal)
+        .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+    var manifest = new SimManifest
+    {
+        Tool = "RcCorpus sim generator 1",
+        Seed = seed,
+        Count = items.Count,
+        HeldOut = items.Count(i => i.Heldout),
+        PerGenerator = perKind,
+        JsonlFile = Path.GetFileName(jsonl),
+        JsonlSha256 = Sha256(jsonl),
+        ConfigDir = "sim-configs",
+        Sources = "sim-authored (B26): expected answers computed by running each config through SimRunner; " +
+                  "answers formatted G6 to match SimSkills.ReadResultSummary. All items held out for C9-B physics.",
+    };
+    string manifestPath = Path.Combine(outDir, $"sim-manifest-seed{seed}.json");
+    File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+    Console.WriteLine($"wrote {items.Count} sim items ({manifest.HeldOut} held out) to {jsonl}");
+    foreach (var kv in perKind) Console.WriteLine($"  {kv.Key}: {kv.Value}");
+    Console.WriteLine($"manifest {manifestPath}, sha256 {manifest.JsonlSha256}");
+    return 0;
+}
+
+static string SimFmt(double value) => value.ToString("G6", CultureInfo.InvariantCulture);
+
+static (Item Item, string ConfigJson) MakeSimItem(ulong seed, int index, string workRoot)
+{
+    string kind = Generators.SimKinds[index % Generators.SimKinds.Length];
+    ulong itemSeed = unchecked(seed * 0x9E3779B97F4A7C15UL ^ (ulong)(index + 1) * 0xBF58476D1CE4E5B9UL);
+    var r = new Random(unchecked((int)(itemSeed ^ (itemSeed >> 32))));
+    string stem = $"c9b-s{seed}-{index:D3}";
+    string configName = stem + ".json";
+
+    double[] dtChoices = { 0.01, 0.02, 0.005, 0.025, 0.04, 0.015 };
+    long[] stepChoices = { 60, 100, 120, 200 };
+    long[] recordChoices = { 5, 10, 20 };
+    double dt = dtChoices[r.Next(dtChoices.Length)];
+    long steps = stepChoices[r.Next(stepChoices.Length)];
+    long diagnosticsEvery = steps / recordChoices[r.Next(recordChoices.Length)];
+    string law = kind == "final_momentum_x" || r.Next(4) == 0 ? "Coulomb" : "Newtonian gravity";
+
+    var particles = new List<ParticleDto>();
+    bool single = kind is "initial_kinetic_energy" or "final_time" && r.Next(2) == 0;
+    if (single)
+    {
+        double vx = r.Next(-4, 5) * 0.5, vy = r.Next(-4, 5) * 0.5;
+        if (vx == 0.0 && vy == 0.0) vx = 1.0;
+        particles.Add(new ParticleDto
+        {
+            Mass = r.Next(2, 10) * 0.5,
+            Position = new[] { (double)r.Next(-2, 3), (double)r.Next(-2, 3) },
+            Velocity = new[] { vx, vy },
+        });
+    }
+    else
+    {
+        double m1 = r.Next(2, 9) * 0.5, m2 = r.Next(2, 9) * 0.5;
+        double sep = 2.0 + r.Next(5) * 0.5;
+        double vx1, vy1, vx2, vy2;
+        if (law == "Coulomb")
+        {
+            vx1 = r.Next(2, 5) * 0.25;
+            vx2 = -r.Next(0, 3) * 0.25;
+            if (m1 * vx1 + m2 * vx2 == 0.0) vx1 += 0.25;
+            vy1 = r.Next(-2, 3) * 0.25;
+            vy2 = r.Next(-2, 3) * 0.25;
+        }
+        else
+        {
+            double vcirc = Math.Sqrt((m1 + m2) / sep);
+            double scale = 0.8 + r.Next(4) * 0.1;
+            vx1 = 0.0; vx2 = 0.0;
+            vy1 = vcirc * scale * m2 / (m1 + m2);
+            vy2 = -vcirc * scale * m1 / (m1 + m2);
+        }
+        particles.Add(new ParticleDto { Mass = m1, Position = new[] { -sep / 2, 0.0 }, Velocity = new[] { vx1, vy1 } });
+        particles.Add(new ParticleDto { Mass = m2, Position = new[] { sep / 2, 0.0 }, Velocity = new[] { vx2, vy2 } });
+    }
+
+    var dto = new SimConfigDto
+    {
+        Module = "nbody",
+        Dimensions = 2,
+        Dt = dt,
+        Steps = steps,
+        Seed = itemSeed % 1_000_000,
+        OutputDir = "c9b-physics",
+        RunName = stem,
+        Format = "csv",
+        DiagnosticsEvery = (int)diagnosticsEvery,
+        Softening = single ? 0.0 : 0.05,
+        Laws = new Dictionary<string, string> { ["pairForce"] = law },
+        Particles = particles,
+    };
+    string json = JsonSerializer.Serialize(dto, new JsonSerializerOptions { WriteIndented = true });
+    SimConfig config = SimConfig.Parse(json);
+    if (config.GraphDir is not null || config.PairForceLabel is not ("Newtonian gravity" or "Coulomb"))
+        throw new InvalidOperationException("Generated sim config must be runnable through the SimSkills tool path.");
+    SimRunResult result = SimRunner.RunConfig(config, workRoot, lawLookup: null);
+    SimResultTable table = SimResultFile.ReadCsv(result.FilePath);
+    int Col(string name)
+    {
+        for (int i = 0; i < table.Columns.Count; i++)
+        {
+            if (table.Columns[i] == name) return i;
+        }
+        throw new InvalidOperationException("Missing result column " + name);
+    }
+    double[] first = table.Rows[0];
+    double[] last = table.Rows[^1];
+    string answer = kind switch
+    {
+        "final_total_energy" => SimFmt(last[Col("total")]),
+        "final_kinetic_energy" => SimFmt(last[Col("kinetic")]),
+        "final_time" => SimFmt(last[Col("time")]),
+        "diagnostics_rows" => table.Rows.Count.ToString(CultureInfo.InvariantCulture),
+        "final_momentum_x" => SimFmt(last[Col("momentum_0")]),
+        "max_kinetic_energy" => SimFmt(table.Rows.Max(row => row[Col("kinetic")])),
+        "initial_kinetic_energy" => SimFmt(first[Col("kinetic")]),
+        _ => throw new InvalidOperationException("Unknown sim kind " + kind),
+    };
+    if (kind != "diagnostics_rows")
+    {
+        bool ok = double.TryParse(answer, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed);
+        if (!ok || !double.IsFinite(parsed))
+            throw new InvalidOperationException($"Generated answer for {kind} is not finite: {answer}");
+    }
+
+    string question = kind switch
+    {
+        "final_total_energy" => "What is the total energy in the final recorded diagnostics row?",
+        "final_kinetic_energy" => "What is the kinetic energy in the final recorded diagnostics row?",
+        "final_time" => "What is the time in the final recorded diagnostics row?",
+        "diagnostics_rows" => "How many diagnostics rows are recorded in total, including the initial row?",
+        "final_momentum_x" => "What is the x-component of the total momentum (momentum_0) in the final recorded diagnostics row?",
+        "max_kinetic_energy" => "What is the maximum kinetic energy recorded in any diagnostics row?",
+        "initial_kinetic_energy" => "What is the kinetic energy in the first recorded diagnostics row (step 0)?",
+        _ => throw new InvalidOperationException("Unknown sim kind " + kind),
+    };
+    string problem =
+        "Run the n-body simulation configuration provided above using SimSkills.RunSimulation with that " +
+        "configuration file name, then call SimSkills.ReadResultSummary on the returned result path. " +
+        question + " Give the answer as \\boxed{value} with no units.";
+
+    var item = new Item
+    {
+        Id = $"sim-{seed}-{index}",
+        Index = index,
+        Generator = "physics_sim_" + kind,
+        Seed = seed,
+        Problem = problem,
+        Answer = answer,
+        Heldout = true,
+        SimConfig = configName,
+    };
+    return (item, json);
 }
 
 static string Sha256(string path)
@@ -160,6 +385,7 @@ public sealed class Item
     public string Answer { get; init; } = "";
     public string AnswerType { get; init; } = "number";
     public bool Heldout { get; init; }
+    public string? SimConfig { get; init; }
 }
 
 public sealed class Manifest
@@ -333,4 +559,24 @@ public static class Generators
             $"A {mass} kg object moves at {v} m/s. What is its kinetic energy in joules?",
             ke.ToString(CultureInfo.InvariantCulture));
     }
+
+    /// <summary>Sim-authored C9-B physics question kinds, cycled by item index (see <c>Generator sim</c>).</summary>
+    public static readonly string[] SimKinds =
+    {
+        "final_total_energy", "final_kinetic_energy", "final_time", "diagnostics_rows",
+        "final_momentum_x", "max_kinetic_energy", "initial_kinetic_energy",
+    };
+}
+
+public sealed class SimManifest
+{
+    public string Tool { get; init; } = "";
+    public ulong Seed { get; init; }
+    public int Count { get; init; }
+    public int HeldOut { get; init; }
+    public Dictionary<string, int> PerGenerator { get; init; } = new Dictionary<string, int>();
+    public string JsonlFile { get; init; } = "";
+    public string JsonlSha256 { get; init; } = "";
+    public string ConfigDir { get; init; } = "";
+    public string Sources { get; init; } = "";
 }

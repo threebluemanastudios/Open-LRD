@@ -300,14 +300,27 @@ namespace QualityGate
             var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, MatVecEngine.DefaultBlocks);
             PromptTemplateEntry math = PromptTemplates.Math;
             PromptTemplateEntry word = PromptTemplates.Word;
+            PromptTemplateEntry physics = PromptTemplates.Physics;
 
             foreach (IGrouping<string, C9Item> group in manifest.Items.GroupBy(item => item.Category, StringComparer.Ordinal))
             {
                 string category = group.Key;
+                List<C9Item> categoryItems = group.ToList();
                 if (category == "physics")
                 {
-                    report.Categories.Add(new CategorySummary { Category = category, Status = "deferred (B26: no sim-bound items)" });
-                    continue;
+                    // B26: only sim-bound items (with a per-item {sim_config}) run in the physics cell.
+                    // Legacy physics_* corpus items (Ohm's law etc.) have no sim config and stay deferred.
+                    categoryItems = categoryItems.Where(item => !string.IsNullOrEmpty(item.SimConfig)).ToList();
+                    if (categoryItems.Count == 0)
+                    {
+                        report.Categories.Add(new CategorySummary { Category = category, Status = "deferred (B26: no sim-bound items)" });
+                        continue;
+                    }
+                    int legacy = group.Count() - categoryItems.Count;
+                    if (legacy > 0)
+                    {
+                        report.Notes.Add($"{legacy} legacy physics item(s) without a sim_config were deferred (B26).");
+                    }
                 }
                 if (category == "chat")
                 {
@@ -320,8 +333,8 @@ namespace QualityGate
                     continue;
                 }
 
-                PromptTemplateEntry template = category == "math" ? math : word;
-                int categoryLimit = category == "math" ? Math.Max(maxNew, 768) : maxNew;
+                PromptTemplateEntry template = category == "math" ? math : category == "physics" ? physics : word;
+                int categoryLimit = category is "math" or "physics" ? Math.Max(maxNew, 768) : maxNew;
                 var summary = new CategorySummary
                 {
                     Category = category,
@@ -332,7 +345,7 @@ namespace QualityGate
                 };
                 int categoryIndex = 0;
                 var categoryWatch = Stopwatch.StartNew();
-                foreach (C9Item item in group)
+                foreach (C9Item item in categoryItems)
                 {
                     categoryIndex++;
                     CategoryItemResult baseline = RunCategoryItem(item, paper, decoder, manifest.Seed, categoryLimit, allowTools: false);
@@ -368,7 +381,7 @@ namespace QualityGate
                         }
                     }
                     int tokens = categoryRun.Turns.Sum(turn => C9CountTokens(tokenizer, turn.Output));
-                    Console.WriteLine($"category {category} {categoryIndex}/{group.Count()} {item.Id} rounds={categoryRun.Turns.Count} tokens={tokens} elapsed={categoryWatch.Elapsed.TotalSeconds:F0}s");
+                    Console.WriteLine($"category {category} {categoryIndex}/{categoryItems.Count} {item.Id} rounds={categoryRun.Turns.Count} tokens={tokens} elapsed={categoryWatch.Elapsed.TotalSeconds:F0}s");
                 }
                 summaries[category] = summary;
                 report.Categories.Add(summary);
@@ -392,7 +405,7 @@ namespace QualityGate
                 TemplateId = template.Id,
                 TemplateSha256 = template.Sha256,
             };
-            string contextText = Render(template, item.Problem, null);
+            string contextText = Render(template, item.Problem, item.SimConfig);
             var allText = new StringBuilder();
             var runner = allowTools ? new ToolRunner(allowlist) : null;
             string? boxed = null;

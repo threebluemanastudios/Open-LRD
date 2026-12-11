@@ -1068,7 +1068,12 @@ own `.csproj`:
   against external golden vectors.
 - `tools/QualityGate`: runs the C9 int8-vs-reference gate,
   the non-gating category report, and the C12 L0/L1
-  feedback-direction harness.
+  feedback-direction harness. Its physics cell is fed by the
+  sim-authored items in `tools/QualityGate/sim-items-seed20261203.jsonl`
+  with per-item configs in `tools/QualityGate/sim-configs/`
+  (regenerate with `Generator sim --out tools/QualityGate`);
+  run it with `--mode category --category physics
+  --generated tools/QualityGate/sim-items-seed20261203.jsonl`.
 - `tools/GcideImport`: imports the `.a12` vocabulary/BPE
   graph, the full GCIDE corpus, and the lexical cross-links.
 - `tools/Trainer`, `tools/TrainingData`, `tools/TrainingSamples`,

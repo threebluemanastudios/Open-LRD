@@ -15,5 +15,6 @@
   <ItemGroup>
     <None Include="../../OPEN-LRD/Config/output-gate.json" Link="output-gate.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../OPEN-LRD/Config/tool-allowlist.json" Link="tool-allowlist.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../OPEN-LRD/Config/sim-skills.json" Link="sim-skills.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

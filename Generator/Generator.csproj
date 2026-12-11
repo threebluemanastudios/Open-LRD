@@ -12,6 +12,6 @@
     <RootNamespace>RcCorpus</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../OPEN-LRD/Reasoning/Normalize.cs" />
+    <ProjectReference Include="../OPEN-LRD/OPEN-LRD.csproj" />
   </ItemGroup>
 </Project>

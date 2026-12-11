@@ -1,0 +1,19 @@
+{
+  "Tool": "RcCorpus sim generator 1",
+  "Seed": 20261203,
+  "Count": 40,
+  "HeldOut": 40,
+  "PerGenerator": {
+    "physics_sim_diagnostics_rows": 6,
+    "physics_sim_final_kinetic_energy": 6,
+    "physics_sim_final_momentum_x": 6,
+    "physics_sim_final_time": 6,
+    "physics_sim_final_total_energy": 6,
+    "physics_sim_initial_kinetic_energy": 5,
+    "physics_sim_max_kinetic_energy": 5
+  },
+  "JsonlFile": "sim-items-seed20261203.jsonl",
+  "JsonlSha256": "244bc1a7d98fdd5253b25287acc50e8d3b315851e0efe310f91472636aa76746",
+  "ConfigDir": "sim-configs",
+  "Sources": "sim-authored (B26): expected answers computed by running each config through SimRunner; answers formatted G6 to match SimSkills.ReadResultSummary. All items held out for C9-B physics."
+}
