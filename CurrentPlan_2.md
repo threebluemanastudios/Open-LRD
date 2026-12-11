@@ -19,7 +19,7 @@ The implementation and short-running automated verification are complete through
 | Step 2 / C9-A gate | Complete; gate FAIL (Pass 61) | 200-item run: overall delta 1.0 pp, but `number` delta 6.0 pp exceeds the 2 pp per-type limit. Recorded in `Benchmark.md`. |
 | Step 2 / C9-B category report | Complete (Pass 62) | 200-item run: math 14/77 baseline and template, word 20/111, 0 tool calls/errors; physics deferred. Recorded in `Benchmark.md`. |
 | Step 3 / C12 | Complete (Pass 63) | Framed 200-item rerun: 65 correct / 135 incorrect; all moved in the expected direction; 0 path changes; exact persistence. Full main-store copy remains optional. |
-| Step 4 / C10 | Fast training path done (Pass 64); executions pending | 512-token training step is now 474 s; run the 500-item sampling pilot, LR sweep, 512/2048 measurements, full training, and evaluation. |
+| Step 4 / C10 | Fast training path done (Pass 64); executions pending | 512-token step measured (474 s, Pass 64); run the 500-item sampling pilot, LR sweep, 2048-token measurement, full training, and evaluation. |
 | Step 6 / GCIDE residual | Import and verification done | Clean up or explicitly accept the 8,058 recorded legacy webfont entity fallbacks. |
 | Step 8 / Visualizer scale | Four modes done; scale work open | Full-token layer attribution beyond 64 seeds, live similarity beyond eight seeds, broader tensor-to-cluster attribution, landmarks outside the loaded snapshot, and real-model/full-store performance. |
 | Step 9 / trust path | Code and automated tests done | Manual live OpenCode gateway + Windows UI run: read/stage/edit/trust, operator fallback, audit file, and fail-closed behavior when the gateway is unavailable. |
@@ -51,9 +51,9 @@ The artifact-independent persistence round trip is complete in `CurrentPlan.md` 
 1. ~~Add the small scoring harness that uses the C9-A single-turn protocol and answer-type scorer on the 200 non-holdout generated items.~~ **[Done, Pass 55:]** `QualityGate --mode direction` uses `C9Items.SelectTraining`, runtime scoring, and `C9Scoring`.
 2. ~~Build the trusted problem/answer subgraphs with `StageTrustedText`, add one labeled problem-to-answer edge per session, and use `step` labels for reasoning text.~~ **[Done, Pass 55:]** unique `step:<item>:<reasoning>` labels at weight 0.5.
 3. ~~Run both accepted configurations on a copy of the store under `.Storage/`: **L0** with label ranking off and **L1** with the `step`/`ln 2` ranking on.~~ **[Done, Pass 63:]** framed 200-item rerun; 65 correct / 135 incorrect; all moved in the expected direction; 0 path changes; exact persistence.
-4. Apply one feedback batch per session with `ApplyOutcomeFeedback`: λ 1.0, MaxCost 10.0, threshold 0.5, step 0.2, decay 0.5, MaxHops 4, 1,000,000 relaxations, lr 0.05, initial weight 0.5.
-5. Verify selected edge weight and path confidence move in the expected direction for correct and incorrect items; report path-change counts as expected zero.
-6. Save, reopen in a fresh process, and confirm exact weight/penalty/`LinkCost` equality, then record the result in `Benchmark.md`.
+4. ~~Apply one feedback batch per session with `ApplyOutcomeFeedback`: λ 1.0, MaxCost 10.0, threshold 0.5, step 0.2, decay 0.5, MaxHops 4, 1,000,000 relaxations, lr 0.05, initial weight 0.5.~~ **[Done, Pass 63:]** one batch per session for both L0 and L1.
+5. ~~Verify selected edge weight and path confidence move in the expected direction for correct and incorrect items; report path-change counts as expected zero.~~ **[Done, Pass 63:]** 65/65 correct moved up, 135/135 incorrect moved down, 0 path changes.
+6. ~~Save, reopen in a fresh process, and confirm exact weight/penalty/`LinkCost` equality, then record the result in `Benchmark.md`.~~ **[Done, Pass 63:]** exact equality confirmed after export/reopen; recorded in `Benchmark.md`. Only the optional full main-store copy cross-check above remains.
 
 ## Step 4: C10 long-running executions
 
@@ -61,7 +61,7 @@ C10 code and tooling are complete: data manifest, fp64 reference backward, gradi
 
 1. Run `tools/TrainingSamples` on the 500-item pilot and record the acceptance rate. If acceptance is below 10%, apply and record the approved fallback.
 2. Run `tools/Trainer --lr-sweep` over `{1e-4, 3e-4, 1e-3}` and choose the learning rate by validation loss.
-3. Complete real 512 and 2048 step measurements with `tools/TrainingMeasure`; record time, peak memory, and step delta in `Benchmark.md`.
+3. Complete the real 2048 step measurement with `tools/TrainingMeasure`; record time, peak memory, and step delta in `Benchmark.md`. (The 512-token step was measured in Pass 64: 474.033 s, 1.36 GB step delta — see `Benchmark.md`.)
 4. Run the full training job with the accepted settings: sequence 512, batch 1, gradient accumulation 8, AdamW wd 0.01, and the chosen learning rate. Use the Pass 64 fast training path. Record commit/file hashes, adapter hash, and per-step/per-epoch logs.
 5. Run `tools/TrainingEval` for held-out loss and C9-A accuracy before/after the adapter on the 200-item holdout. If rank 16 does not improve over the base, run ranks 32 and 8 with the same data and schedule.
 6. Record all results in `Benchmark.md`; adapter evaluation uses single-token forward because `Decoder.Prefill*` refuses an attached adapter.
@@ -146,7 +146,7 @@ Source: `BehaviorCorrection.md`. Status: **Phase 1 implemented (Pass 53), live c
 2. **Explicit Direct Prompt template.** Chat/Code dropdown and `PromptTemplateId` in `DirectPromptOptionsDto`; the `code` registry entry uses a free-form protocol with single-Python-code-block instructions.
 3. **Stop sequences.** `StopSequenceMatcher`, optional `StopSequences` in Direct/RC options and `RcConfig`, pre-match trimming, and `StopReason = "stop-sequence"`. Default code stops: `<br`, `<blockquote`, `## Usage`, `###`; optional URL stops: `https://`, `http://`.
 4. **Code-mode defaults.** Temperature 0.15, top-p 0.9, 500 max tokens, chat template on, conservative stops on, URL stops off.
-5. **Verification (remaining).** Run the exact calculator prompt through raw Direct Prompt, Chat template, Code template, and RC Paper. Pass means no boilerplate/README/CI/upload text, one clean Python block, correct calculator behavior, and unchanged math/RC output.
+5. ~~**Verification.** Run the exact calculator prompt through raw Direct Prompt, Chat template, Code template, and RC Paper.~~ **[Done, Pass 59:]** no boilerplate/README/CI/upload markers in any mode and DPO not triggered; the one-clean-Python-block criterion **failed in all modes**, which remains as the separate open fenced-code follow-up above. Correct calculator behavior and unchanged math/RC output are recorded in `Benchmark.md`.
 
 ### Phase 3 (conditional)
 
@@ -162,7 +162,7 @@ Tests: Phi framing, code template, stop sequences, DPO finite-difference/gradien
 
 ## Remaining order of work
 
-1. C10 sampling pilot, LR sweep, 512/2048 measurements, full training, and evaluation.
+1. C10 sampling pilot, LR sweep, 2048-token measurement, full training, and evaluation.
 2. Step 8 full-scale Visualizer work.
 3. Step 6 residual entity cleanup.
 4. Step 9 manual live trust-path run when the gateway and Windows UI are available.
