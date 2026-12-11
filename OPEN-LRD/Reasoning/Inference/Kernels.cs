@@ -118,7 +118,25 @@ namespace OPEN_LRD.Reasoning.Inference
             int groups = row.Length / QMat.GroupSize;
             ref byte wb = ref Unsafe.As<sbyte, byte>(ref MemoryMarshal.GetReference(row));
             ref float xr = ref MemoryMarshal.GetReference(x);
-            Vector256<float> total = Vector256<float>.Zero;
+            if (Avx512F.IsSupported)
+            {
+                Vector512<float> total = Vector512<float>.Zero;
+                for (int g = 0; g < groups; g++)
+                {
+                    Vector512<float> a0 = Vector512<float>.Zero, a1 = a0;
+                    int end = (g + 1) * QMat.GroupSize;
+                    for (int c = g * QMat.GroupSize; c < end; c += 32)
+                    {
+                        a0 = Avx512F.FusedMultiplyAdd(WidenInt8x16(ref Unsafe.Add(ref wb, (nuint)c)),
+                            Vector512.LoadUnsafe(ref xr, (nuint)c), a0);
+                        a1 = Avx512F.FusedMultiplyAdd(WidenInt8x16(ref Unsafe.Add(ref wb, (nuint)(c + 16))),
+                            Vector512.LoadUnsafe(ref xr, (nuint)(c + 16)), a1);
+                    }
+                    total = Avx512F.FusedMultiplyAdd(a0 + a1, Vector512.Create(scales[g]), total);
+                }
+                return Vector512.Sum(total);
+            }
+            Vector256<float> total256 = Vector256<float>.Zero;
             for (int g = 0; g < groups; g++)
             {
                 Vector256<float> a0 = Vector256<float>.Zero, a1 = a0;
@@ -126,14 +144,14 @@ namespace OPEN_LRD.Reasoning.Inference
                 for (int c = g * QMat.GroupSize; c < end; c += 16)
                 {
                     // 8 int8 weights per half: one 64-bit load, widen to int32, then to float.
-                    Vector256<float> w0 = Widen(ref Unsafe.Add(ref wb, (nuint)c));
-                    Vector256<float> w1 = Widen(ref Unsafe.Add(ref wb, (nuint)(c + 8)));
+                    Vector256<float> w0 = WidenInt8(ref Unsafe.Add(ref wb, (nuint)c));
+                    Vector256<float> w1 = WidenInt8(ref Unsafe.Add(ref wb, (nuint)(c + 8)));
                     a0 = Fma.MultiplyAdd(w0, Vector256.LoadUnsafe(ref xr, (nuint)c), a0);
                     a1 = Fma.MultiplyAdd(w1, Vector256.LoadUnsafe(ref xr, (nuint)(c + 8)), a1);
                 }
-                total = Fma.MultiplyAdd(a0 + a1, Vector256.Create(scales[g]), total);
+                total256 = Fma.MultiplyAdd(a0 + a1, Vector256.Create(scales[g]), total256);
             }
-            return HorizontalSum(total);
+            return HorizontalSum(total256);
         }
 
         /// <summary>
@@ -152,6 +170,36 @@ namespace OPEN_LRD.Reasoning.Inference
             ref float r1 = ref MemoryMarshal.GetReference(x1);
             ref float r2 = ref MemoryMarshal.GetReference(x2);
             ref float r3 = ref MemoryMarshal.GetReference(x3);
+            if (Avx512F.IsSupported)
+            {
+                Vector512<float> u0 = Vector512<float>.Zero, u1 = u0, u2 = u0, u3 = u0;
+                for (int g = 0; g < groups; g++)
+                {
+                    Vector512<float> a0 = Vector512<float>.Zero, a1 = a0, a2 = a0, a3 = a0;
+                    Vector512<float> b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+                    int end = (g + 1) * QMat.GroupSize;
+                    for (int c = g * QMat.GroupSize; c < end; c += 32)
+                    {
+                        Vector512<float> w0 = WidenInt8x16(ref Unsafe.Add(ref wb, (nuint)c));
+                        Vector512<float> w1 = WidenInt8x16(ref Unsafe.Add(ref wb, (nuint)(c + 16)));
+                        a0 = Avx512F.FusedMultiplyAdd(w0, Vector512.LoadUnsafe(ref r0, (nuint)c), a0);
+                        a1 = Avx512F.FusedMultiplyAdd(w0, Vector512.LoadUnsafe(ref r1, (nuint)c), a1);
+                        a2 = Avx512F.FusedMultiplyAdd(w0, Vector512.LoadUnsafe(ref r2, (nuint)c), a2);
+                        a3 = Avx512F.FusedMultiplyAdd(w0, Vector512.LoadUnsafe(ref r3, (nuint)c), a3);
+                        b0 = Avx512F.FusedMultiplyAdd(w1, Vector512.LoadUnsafe(ref r0, (nuint)(c + 16)), b0);
+                        b1 = Avx512F.FusedMultiplyAdd(w1, Vector512.LoadUnsafe(ref r1, (nuint)(c + 16)), b1);
+                        b2 = Avx512F.FusedMultiplyAdd(w1, Vector512.LoadUnsafe(ref r2, (nuint)(c + 16)), b2);
+                        b3 = Avx512F.FusedMultiplyAdd(w1, Vector512.LoadUnsafe(ref r3, (nuint)(c + 16)), b3);
+                    }
+                    Vector512<float> sc = Vector512.Create(scales[g]);
+                    u0 = Avx512F.FusedMultiplyAdd(a0 + b0, sc, u0);
+                    u1 = Avx512F.FusedMultiplyAdd(a1 + b1, sc, u1);
+                    u2 = Avx512F.FusedMultiplyAdd(a2 + b2, sc, u2);
+                    u3 = Avx512F.FusedMultiplyAdd(a3 + b3, sc, u3);
+                }
+                s0 = Vector512.Sum(u0); s1 = Vector512.Sum(u1); s2 = Vector512.Sum(u2); s3 = Vector512.Sum(u3);
+                return;
+            }
             Vector256<float> t0 = Vector256<float>.Zero, t1 = t0, t2 = t0, t3 = t0;
             for (int g = 0; g < groups; g++)
             {
@@ -160,8 +208,8 @@ namespace OPEN_LRD.Reasoning.Inference
                 int end = (g + 1) * QMat.GroupSize;
                 for (int c = g * QMat.GroupSize; c < end; c += 16)
                 {
-                    Vector256<float> w0 = Widen(ref Unsafe.Add(ref wb, (nuint)c));
-                    Vector256<float> w1 = Widen(ref Unsafe.Add(ref wb, (nuint)(c + 8)));
+                    Vector256<float> w0 = WidenInt8(ref Unsafe.Add(ref wb, (nuint)c));
+                    Vector256<float> w1 = WidenInt8(ref Unsafe.Add(ref wb, (nuint)(c + 8)));
                     a0 = Fma.MultiplyAdd(w0, Vector256.LoadUnsafe(ref r0, (nuint)c), a0);
                     a1 = Fma.MultiplyAdd(w0, Vector256.LoadUnsafe(ref r1, (nuint)c), a1);
                     a2 = Fma.MultiplyAdd(w0, Vector256.LoadUnsafe(ref r2, (nuint)c), a2);
@@ -180,9 +228,17 @@ namespace OPEN_LRD.Reasoning.Inference
             s0 = HorizontalSum(t0); s1 = HorizontalSum(t1); s2 = HorizontalSum(t2); s3 = HorizontalSum(t3);
         }
 
+        /// <summary>Widens 16 int8 values at <paramref name="p"/> to 16 floats.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Vector512<float> WidenInt8x16(ref byte p)
+        {
+            Vector128<sbyte> b16 = Vector128.LoadUnsafe(ref Unsafe.As<byte, sbyte>(ref p));
+            return Avx512F.ConvertToVector512Single(Avx512F.ConvertToVector512Int32(b16));
+        }
+
         /// <summary>Widens 8 int8 values at <paramref name="p"/> to 8 floats.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static Vector256<float> Widen(ref byte p)
+        internal static Vector256<float> WidenInt8(ref byte p)
         {
             long packed = Unsafe.ReadUnaligned<long>(ref p);
             Vector128<sbyte> b8 = Vector128.CreateScalarUnsafe(packed).AsSByte();
@@ -217,6 +273,9 @@ namespace OPEN_LRD.Reasoning.Inference
     /// </summary>
     public sealed class MatVecEngine
     {
+        /// <summary>Default row-block count: every logical processor.</summary>
+        public static int DefaultBlocks => Environment.ProcessorCount;
+
         private readonly int blocks;
         private readonly Action<int> body;
         private float[] inBuf = Array.Empty<float>();

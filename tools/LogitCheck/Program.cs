@@ -43,7 +43,7 @@ namespace LogitCheck
             var runtime = new float[tokens.Length][];
             {
                 // The prompt is short, so a 256-position view keeps the fp32 KV cache small (the full 16k cache is 4.3 GB).
-                var decoder = new OPEN_LRD.Reasoning.Inference.Decoder(model.Weights.WithMaxSeq(256), KvMode.Fp32, Environment.ProcessorCount);
+                var decoder = new OPEN_LRD.Reasoning.Inference.Decoder(model.Weights.WithMaxSeq(256), KvMode.Fp32, MatVecEngine.DefaultBlocks);
                 for (int t = 0; t < tokens.Length; t++) runtime[t] = (float[])decoder.Forward(tokens[t], t).Clone();
             }
             // Release the runtime model before the reference pass (memory). Dequantized mode still needs the weights.

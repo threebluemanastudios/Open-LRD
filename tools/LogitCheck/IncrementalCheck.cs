@@ -38,7 +38,7 @@ namespace LogitCheck
             var runtime = new float[prompt64.Length][];
             var runtimeWatch = Stopwatch.StartNew();
             {
-                var decoder = new Decoder(model.Weights.WithMaxSeq(prompt64.Length), KvMode.Fp32, Environment.ProcessorCount);
+                var decoder = new Decoder(model.Weights.WithMaxSeq(prompt64.Length), KvMode.Fp32, MatVecEngine.DefaultBlocks);
                 for (int t = 0; t < prompt64.Length; t++) runtime[t] = (float[])decoder.Forward(prompt64[t], t).Clone();
             }
             runtimeWatch.Stop();

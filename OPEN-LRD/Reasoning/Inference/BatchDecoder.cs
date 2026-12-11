@@ -46,7 +46,7 @@ namespace OPEN_LRD.Reasoning.Inference
             if (!pool!.Config.Equals(cfg)) throw new ArgumentException("Pool shape does not match the weights.", nameof(sequences));
             batch = seqs.Length;
             attention = new Attention(cfg);
-            engine = new MatVecEngine(blocks ?? Environment.ProcessorCount);
+            engine = new MatVecEngine(blocks ?? MatVecEngine.DefaultBlocks);
 
             weights.Rope.BuildTables(cfg, out cos, out sin);
 

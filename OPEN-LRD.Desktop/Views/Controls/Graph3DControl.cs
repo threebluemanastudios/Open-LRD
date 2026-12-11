@@ -62,6 +62,21 @@ namespace OPEN_LRD.Desktop.Views.Controls
             DependencyProperty.Register(nameof(ShowLayoutOverlay), typeof(bool), typeof(Graph3DControl),
                 new PropertyMetadata(false, OnLayoutOverlayChanged));
 
+        /// <summary>Identifies the ShowClusterSpheres dependency property (sphere-first solid spheres, S1).</summary>
+        public static readonly DependencyProperty ShowClusterSpheresProperty =
+            DependencyProperty.Register(nameof(ShowClusterSpheres), typeof(bool), typeof(Graph3DControl),
+                new PropertyMetadata(true, OnLayoutOverlayChanged));
+
+        /// <summary>Identifies the ShowSphereLabels dependency property (floating sphere labels, S1/S2).</summary>
+        public static readonly DependencyProperty ShowSphereLabelsProperty =
+            DependencyProperty.Register(nameof(ShowSphereLabels), typeof(bool), typeof(Graph3DControl),
+                new PropertyMetadata(true, OnOverlaySettingChanged));
+
+        /// <summary>Identifies the FocusedSphereKey dependency property (translucent shell plus wire outline, S2).</summary>
+        public static readonly DependencyProperty FocusedSphereKeyProperty =
+            DependencyProperty.Register(nameof(FocusedSphereKey), typeof(string), typeof(Graph3DControl),
+                new PropertyMetadata(null, OnLayoutOverlayChanged));
+
         /// <summary>Identifies the SnapshotVersion dependency property.</summary>
         public static readonly DependencyProperty SnapshotVersionProperty =
             DependencyProperty.Register(nameof(SnapshotVersion), typeof(int), typeof(Graph3DControl),
@@ -174,9 +189,12 @@ namespace OPEN_LRD.Desktop.Views.Controls
         private double lastFrameSeconds;
         private VisualizerNodeDto? hoveredNode;
         private int activeSubClusterSphereCount;
+        private int activePrimarySphereCount;
+        private int activeFocusedSphereCount;
         private int activeAggregatedInterClusterBeamCount;
         private int activeMacroLandmarkCount;
         private int lastRenderedMacroHubBadgeCount;
+        private int lastRenderedSubClusterLabelCount;
         private bool cameraTransitionActive;
         private Vector3 cameraTransitionStartPosition;
         private Vector3 cameraTransitionTargetPosition;
@@ -242,6 +260,27 @@ namespace OPEN_LRD.Desktop.Views.Controls
         {
             get => (bool)GetValue(ShowLayoutOverlayProperty);
             set => SetValue(ShowLayoutOverlayProperty, value);
+        }
+
+        /// <summary>Gets or sets whether primary/sub-cluster spheres render as solid meshes (focused sphere translucent plus wire, S1/S2).</summary>
+        public bool ShowClusterSpheres
+        {
+            get => (bool)GetValue(ShowClusterSpheresProperty);
+            set => SetValue(ShowClusterSpheresProperty, value);
+        }
+
+        /// <summary>Gets or sets whether floating primary/sub-cluster sphere labels are drawn (S1).</summary>
+        public bool ShowSphereLabels
+        {
+            get => (bool)GetValue(ShowSphereLabelsProperty);
+            set => SetValue(ShowSphereLabelsProperty, value);
+        }
+
+        /// <summary>Gets or sets the focused sphere key (layout bucket key or sub-cluster focus key), or null at overview.</summary>
+        public string? FocusedSphereKey
+        {
+            get => (string?)GetValue(FocusedSphereKeyProperty);
+            set => SetValue(FocusedSphereKeyProperty, value);
         }
 
         /// <summary>Gets or sets the snapshot version trigger.</summary>
@@ -386,6 +425,15 @@ namespace OPEN_LRD.Desktop.Views.Controls
         /// <summary>Gets the number of currently rendered persisted sub-cluster spheres for verification.</summary>
         internal int ActiveSubClusterSphereCount => activeSubClusterSphereCount;
 
+        /// <summary>Gets the number of currently rendered primary bucket spheres for verification.</summary>
+        internal int ActivePrimarySphereCount => activePrimarySphereCount;
+
+        /// <summary>Gets the number of currently rendered focused (translucent shell plus wire) spheres for verification.</summary>
+        internal int ActiveFocusedSphereCount => activeFocusedSphereCount;
+
+        /// <summary>Gets the number of sub-cluster sphere labels drawn on the most recent 2D overlay pass.</summary>
+        internal int LastRenderedSubClusterLabelCount => lastRenderedSubClusterLabelCount;
+
         /// <summary>Gets the number of aggregated inter-cluster beams in the current layout overlay.</summary>
         internal int ActiveAggregatedInterClusterBeamCount => activeAggregatedInterClusterBeamCount;
 
@@ -398,6 +446,10 @@ namespace OPEN_LRD.Desktop.Views.Controls
         /// <summary>Draws the macro hub badges through the normal 2D overlay renderer for STA tests.</summary>
         internal int RenderMacroHubBadgesForTest(DrawingContext drawingContext) =>
             labelOverlay.DrawMacroHubBadgesForTest(drawingContext);
+
+        /// <summary>Draws the sub-cluster sphere labels through the normal 2D overlay renderer for STA tests.</summary>
+        internal int RenderSubClusterSphereLabelsForTest(DrawingContext drawingContext) =>
+            labelOverlay.DrawSubClusterSphereLabelsForTest(drawingContext);
 
         /// <summary>Exposes transition state and camera pose to deterministic STA lifecycle tests.</summary>
         internal bool IsCameraTransitionActiveForTest => cameraTransitionActive;
@@ -823,9 +875,13 @@ namespace OPEN_LRD.Desktop.Views.Controls
         {
             layoutOverlayGroup.Children.Clear();
             activeSubClusterSphereCount = 0;
+            activePrimarySphereCount = 0;
+            activeFocusedSphereCount = 0;
             activeAggregatedInterClusterBeamCount = 0;
             activeMacroLandmarkCount = 0;
-            if (!ShowLayoutOverlay || LayoutSource is null) return;
+            bool showSpheres = ShowClusterSpheres;
+            bool showOverlay = ShowLayoutOverlay;
+            if ((!showSpheres && !showOverlay) || LayoutSource is null) return;
 
             var anchor = new Vector3(
                 (float)LayoutSource.AnchorX,
@@ -835,6 +891,8 @@ namespace OPEN_LRD.Desktop.Views.Controls
             foreach (var trustGroup in LayoutSource.Buckets.GroupBy(bucket => bucket.IsTrusted))
             {
                 var mesh = new MeshGeometry3D();
+                var focusedSolidMesh = new MeshGeometry3D();
+                var focusedWireMesh = new MeshGeometry3D();
                 foreach (var bucket in trustGroup)
                 {
                     if (!double.IsFinite(bucket.Radius) || bucket.Radius <= 0.0 ||
@@ -848,8 +906,24 @@ namespace OPEN_LRD.Desktop.Views.Controls
                         (float)bucket.CenterX,
                         (float)bucket.CenterY,
                         (float)bucket.CenterZ);
-                    AppendBeam(mesh, anchor, center, 0.035f);
-                    AppendWireSphere(mesh, center, (float)bucket.Radius);
+                    if (showOverlay) AppendBeam(mesh, anchor, center, 0.035f);
+                    bool focused = string.Equals(bucket.Key, FocusedSphereKey, StringComparison.Ordinal);
+                    if (focused && showSpheres)
+                    {
+                        // S2: focused sphere is a translucent shell plus a wire outline.
+                        AppendSolidSphere(focusedSolidMesh, center, (float)bucket.Radius);
+                        AppendWireSphere(focusedWireMesh, center, (float)bucket.Radius);
+                        activeFocusedSphereCount++;
+                    }
+                    else if (showSpheres)
+                    {
+                        AppendSolidSphere(mesh, center, (float)bucket.Radius);
+                    }
+                    else
+                    {
+                        AppendWireSphere(mesh, center, (float)bucket.Radius);
+                    }
+                    activePrimarySphereCount++;
                 }
 
                 Color color = trustGroup.Key switch
@@ -858,13 +932,19 @@ namespace OPEN_LRD.Desktop.Views.Controls
                     false => Color.FromRgb(251, 191, 36),
                     _ => Color.FromRgb(148, 163, 184)
                 };
-                AddFrozenMeshBatch(layoutOverlayGroup, mesh, color, emissive: true);
+                AddFrozenMeshBatch(layoutOverlayGroup, mesh, color, emissive: !showSpheres);
+                AddFrozenMeshBatch(layoutOverlayGroup, focusedSolidMesh, color, emissive: false, alpha: 90);
+                AddFrozenMeshBatch(layoutOverlayGroup, focusedWireMesh, color, emissive: true);
             }
+
+            if (!showOverlay && !showSpheres) return;
 
             var bucketsByKey = LayoutSource.Buckets.ToDictionary(bucket => bucket.Key, StringComparer.Ordinal);
             var aggregateMesh = new MeshGeometry3D();
             foreach (VisualizerAggregatedInterClusterLinkDto link in
-                     MacroInterClusterLinksSource ?? Array.Empty<VisualizerAggregatedInterClusterLinkDto>())
+                     showOverlay
+                         ? MacroInterClusterLinksSource ?? Array.Empty<VisualizerAggregatedInterClusterLinkDto>()
+                         : Array.Empty<VisualizerAggregatedInterClusterLinkDto>())
             {
                 if (!bucketsByKey.TryGetValue(link.SourceBucketKey, out VisualizerLayoutBucketDto? source) ||
                     !bucketsByKey.TryGetValue(link.TargetBucketKey, out VisualizerLayoutBucketDto? target) ||
@@ -889,7 +969,9 @@ namespace OPEN_LRD.Desktop.Views.Controls
             AddFrozenMeshBatch(layoutOverlayGroup, aggregateMesh, Color.FromRgb(56, 189, 248), emissive: true);
 
             var landmarkMesh = new MeshGeometry3D();
-            foreach (VisualizerNodeDto landmark in MacroLandmarksSource ?? Array.Empty<VisualizerNodeDto>())
+            foreach (VisualizerNodeDto landmark in showOverlay
+                         ? MacroLandmarksSource ?? Array.Empty<VisualizerNodeDto>()
+                         : Array.Empty<VisualizerNodeDto>())
             {
                 if (!nodeById.ContainsKey(landmark.Id) ||
                     !double.IsFinite(landmark.X) || !double.IsFinite(landmark.Y) || !double.IsFinite(landmark.Z))
@@ -924,6 +1006,8 @@ namespace OPEN_LRD.Desktop.Views.Controls
                      .OrderBy(group => group.Key))
             {
                 var mesh = new MeshGeometry3D();
+                var focusedSolidMesh = new MeshGeometry3D();
+                var focusedWireMesh = new MeshGeometry3D();
                 foreach (VisualizerSubClusterSphereDto sphere in paletteGroup)
                 {
                     if (!bucketsByKey.TryGetValue(sphere.ParentBucketKey, out VisualizerLayoutBucketDto? parent) ||
@@ -942,16 +1026,35 @@ namespace OPEN_LRD.Desktop.Views.Controls
                         (float)parent.CenterX,
                         (float)parent.CenterY,
                         (float)parent.CenterZ);
-                    AppendBeam(mesh, parentCenter, center, 0.045f);
-                    AppendWireSphere(mesh, center, (float)sphere.Radius, segments: 12, longitudeRings: 4);
+                    if (showOverlay) AppendBeam(mesh, parentCenter, center, 0.045f);
+                    bool focused = string.Equals(sphere.FocusKey, FocusedSphereKey, StringComparison.Ordinal);
+                    if (focused && showSpheres)
+                    {
+                        AppendSolidSphere(focusedSolidMesh, center, (float)sphere.Radius, segments: 12, rings: 8);
+                        AppendWireSphere(focusedWireMesh, center, (float)sphere.Radius, segments: 12, longitudeRings: 4);
+                        activeFocusedSphereCount++;
+                    }
+                    else if (showSpheres)
+                    {
+                        AppendSolidSphere(mesh, center, (float)sphere.Radius, segments: 12, rings: 8);
+                    }
+                    else
+                    {
+                        AppendWireSphere(mesh, center, (float)sphere.Radius, segments: 12, longitudeRings: 4);
+                    }
                     activeSubClusterSphereCount++;
                 }
-                AddFrozenMeshBatch(layoutOverlayGroup, mesh, subClusterPalette[paletteGroup.Key], emissive: true);
+                AddFrozenMeshBatch(layoutOverlayGroup, mesh, subClusterPalette[paletteGroup.Key], emissive: !showSpheres);
+                AddFrozenMeshBatch(layoutOverlayGroup, focusedSolidMesh, subClusterPalette[paletteGroup.Key], emissive: false, alpha: 90);
+                AddFrozenMeshBatch(layoutOverlayGroup, focusedWireMesh, subClusterPalette[paletteGroup.Key], emissive: true);
             }
 
-            var anchorMesh = new MeshGeometry3D();
-            AppendCube(anchorMesh, anchor, 0.3f);
-            AddFrozenMeshBatch(layoutOverlayGroup, anchorMesh, Color.FromRgb(250, 250, 250), emissive: true);
+            if (showOverlay)
+            {
+                var anchorMesh = new MeshGeometry3D();
+                AppendCube(anchorMesh, anchor, 0.3f);
+                AddFrozenMeshBatch(layoutOverlayGroup, anchorMesh, Color.FromRgb(250, 250, 250), emissive: true);
+            }
         }
 
         internal static Color GetRelationColor(string relationType) => relationType switch
@@ -978,17 +1081,60 @@ namespace OPEN_LRD.Desktop.Views.Controls
             Model3DGroup target,
             MeshGeometry3D mesh,
             Color color,
-            bool emissive = false)
+            bool emissive = false,
+            byte alpha = 255)
         {
             if (mesh.Positions.Count == 0) return;
             mesh.Freeze();
-            var brush = new SolidColorBrush(color);
+            var brush = new SolidColorBrush(Color.FromArgb(alpha, color.R, color.G, color.B));
             brush.Freeze();
             Material material = emissive ? new EmissiveMaterial(brush) : new DiffuseMaterial(brush);
             material.Freeze();
             var model = new GeometryModel3D(mesh, material);
             model.Freeze();
             target.Children.Add(model);
+        }
+
+        /// <summary>Appends a filled sphere mesh (lat/long grid with outward normals) for solid sphere-first rendering (S1).</summary>
+        private static void AppendSolidSphere(
+            MeshGeometry3D mesh,
+            Vector3 center,
+            float radius,
+            int segments = 20,
+            int rings = 12)
+        {
+            int firstIndex = mesh.Positions.Count;
+            for (int ring = 0; ring <= rings; ring++)
+            {
+                float latitude = -MathF.PI / 2f + ring * MathF.PI / rings;
+                for (int segment = 0; segment <= segments; segment++)
+                {
+                    float longitude = segment * MathF.Tau / segments;
+                    Vector3 offset = SpherePoint(radius, latitude, longitude);
+                    Vector3 point = center + offset;
+                    mesh.Positions.Add(new Point3D(point.X, point.Y, point.Z));
+                    Vector3 normal = offset.LengthSquared() > 1e-12f ? Vector3.Normalize(offset) : Vector3.UnitY;
+                    mesh.Normals.Add(new Vector3D(normal.X, normal.Y, normal.Z));
+                }
+            }
+
+            int stride = segments + 1;
+            for (int ring = 0; ring < rings; ring++)
+            {
+                for (int segment = 0; segment < segments; segment++)
+                {
+                    int bottomLeft = firstIndex + ring * stride + segment;
+                    int bottomRight = bottomLeft + 1;
+                    int topLeft = bottomLeft + stride;
+                    int topRight = topLeft + 1;
+                    mesh.TriangleIndices.Add(bottomLeft);
+                    mesh.TriangleIndices.Add(topLeft);
+                    mesh.TriangleIndices.Add(bottomRight);
+                    mesh.TriangleIndices.Add(bottomRight);
+                    mesh.TriangleIndices.Add(topLeft);
+                    mesh.TriangleIndices.Add(topRight);
+                }
+            }
         }
 
         private static void AppendWireSphere(
@@ -1125,7 +1271,7 @@ namespace OPEN_LRD.Desktop.Views.Controls
                 Include(new Vector3((float)n.X, (float)n.Y, (float)n.Z), 0f);
             }
 
-            if (ShowLayoutOverlay)
+            if (ShowLayoutOverlay || ShowClusterSpheres)
             {
                 var activeBucketKeys = currentNodes
                     .Where(node => !string.IsNullOrWhiteSpace(node.LayoutBucketKey))
@@ -1133,17 +1279,31 @@ namespace OPEN_LRD.Desktop.Views.Controls
                     .ToHashSet(StringComparer.Ordinal);
                 bool focusedSingleBucket = activeBucketKeys.Count == 1;
 
+                // S2 framing: bounds extend to the focused sphere (plus its parent bucket
+                // when a sub-cluster is focused) unioned with any revealed node bounds.
+                string? focusedKey = FocusedSphereKey;
+                string? focusedParentBucket = focusedKey is null
+                    ? null
+                    : GetRenderableSubClusterSpheres()
+                        .FirstOrDefault(sphere => string.Equals(sphere.FocusKey, focusedKey, StringComparison.Ordinal))
+                        ?.ParentBucketKey;
+
                 if (LayoutSource is not null)
                 {
                     foreach (VisualizerLayoutBucketDto bucket in LayoutSource.Buckets)
                     {
                         if (!double.IsFinite(bucket.Radius) || bucket.Radius <= 0.0 ||
                             !double.IsFinite(bucket.CenterX) || !double.IsFinite(bucket.CenterY) ||
-                            !double.IsFinite(bucket.CenterZ) ||
-                            (focusedSingleBucket && !activeBucketKeys.Contains(bucket.Key)))
+                            !double.IsFinite(bucket.CenterZ))
                         {
                             continue;
                         }
+
+                        bool includeBucket = focusedKey is not null
+                            ? string.Equals(bucket.Key, focusedKey, StringComparison.Ordinal) ||
+                              string.Equals(bucket.Key, focusedParentBucket, StringComparison.Ordinal)
+                            : !focusedSingleBucket || activeBucketKeys.Contains(bucket.Key);
+                        if (!includeBucket) continue;
 
                         Include(
                             new Vector3((float)bucket.CenterX, (float)bucket.CenterY, (float)bucket.CenterZ),
@@ -1155,11 +1315,16 @@ namespace OPEN_LRD.Desktop.Views.Controls
                 {
                     if (!double.IsFinite(sphere.Radius) || sphere.Radius <= 0.0 ||
                         !double.IsFinite(sphere.CenterX) || !double.IsFinite(sphere.CenterY) ||
-                        !double.IsFinite(sphere.CenterZ) ||
-                        (focusedSingleBucket && !activeBucketKeys.Contains(sphere.ParentBucketKey)))
+                        !double.IsFinite(sphere.CenterZ))
                     {
                         continue;
                     }
+
+                    bool includeSphere = focusedKey is not null
+                        ? string.Equals(sphere.FocusKey, focusedKey, StringComparison.Ordinal) ||
+                          string.Equals(sphere.ParentBucketKey, focusedKey, StringComparison.Ordinal)
+                        : !focusedSingleBucket || activeBucketKeys.Contains(sphere.ParentBucketKey);
+                    if (!includeSphere) continue;
 
                     Include(
                         new Vector3((float)sphere.CenterX, (float)sphere.CenterY, (float)sphere.CenterZ),
@@ -1329,7 +1494,7 @@ namespace OPEN_LRD.Desktop.Views.Controls
         private string? FindClosestHitLayoutBucket(Point screenPt, out float closestHit)
         {
             closestHit = float.MaxValue;
-            if (!ShowLayoutOverlay || LayoutSource is null ||
+            if ((!ShowLayoutOverlay && !ShowClusterSpheres) || LayoutSource is null ||
                 !TryBuildPickRay(screenPt, out Vector3 rayOrigin, out Vector3 rayDir))
             {
                 return null;
@@ -1363,7 +1528,7 @@ namespace OPEN_LRD.Desktop.Views.Controls
         private string? FindClosestHitSubClusterSphere(Point screenPt, out float closestHit)
         {
             closestHit = float.MaxValue;
-            if (!ShowLayoutOverlay || SubClusterSpheresSource is null ||
+            if ((!ShowLayoutOverlay && !ShowClusterSpheres) || SubClusterSpheresSource is null ||
                 !TryBuildPickRay(screenPt, out Vector3 rayOrigin, out Vector3 rayDir))
             {
                 return null;
@@ -1706,9 +1871,14 @@ namespace OPEN_LRD.Desktop.Views.Controls
             {
                 base.OnRender(dc);
                 owner.lastRenderedMacroHubBadgeCount = 0;
-                bool hasMacroHubs = owner.ShowLayoutOverlay &&
+                owner.lastRenderedSubClusterLabelCount = 0;
+                bool hasMacroHubs = owner.ShowSphereLabels &&
+                                    (owner.ShowLayoutOverlay || owner.ShowClusterSpheres) &&
                                     (owner.MacroHubBadgesSource?.Any() ?? false);
-                if ((!owner.ShowLabels || owner.currentNodes.Count == 0) && !hasMacroHubs) return;
+                bool hasSubClusterLabels = owner.ShowSphereLabels &&
+                                           (owner.ShowLayoutOverlay || owner.ShowClusterSpheres) &&
+                                           (owner.SubClusterSpheresSource?.Any() ?? false);
+                if ((!owner.ShowLabels || owner.currentNodes.Count == 0) && !hasMacroHubs && !hasSubClusterLabels) return;
 
                 double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
                 float scale = (float)Math.Clamp(owner.MeshScale, 0.1, 5.0);
@@ -1765,6 +1935,7 @@ namespace OPEN_LRD.Desktop.Views.Controls
                 }
 
                 if (hasMacroHubs) _ = DrawMacroHubBadges(dc, dpi, placed);
+                if (hasSubClusterLabels) _ = DrawSubClusterSphereLabels(dc, dpi, placed);
             }
 
             internal int DrawMacroHubBadgesForTest(DrawingContext drawingContext)
@@ -1776,9 +1947,57 @@ namespace OPEN_LRD.Desktop.Views.Controls
                     new List<Rect>());
             }
 
+            internal int DrawSubClusterSphereLabelsForTest(DrawingContext drawingContext)
+            {
+                owner.lastRenderedSubClusterLabelCount = 0;
+                return DrawSubClusterSphereLabels(
+                    drawingContext,
+                    VisualTreeHelper.GetDpi(this).PixelsPerDip,
+                    new List<Rect>());
+            }
+
+            private int DrawSubClusterSphereLabels(DrawingContext dc, double dpi, List<Rect> placed)
+            {
+                if (!owner.ShowSphereLabels ||
+                    (!owner.ShowLayoutOverlay && !owner.ShowClusterSpheres) ||
+                    owner.SubClusterSpheresSource is null) return 0;
+
+                float scale = (float)Math.Clamp(owner.MeshScale, 0.1, 5.0);
+                int drawn = 0;
+                foreach (VisualizerSubClusterSphereDto sphere in owner.GetRenderableSubClusterSpheres())
+                {
+                    Vector3 center = new Vector3(
+                        (float)sphere.CenterX,
+                        (float)sphere.CenterY,
+                        (float)sphere.CenterZ) * scale;
+                    if (!owner.TryProjectToScreen(center, out Point point, out _)) continue;
+
+                    string title = sphere.ClusterKey.Length > 30
+                        ? sphere.ClusterKey[..27] + "..."
+                        : sphere.ClusterKey;
+                    string text = $"{title} ({sphere.NodeCount:N0})";
+                    var formatted = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                        BadgeTypeface, 10.0, Brushes.White, dpi);
+                    var rect = new Rect(point.X - formatted.Width * 0.5 - 6, point.Y - formatted.Height - 10,
+                        formatted.Width + 12, formatted.Height + 6);
+                    if (rect.Left < 0 || rect.Top < 0 || rect.Right > ActualWidth || rect.Bottom > ActualHeight) continue;
+                    if (placed.Any(existing => existing.IntersectsWith(rect))) continue;
+
+                    placed.Add(rect);
+                    dc.DrawRoundedRectangle(BadgeBg, NormalBorder, rect, 4, 4);
+                    dc.DrawText(formatted, new Point(rect.X + 6, rect.Y + 3));
+                    drawn++;
+                }
+
+                owner.lastRenderedSubClusterLabelCount = drawn;
+                return drawn;
+            }
+
             private int DrawMacroHubBadges(DrawingContext dc, double dpi, List<Rect> placed)
             {
-                if (!owner.ShowLayoutOverlay || owner.MacroHubBadgesSource is null) return 0;
+                if (!owner.ShowSphereLabels ||
+                    (!owner.ShowLayoutOverlay && !owner.ShowClusterSpheres) ||
+                    owner.MacroHubBadgesSource is null) return 0;
 
                 float scale = (float)Math.Clamp(owner.MeshScale, 0.1, 5.0);
                 int drawn = 0;

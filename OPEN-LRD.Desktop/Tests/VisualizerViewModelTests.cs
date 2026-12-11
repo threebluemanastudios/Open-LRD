@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
 using OPEN_LRD.Desktop.Tests.Mocks;
@@ -37,6 +38,20 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Run("VisualizerViewModel searches by Class and resets the opt-in layout overlay", ClassSearchAndLayoutOverlayTest);
             TestHarness.Run("VisualizerViewModel gates visual-only staged containment links", StagedContainmentLinksTest);
             TestHarness.Run("VisualizerViewModel reports full-store cluster counts for truncated snapshots", FullStoreClusterCountSummaryTest);
+            TestHarness.Run("Visualizer sphere-first overview hides nodes and leaf focus reveals scoped nodes", SphereFirstOverviewAndLeafRevealTest);
+            TestHarness.Run("Visualizer sphere-first leaf ceiling reports Showing N of M and loads more pages", SphereFirstLeafCeilingLoadMoreTest);
+            TestHarness.Run("Visualizer sphere-first 64-sphere cap renders top sub-clusters by count then key", SphereFirstSubClusterSphereCapTest);
+            TestHarness.Run("Visualizer sphere-first scoped neighbor reveal fetches on demand bounded at 32", SphereFirstScopedNeighborRevealTest);
+            TestHarness.Run("Visualizer sphere-first focus change cancels stale scope loads", SphereFirstStaleScopeCancellationTest);
+        }
+
+        /// <summary>Creates a VM in legacy snapshot mode (sphere-first off) for pre-S1 behavior tests.</summary>
+        private static VisualizerViewModel CreateLegacyVisualizerViewModel(
+            MockCoreEngineService engine, MockDialogService dialog, ImmediateDispatcherService dispatcher)
+        {
+            var vm = new VisualizerViewModel(engine, dialog, dispatcher);
+            vm.ShowClusterSpheres = false;
+            return vm;
         }
 
         private static void FullStoreClusterCountSummaryTest()
@@ -53,7 +68,7 @@ namespace OPEN_LRD.Desktop.Tests
                 UntrustedGraphNodes: 1,
                 Layout: engine.MockSnapshotLayout));
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
 
             TestHarness.Assert(vm.StatusMessage.Contains("Full store: 1,000 node(s), 2,000 link(s), 1,003 in 3 cluster key(s)", StringComparison.Ordinal),
@@ -70,7 +85,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dialog = new MockDialogService();
             var dispatcher = new ImmediateDispatcherService();
 
-            var vm = new VisualizerViewModel(engine, dialog, dispatcher);
+            var vm = CreateLegacyVisualizerViewModel(engine, dialog, dispatcher);
 
             TestHarness.AssertEqual(0, vm.VisibleNodes.Count, "Initially 0 visible nodes.");
 
@@ -92,7 +107,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dialog = new MockDialogService();
             var dispatcher = new ImmediateDispatcherService();
 
-            var vm = new VisualizerViewModel(engine, dialog, dispatcher);
+            var vm = CreateLegacyVisualizerViewModel(engine, dialog, dispatcher);
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
 
             vm.SearchText = "Node1";
@@ -139,7 +154,7 @@ namespace OPEN_LRD.Desktop.Tests
                 firstModelNodeId, lexicalNodeId, "HasSense", 1.0, Guid.NewGuid(), "token 256", "cat",
                 null, "Structural", "Core"));
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             TestHarness.AssertEqual(4, vm.AvailableViewModes.Count, "Standard, semantic, tensor, and token-focused views should be selectable.");
             TestHarness.AssertEqual(vm.AvailableViewModes[0], vm.ViewMode, "Standard graph view should remain the default.");
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
@@ -206,7 +221,7 @@ namespace OPEN_LRD.Desktop.Tests
                 new TensorStatistics("token_embd", "int8", 64, 128, 8_192, 10_000, 0.3, 0.01f, 0.02f, 0.015f, false, 0, 0),
                 new TensorStatistics("output_norm", "f32", 1, 128, 128, 512, 0.2, 0, 0, 0, false, 0, 0)
             });
-            var vm = new VisualizerViewModel(
+            var vm = CreateLegacyVisualizerViewModel(
                 engine,
                 new MockDialogService(),
                 new ImmediateDispatcherService());
@@ -308,7 +323,7 @@ namespace OPEN_LRD.Desktop.Tests
                 new TensorStatistics("blk.2.attn_q", "int8", 128, 128, 16_384, 20_000, 0.5, 0.01f, 0.03f, 0.02f, false, 0, 0),
                 new TensorStatistics("token_embd", "int8", 64, 128, 8_192, 10_000, 0.3, 0.01f, 0.02f, 0.015f, false, 0, 0)
             });
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 1", StringComparison.Ordinal));
 
@@ -395,7 +410,7 @@ namespace OPEN_LRD.Desktop.Tests
                 });
             };
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             int trustedNodeCount = vm.TotalGraphNodes;
             int trustedLinkCount = vm.TotalGraphLinks;
@@ -475,7 +490,7 @@ namespace OPEN_LRD.Desktop.Tests
                 });
             };
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 1", StringComparison.Ordinal));
             vm.MinWeightThreshold = 0.8;
@@ -512,7 +527,7 @@ namespace OPEN_LRD.Desktop.Tests
         private static void ClusterFocusNavigationTest()
         {
             var engine = new MockCoreEngineService();
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
 
             TestHarness.Assert(vm.AvailableClusterFocus.Any(option => option.IsOverview),
@@ -547,7 +562,7 @@ namespace OPEN_LRD.Desktop.Tests
                     "Synthetic cluster node", LayoutBucketKey: "Word:trusted"));
             }
 
-            var largeVm = new VisualizerViewModel(
+            var largeVm = CreateLegacyVisualizerViewModel(
                 largeEngine,
                 new MockDialogService(),
                 new ImmediateDispatcherService());
@@ -595,7 +610,7 @@ namespace OPEN_LRD.Desktop.Tests
                 neighborIds[39], neighborIds[38], "Related", 1.0, Guid.NewGuid(),
                 "remote-neighbor-39", "remote-neighbor-38", "remote-only-link", "Reasoning"));
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
             TestHarness.AssertEqual(1, vm.VisibleNodes.Count,
@@ -655,7 +670,7 @@ namespace OPEN_LRD.Desktop.Tests
             engine.MockSnapshotLinks.Add(Link(firstId, secondId, 0.99, "cycle-between-first-hop-nodes"));
             engine.MockSnapshotLinks.Add(Link(thirdId, fourthId, 0.4, "below-threshold-third-hop"));
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
             vm.Inspector.SelectedNode = vm.VisibleNodes.Single(node => node.Id == anchorId);
@@ -728,7 +743,7 @@ namespace OPEN_LRD.Desktop.Tests
                 previousId = nodeId;
             }
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
             vm.Inspector.SelectedNode = vm.VisibleNodes.Single(node => node.Id == anchorId);
@@ -790,7 +805,7 @@ namespace OPEN_LRD.Desktop.Tests
                 anchorId, secondMergeId, "Related", 1.0, Guid.NewGuid(), "token 10", "token 12",
                 "semantic-shortcut", "Reasoning"));
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 3", StringComparison.Ordinal));
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
@@ -847,7 +862,7 @@ namespace OPEN_LRD.Desktop.Tests
                 anchorId, outsideBucketId, "Related", 0.8, Guid.NewGuid(),
                 "token-0", "outside-parent-bucket", "other-primary-bucket", "Reasoning"));
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             TestHarness.AssertEqual(2_000, vm.ClusterNodeBudget,
                 "The default reveal budget should match the accepted B21 value.");
@@ -863,8 +878,11 @@ namespace OPEN_LRD.Desktop.Tests
                 "Primary and persisted cluster spheres together should respect the B21 64-sphere cap.");
             TestHarness.Assert(vm.VisibleSubClusterSpheres.Any(sphere => sphere.FocusKey == subwordC.Key),
                 "The rendered sphere should carry the exact dropdown focus key accepted by FocusClusterCommand.");
-            TestHarness.Assert(vm.VisibleSubClusterSpheres.All(sphere => sphere.ParentBucketKey == "Word:trusted" && sphere.Radius > 0),
+            TestHarness.Assert(vm.VisibleSubClusterSpheres.All(sphere =>
+                    (sphere.ParentBucketKey == "Word:trusted" || sphere.ParentBucketKey == "Sentence:untrusted") && sphere.Radius > 0),
                 "Persisted sub-cluster sphere DTOs should include their parent and valid bounds.");
+            TestHarness.Assert(vm.VisibleSubClusterSpheres.Any(sphere => sphere.ParentBucketKey == "Sentence:untrusted"),
+                "Overview sphere allocation should consider sub-clusters from every bucket, ordered by count then key.");
 
             vm.FocusClusterCommand.Execute(subwordC.Key);
             TestHarness.Assert(vm.SelectedClusterFocus.IsSubCluster,
@@ -919,7 +937,7 @@ namespace OPEN_LRD.Desktop.Tests
             engine.MockSnapshotLinks.Add(new VisualizerLinkDto(
                 sentenceNodeId, wordNodeId, "ContainsWord", 1.0, Guid.NewGuid(), "Node2", "Node1", "staged", "StagedContainment", IsVisualOnly: true));
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             TestHarness.AssertEqual(2, vm.MacroHubBadges.Count,
                 "Overview should create one loaded-count badge for each populated primary layout bucket.");
@@ -984,7 +1002,7 @@ namespace OPEN_LRD.Desktop.Tests
                     manyNodes, manyLinks, manyNodes.Count, manyLinks.Count, 0,
                     new VisualizerLayoutDto(manyBuckets, 0, 0, 0)))
             };
-            var boundedVm = new VisualizerViewModel(
+            var boundedVm = CreateLegacyVisualizerViewModel(
                 boundedEngine, new MockDialogService(), new ImmediateDispatcherService());
             boundedVm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             TestHarness.AssertEqual(64, boundedVm.MacroHubBadges.Count,
@@ -1006,7 +1024,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dialog = new MockDialogService();
             var dispatcher = new ImmediateDispatcherService();
 
-            var vm = new VisualizerViewModel(engine, dialog, dispatcher);
+            var vm = CreateLegacyVisualizerViewModel(engine, dialog, dispatcher);
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
 
             // 1. Search Node by Node ID (GUID) without clicking in 3D
@@ -1039,7 +1057,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dialog = new MockDialogService();
             var dispatcher = new ImmediateDispatcherService();
 
-            var vm = new VisualizerViewModel(engine, dialog, dispatcher);
+            var vm = CreateLegacyVisualizerViewModel(engine, dialog, dispatcher);
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
 
             // 1. Search Link by Assertion ID (GUID)
@@ -1075,7 +1093,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dialog = new MockDialogService();
             var dispatcher = new ImmediateDispatcherService();
 
-            var vm = new VisualizerViewModel(engine, dialog, dispatcher);
+            var vm = CreateLegacyVisualizerViewModel(engine, dialog, dispatcher);
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
 
             // 1. Unknown Node Label
@@ -1106,7 +1124,7 @@ namespace OPEN_LRD.Desktop.Tests
 
         private static void ClassSearchAndLayoutOverlayTest()
         {
-            var vm = new VisualizerViewModel(
+            var vm = CreateLegacyVisualizerViewModel(
                 new MockCoreEngineService(),
                 new MockDialogService(),
                 new ImmediateDispatcherService());
@@ -1152,7 +1170,7 @@ namespace OPEN_LRD.Desktop.Tests
                 Origin: "StagedContainment",
                 IsVisualOnly: true));
 
-            var vm = new VisualizerViewModel(
+            var vm = CreateLegacyVisualizerViewModel(
                 engine,
                 new MockDialogService(),
                 new ImmediateDispatcherService());
@@ -1192,7 +1210,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dialog = new MockDialogService();
             var dispatcher = new ImmediateDispatcherService();
 
-            var vm = new VisualizerViewModel(engine, dialog, dispatcher);
+            var vm = CreateLegacyVisualizerViewModel(engine, dialog, dispatcher);
 
             vm.MovementSpeed = 2.5;
             vm.RotationSpeed = 1.8;
@@ -1232,7 +1250,7 @@ namespace OPEN_LRD.Desktop.Tests
             engine.MockSnapshotLinks.Add(new VisualizerLinkDto(
                 source, target, "ContainsWord", 0.0, Guid.NewGuid(), "Node1", "Node2", "staged", "StagedContainment", IsVisualOnly: true));
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             TestHarness.AssertEqual(4, vm.TotalGraphLinks,
                 "Trusted graph link totals should exclude only the visual-only staged link.");
@@ -1296,7 +1314,7 @@ namespace OPEN_LRD.Desktop.Tests
                 });
             };
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 3", StringComparison.Ordinal));
             vm.TopKNeighbors = 2;
@@ -1374,7 +1392,7 @@ namespace OPEN_LRD.Desktop.Tests
                 });
             };
 
-            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 3", StringComparison.Ordinal));
             vm.TopKNeighbors = 2;
@@ -1411,6 +1429,223 @@ namespace OPEN_LRD.Desktop.Tests
                 "No Model token from another primary bucket should be queried while focused.");
             TestHarness.AssertEqual(4, vm.VisibleLinks.Count,
                 "Focused cluster projection should be re-bounded to the selected bucket and minimum weight.");
+        }
+
+        private static VisualizerNodeDto SphereNode(Guid id, string label, string bucket, string? clusterKey = null) => new(
+            id, label, "Word", 0, 0, 0, 1, 0.9,
+            100, 150, 200, id, true, "None", 0.8,
+            "Sphere-first synthetic node", LayoutBucketKey: bucket, ClusterKey: clusterKey);
+
+        private static void WaitUntil(Func<bool> condition, string message) =>
+            WaitUntil(condition, () => message);
+
+        private static void WaitUntil(Func<bool> condition, Func<string> message)
+        {
+            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (condition()) return;
+                Thread.Sleep(5);
+            }
+            TestHarness.Assert(condition(), message());
+        }
+
+        private static void SphereFirstOverviewAndLeafRevealTest()
+        {
+            var engine = new MockCoreEngineService();
+            engine.MockSnapshotNodes.Clear();
+            engine.MockSnapshotLinks.Clear();
+            for (int i = 0; i < 3; i++)
+            {
+                engine.MockSnapshotNodes.Add(SphereNode(Guid.NewGuid(), $"leaf-{i}", "Word:trusted"));
+            }
+            for (int i = 0; i < 2; i++)
+            {
+                engine.MockSnapshotNodes.Add(SphereNode(Guid.NewGuid(), $"clustered-{i}", "Sentence:untrusted", "gcide:initial:c"));
+            }
+
+            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+
+            TestHarness.Assert(vm.ShowClusterSpheres, "Sphere-first mode should be on by default.");
+            TestHarness.Assert(vm.IsSphereFirstOverview, "Default overview selection should be sphere-first.");
+            TestHarness.AssertEqual(0, vm.VisibleNodes.Count, "Sphere-first overview should hide all snapshot nodes.");
+            TestHarness.AssertEqual(0, vm.VisibleLinks.Count, "Sphere-first overview should hide all snapshot links.");
+            TestHarness.AssertNotNull(vm.Overview, "Refresh should build the sphere-first overview.");
+            TestHarness.AssertEqual(5, vm.Overview!.TotalNodeCount, "Overview totals should cover the full presence store.");
+            TestHarness.AssertEqual(3, vm.Overview.Buckets.Single(bucket => bucket.BucketKey == "Word:trusted").NodeCount,
+                "Overview bucket rows should carry full-store node counts.");
+            VisualizerOverviewSubClusterDto subCluster = vm.Overview.Buckets
+                .Single(bucket => bucket.BucketKey == "Sentence:untrusted").SubClusters.Single();
+            TestHarness.AssertEqual("gcide:initial:c", subCluster.ClusterKey, "Overview should index persisted sub-clusters per bucket.");
+            TestHarness.AssertEqual(2, subCluster.NodeCount, "Overview sub-cluster counts should match membership.");
+            VisualizerClusterFocusOption sentenceSubCluster = vm.AvailableClusterFocus.Single(option =>
+                option.IsSubCluster && option.PersistedClusterKey == "gcide:initial:c");
+            TestHarness.AssertEqual(2, sentenceSubCluster.TotalNodeCount,
+                "Every sub-cluster should stay reachable in the focus list with its full-store count.");
+            TestHarness.Assert(vm.FocusedSphereKey is null, "Overview should have no focused sphere.");
+
+            vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
+            WaitUntil(() => vm.ScopeLoadedNodeCount == 3, "Leaf scope should load the Word bucket nodes on demand.");
+            TestHarness.Assert(!vm.IsSphereFirstOverview, "Leaf focus should reveal nodes instead of hiding them behind spheres.");
+            TestHarness.AssertEqual(3, vm.VisibleNodes.Count, "Leaf focus should reveal all scoped bucket nodes.");
+            TestHarness.AssertEqual("Word:trusted", vm.FocusedSphereKey, "Leaf focus should mark its bucket as the focused sphere.");
+            TestHarness.Assert(vm.ScopeStatusText.Contains("Showing 3 of 3 nodes", StringComparison.Ordinal),
+                "Leaf status should report Showing N of M from scope totals.");
+
+            vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Sentence:untrusted");
+            TestHarness.Assert(vm.IsSphereFirstOverview, "A primary bucket with sub-clusters should keep nodes hidden.");
+            TestHarness.AssertEqual(0, vm.VisibleNodes.Count, "Primary sphere focus with sub-clusters should hide nodes.");
+            TestHarness.AssertEqual("Sentence:untrusted", vm.FocusedSphereKey, "Primary focus should mark its bucket sphere focused.");
+            TestHarness.Assert(vm.ClusterFocusStatus.Contains("sub-cluster sphere", StringComparison.Ordinal),
+                "Primary focus status should describe the sub-cluster sphere level.");
+
+            vm.SelectedClusterFocus = sentenceSubCluster;
+            WaitUntil(() => vm.ScopeLoadedNodeCount == 2, "Sub-cluster leaf scope should load its members on demand.");
+            TestHarness.AssertEqual(2, vm.VisibleNodes.Count, "Sub-cluster leaf focus should reveal only its members.");
+            TestHarness.Assert(vm.VisibleNodes.All(node => node.ClusterKey == "gcide:initial:c"),
+                "Sub-cluster scope should not leak sibling buckets.");
+            TestHarness.AssertEqual(sentenceSubCluster.Key, vm.FocusedSphereKey,
+                "Sub-cluster focus should mark the sub-cluster sphere focused.");
+
+            vm.ReturnToOverviewCommand.Execute(null);
+            TestHarness.Assert(vm.IsSphereFirstOverview, "Returning to overview should restore sphere-first hiding.");
+            TestHarness.AssertEqual(0, vm.VisibleNodes.Count, "Overview restore should hide scoped nodes again.");
+            TestHarness.Assert(vm.FocusedSphereKey is null, "Overview restore should clear the focused sphere.");
+        }
+
+        private static void SphereFirstLeafCeilingLoadMoreTest()
+        {
+            var engine = new MockCoreEngineService();
+            engine.MockSnapshotNodes.Clear();
+            engine.MockSnapshotLinks.Clear();
+            for (int i = 0; i < 150; i++)
+            {
+                engine.MockSnapshotNodes.Add(SphereNode(Guid.NewGuid(), $"ceiling-{i}", "Word:trusted"));
+            }
+
+            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            vm.LeafNodeCeiling = 100;
+            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
+
+            WaitUntil(() => vm.ScopeLoadedNodeCount == 100, "The leaf ceiling should bound the first scope page to 100 nodes.");
+            TestHarness.AssertEqual(100, vm.VisibleNodes.Count, "The ceiling page should reveal exactly the ceiling count.");
+            TestHarness.AssertEqual(150, vm.ScopeTotalNodeCount, "Scope totals should report the whole leaf size.");
+            TestHarness.Assert(vm.IsScopeTruncated, "A ceiling-truncated leaf should report truncation.");
+            TestHarness.Assert(vm.ScopeStatusText.Contains("Showing 100 of 150 nodes", StringComparison.Ordinal),
+                "Truncated leaf status should report Showing N of M.");
+            TestHarness.Assert(vm.LoadMoreLeafCommand.CanExecute(null), "Load more should be enabled while the leaf is truncated.");
+
+            vm.LoadMoreLeafCommand.ExecuteAsync().GetAwaiter().GetResult();
+            TestHarness.AssertEqual(150, vm.ScopeLoadedNodeCount, "Load more should append the next scope page.");
+            TestHarness.AssertEqual(150, vm.VisibleNodes.Count, "All leaf nodes should be visible after loading the remainder.");
+            TestHarness.Assert(!vm.IsScopeTruncated, "A fully loaded leaf should no longer report truncation.");
+            TestHarness.Assert(vm.ScopeStatusText.Contains("Showing 150 of 150 nodes", StringComparison.Ordinal),
+                "Completed leaf status should report the full Showing count.");
+        }
+
+        private static void SphereFirstSubClusterSphereCapTest()
+        {
+            var engine = new MockCoreEngineService();
+            engine.MockSnapshotNodes.Clear();
+            engine.MockSnapshotLinks.Clear();
+            for (int i = 0; i < 5; i++)
+            {
+                engine.MockSnapshotNodes.Add(SphereNode(Guid.NewGuid(), $"big-{i}", "Word:trusted", "zz-big"));
+            }
+            for (int cluster = 0; cluster < 64; cluster++)
+            {
+                engine.MockSnapshotNodes.Add(SphereNode(
+                    Guid.NewGuid(), $"single-{cluster}", "Word:trusted", $"c{cluster:D2}"));
+            }
+            engine.MockSnapshotNodes.Add(SphereNode(Guid.NewGuid(), "sentence-outside", "Sentence:untrusted"));
+
+            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+
+            TestHarness.AssertEqual(65, vm.AvailableClusterFocus.Count(option => option.IsSubCluster),
+                "Every sub-cluster should remain in the focus list even beyond the render cap.");
+            TestHarness.AssertEqual(62, vm.VisibleSubClusterSpheres.Count,
+                "Sub-cluster spheres plus the two primary spheres should respect the 64-sphere cap.");
+            TestHarness.AssertEqual("zz-big", vm.VisibleSubClusterSpheres[0].ClusterKey,
+                "Cap slots should fill by node count descending before key order.");
+            TestHarness.Assert(vm.VisibleSubClusterSpheres.Any(sphere => sphere.ClusterKey == "c60"),
+                "Singleton sub-clusters should fill remaining slots by ascending key.");
+            TestHarness.Assert(!vm.VisibleSubClusterSpheres.Any(sphere =>
+                    sphere.ClusterKey is "c61" or "c62" or "c63"),
+                "Sub-clusters past the cap should not render as spheres.");
+            TestHarness.Assert(vm.SubClusterSphereStatus.Contains("Showing 62 of 65 sub-cluster spheres", StringComparison.Ordinal),
+                "Cap status should report rendered versus total sub-cluster spheres.");
+        }
+
+        private static void SphereFirstScopedNeighborRevealTest()
+        {
+            var engine = new MockCoreEngineService();
+            engine.MockSnapshotNodes.Clear();
+            engine.MockSnapshotLinks.Clear();
+            Guid anchorId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+            engine.MockSnapshotNodes.Add(SphereNode(anchorId, "scoped-anchor", "Word:trusted"));
+            var neighborIds = new List<Guid>();
+            for (int i = 0; i < 40; i++)
+            {
+                Guid neighborId = Guid.Parse($"bbbbbbbb-bbbb-bbbb-bbbb-{i:D12}");
+                neighborIds.Add(neighborId);
+                engine.MockSnapshotNodes.Add(SphereNode(neighborId, $"remote-{i:D2}", "Sentence:untrusted"));
+                engine.MockSnapshotLinks.Add(new VisualizerLinkDto(
+                    anchorId, neighborId, "Related", (i + 1) / 40.0, Guid.NewGuid(),
+                    "scoped-anchor", $"remote-{i:D2}", $"scoped-cross:{i:D2}", "Reasoning"));
+            }
+
+            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
+            WaitUntil(() => vm.ScopeLoadedNodeCount == 1, "Scoped leaf should load only the anchor bucket node.");
+            TestHarness.AssertEqual(1, vm.VisibleNodes.Count, "Scoped leaf should start with only its own nodes visible.");
+
+            vm.Inspector.SelectedNode = vm.VisibleNodes.Single(node => node.Id == anchorId);
+            WaitUntil(() => vm.VisibleNodes.Count == 33,
+                () => $"Inspecting a scoped node should fetch its bounded neighbor hop on demand (visible={vm.VisibleNodes.Count}, status={vm.CrossClusterRevealStatus}).");
+            TestHarness.AssertEqual(32, vm.VisibleLinks.Count,
+                "Scoped neighbor reveal should add only the bounded incident links.");
+            TestHarness.Assert(neighborIds.Skip(8).All(id => vm.VisibleNodes.Any(node => node.Id == id)) &&
+                               neighborIds.Take(8).All(id => vm.VisibleNodes.All(node => node.Id != id)),
+                "Scoped neighbor fetch should keep the highest-confidence candidates deterministically.");
+            TestHarness.Assert(vm.CrossClusterRevealStatus.StartsWith("Hop 1:", StringComparison.Ordinal),
+                "Scoped neighbor reveal should report the fetched hop.");
+        }
+
+        private static void SphereFirstStaleScopeCancellationTest()
+        {
+            var engine = new MockCoreEngineService();
+            engine.MockSnapshotNodes.Clear();
+            engine.MockSnapshotLinks.Clear();
+            engine.MockSnapshotNodes.Add(SphereNode(Guid.NewGuid(), "stale-leaf", "Word:trusted"));
+            bool observedCancellation = false;
+            engine.OnGetVisualizerScope = async (_, cancellationToken) =>
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    observedCancellation = true;
+                    throw;
+                }
+                return new VisualizerScopeDto(
+                    Array.Empty<VisualizerNodeDto>(), Array.Empty<VisualizerLinkDto>(), 0, 0, false, "Word:trusted", null);
+            };
+
+            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
+            vm.ReturnToOverviewCommand.Execute(null);
+
+            WaitUntil(() => observedCancellation, "Changing focus should cancel the stale scope load token.");
+            TestHarness.Assert(vm.IsSphereFirstOverview, "Returning to overview should restore sphere-first hiding after cancellation.");
+            TestHarness.AssertEqual(0, vm.ScopeLoadedNodeCount, "A cancelled stale scope should not apply its page.");
+            TestHarness.AssertEqual(0, vm.VisibleNodes.Count, "Overview after cancellation should show no scoped nodes.");
         }
     }
 }

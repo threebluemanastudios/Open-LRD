@@ -53,7 +53,7 @@ namespace TrainingSamples
             Console.WriteLine("loading " + modelPath);
             WeightModel model = WeightFile.Read(modelPath, Argument(args, "--sha"));
             var tokenizer = new ByteLevelTokenizer(model.Vocab);
-            var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, Environment.ProcessorCount);
+            var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, MatVecEngine.DefaultBlocks);
             HashSet<int> stopTokens = BuildStopTokens(model.Vocab, tokenizer);
             PromptTemplateEntry template = PromptTemplates.Paper;
             int visited = 0, acceptedItems = 0, acceptedTraces = 0, failed = 0;

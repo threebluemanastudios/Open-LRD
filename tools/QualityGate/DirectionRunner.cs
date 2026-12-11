@@ -50,7 +50,7 @@ namespace QualityGate
         {
             var items = new List<DirectionItem>(manifest.Items.Count);
             ModelConfig narrow = model.Weights.Config with { MaxSeq = context };
-            var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, Environment.ProcessorCount);
+            var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, MatVecEngine.DefaultBlocks);
             var prefixCache = new PrefixCache(narrow, KvMode.Int8, 64, 512L * 1024 * 1024);
             int index = 0;
             var watch = System.Diagnostics.Stopwatch.StartNew();

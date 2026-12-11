@@ -6327,15 +6327,28 @@ namespace OPEN_LRD
                 }
                 TrustedSkillsGraph.AddNode(record.Key);
             }, reporter, 25, 35);
-            LoadNodePresentationRecords(store, guard, StoreProgressReporter.Map(reporter, 35, 45));
+            bool loadedPersistedPresentations =
+                LoadNodePresentationRecords(store, guard, StoreProgressReporter.Map(reporter, 35, 45));
             ForEachPagedRecord(store, DiskPartition.Links, guard, "Indexing", record =>
             {
                 NodeLink link = FoundationBinarySerializer.DeserializeLink(record.Payload, store.IsLegacyFormat);
                 AddTrustedLinkInternal(link, true, false);
             }, reporter, 45, 72);
             LoadAuxiliaryRecords(store, guard, StoreProgressReporter.Map(reporter, 72, 85));
-            reporter?.Report(new DiskStoreProgress(85, "Recalculating node presentations"));
-            RecalculateAllNodePresentationsInternal(guard);
+            if (loadedPersistedPresentations)
+            {
+                // Persisted presentations were derived from this same graph state when the
+                // store was written; retain them instead of recalculating (mirrors the
+                // MaterializeDiskStore skip). Stores without a presentations partition
+                // still recalculate below. Merge/materialize callers that need a fresh
+                // pass run their own explicit recalculation afterwards.
+                reporter?.Report(new DiskStoreProgress(85, "Retaining persisted presentations"));
+            }
+            else
+            {
+                reporter?.Report(new DiskStoreProgress(85, "Recalculating node presentations"));
+                RecalculateAllNodePresentationsInternal(guard);
+            }
             foreach (NodeRepresentation representation in NodePresentation.Values)
             {
                 representation.MarkReadOnly();
@@ -6343,7 +6356,7 @@ namespace OPEN_LRD
             reporter?.Report(new DiskStoreProgress(100, "Paged indexes built"));
         }
 
-        private void LoadNodePresentationRecords(PartitionedBinaryStore store, MaterializeGuard? guard = null,
+        private bool LoadNodePresentationRecords(PartitionedBinaryStore store, MaterializeGuard? guard = null,
             IProgress<DiskStoreProgress>? progress = null)
         {
             IProgress<DiskStoreProgress>? reporter = StoreProgressReporter.Wrap(progress);
@@ -6357,7 +6370,7 @@ namespace OPEN_LRD
                     AddNodeRepresentation(AllocateNodePresentationId(), representation);
                 }, reporter, 0, 100);
                 reporter?.Report(new DiskStoreProgress(100, "Presentations created"));
-                return;
+                return false;
             }
             if (store.GetRecordCount(DiskPartition.NodePresentations) != trustedNodeIds.Count)
             {
@@ -6386,6 +6399,7 @@ namespace OPEN_LRD
                 throw new InvalidDataException("NodePresentation partition does not contain exactly one presentation per trusted Node.");
             }
             reporter?.Report(new DiskStoreProgress(100, "Presentations loaded"));
+            return true;
         }
 
         private NodeRepresentation CreateDefaultNodeRepresentation(Node node, bool isTrusted)

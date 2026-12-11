@@ -105,6 +105,9 @@
                                          MacroInterClusterLinksSource="{Binding MacroInterClusterLinks}"
                                          MacroLandmarksSource="{Binding MacroLandmarks}"
                                          ShowLayoutOverlay="{Binding ShowLayoutOverlay}"
+                                         ShowClusterSpheres="{Binding ShowClusterSpheres}"
+                                         ShowSphereLabels="{Binding ShowSphereLabels}"
+                                         FocusedSphereKey="{Binding FocusedSphereKey}"
                                          SnapshotVersion="{Binding SnapshotVersion}"
                                          SelectedNode="{Binding Inspector.SelectedNode}"
                                          SelectedLink="{Binding Inspector.SelectedLink}"
@@ -367,6 +370,12 @@
                                         Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,14">
                                     <StackPanel>
                                         <TextBlock Text="CLUSTER / HUB FOCUS" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,8" />
+                                        <CheckBox Content="Sphere-first cluster spheres"
+                                                  IsChecked="{Binding ShowClusterSpheres}"
+                                                  Margin="0,0,0,4" />
+                                        <CheckBox Content="Sphere labels"
+                                                  IsChecked="{Binding ShowSphereLabels}"
+                                                  Margin="0,0,0,8" />
                                         <ComboBox ItemsSource="{Binding AvailableClusterFocus}"
                                                   SelectedItem="{Binding SelectedClusterFocus}"
                                                   DisplayMemberPath="DisplayName"
@@ -396,6 +405,32 @@
                                                 TickFrequency="500"
                                                 IsSnapToTickEnabled="True"
                                                 IsEnabled="{Binding IsClusterFocused}"
+                                                Margin="0,0,0,8" />
+                                        <DockPanel Margin="0,0,0,4">
+                                            <TextBlock Text="Leaf Node Ceiling (sphere-first):" />
+                                            <TextBlock DockPanel.Dock="Right"
+                                                       Text="{Binding LeafNodeCeiling, StringFormat={}{0:N0}}"
+                                                       Foreground="#38BDF8"
+                                                       FontWeight="Bold" />
+                                        </DockPanel>
+                                        <Slider Value="{Binding LeafNodeCeiling}"
+                                                Minimum="1000"
+                                                Maximum="100000"
+                                                TickFrequency="1000"
+                                                IsSnapToTickEnabled="True"
+                                                IsEnabled="{Binding IsClusterFocused}"
+                                                Margin="0,0,0,6" />
+                                        <TextBlock Text="{Binding ScopeStatusText}"
+                                                   Foreground="#A1A1AA"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,6" />
+                                        <TextBlock Text="{Binding SubClusterSphereStatus}"
+                                                   Foreground="#A1A1AA"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,6" />
+                                        <Button Command="{Binding LoadMoreLeafCommand}"
+                                                Content="Load More Leaf Nodes"
+                                                HorizontalAlignment="Left"
                                                 Margin="0,0,0,8" />
                                         <Button Command="{Binding ReturnToOverviewCommand}"
                                                 Content="Zoom Out to Overview (Backspace)"

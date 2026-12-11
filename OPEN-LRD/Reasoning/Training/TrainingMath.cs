@@ -1,5 +1,9 @@
 using System;
 using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Threading.Tasks;
 using OPEN_LRD.Reasoning.Inference;
 
@@ -242,6 +246,80 @@ namespace OPEN_LRD.Reasoning.Training
                     if (!dw.IsEmpty) dw[row + c] += dy[r] * x[c];
                 }
             }
+        }
+
+
+        /// <summary>Fast AVX2 forward matvec used by the optimized training path.</summary>
+        public static void MatVecFast(QMat matrix, ReadOnlySpan<double> x, Span<double> y)
+        {
+            if (matrix is null) throw new ArgumentNullException(nameof(matrix));
+            if (x.Length != matrix.Cols || y.Length < matrix.Rows) throw new ArgumentException("Matvec shape mismatch.");
+            if (!Kernels.SimdSupported) { MatVec(matrix, x, y); return; }
+            int cols = matrix.Cols, rows = matrix.Rows;
+            float[] input = ArrayPool<float>.Shared.Rent(cols);
+            for (int c = 0; c < cols; c++) input[c] = (float)x[c];
+            if (rows >= 512)
+            {
+                double[] buffer = ArrayPool<double>.Shared.Rent(rows);
+                Parallel.For(0, rows, r =>
+                    buffer[r] = Kernels.DotRowAvx2(matrix.Row(r), matrix.RowScales(r), input.AsSpan(0, cols)));
+                buffer.AsSpan(0, rows).CopyTo(y);
+                ArrayPool<double>.Shared.Return(buffer);
+            }
+            else
+            {
+                for (int r = 0; r < rows; r++)
+                    y[r] = Kernels.DotRowAvx2(matrix.Row(r), matrix.RowScales(r), input.AsSpan(0, cols));
+            }
+            ArrayPool<float>.Shared.Return(input);
+        }
+
+        /// <summary>Fast AVX2 transpose matvec used by the optimized training path.</summary>
+        public static void MatVecTransposeFast(QMat matrix, ReadOnlySpan<double> dy, Span<double> dx)
+        {
+            if (matrix is null) throw new ArgumentNullException(nameof(matrix));
+            if (dy.Length != matrix.Rows || dx.Length < matrix.Cols) throw new ArgumentException("Matvec transpose shape mismatch.");
+            if (!Kernels.SimdSupported) { MatVecTranspose(matrix, dy, dx); return; }
+            int cols = matrix.Cols, rows = matrix.Rows;
+            int blocks = Math.Min(Environment.ProcessorCount, Math.Max(1, rows / 64));
+            float[] gradient = ArrayPool<float>.Shared.Rent(rows);
+            for (int r = 0; r < rows; r++) gradient[r] = (float)dy[r];
+            float[][] partials = new float[blocks][];
+            Parallel.For(0, blocks, b =>
+            {
+                float[] local = ArrayPool<float>.Shared.Rent(cols);
+                Array.Clear(local, 0, cols);
+                int r0 = (int)((long)rows * b / blocks);
+                int r1 = (int)((long)rows * (b + 1) / blocks);
+                for (int r = r0; r < r1; r++)
+                {
+                    float g = gradient[r];
+                    if (g == 0f) continue;
+                    ReadOnlySpan<sbyte> row = matrix.Row(r);
+                    ReadOnlySpan<float> scales = matrix.RowScales(r);
+                    ref byte wb = ref Unsafe.As<sbyte, byte>(ref MemoryMarshal.GetReference(row));
+                    for (int group = 0; group < matrix.Groups; group++)
+                    {
+                        Vector256<float> factor = Vector256.Create(g * scales[group]);
+                        int c0 = group * QMat.GroupSize;
+                        for (int offset = 0; offset < QMat.GroupSize; offset += 8)
+                        {
+                            Vector256<float> w = Kernels.WidenInt8(ref Unsafe.Add(ref wb, (nuint)(c0 + offset)));
+                            ref float target = ref local[c0 + offset];
+                            Vector256<float> acc = Vector256.LoadUnsafe(ref target);
+                            Vector256.StoreUnsafe(Fma.MultiplyAdd(w, factor, acc), ref target);
+                        }
+                    }
+                }
+                partials[b] = local;
+            });
+            for (int b = 0; b < blocks; b++)
+            {
+                float[] local = partials[b];
+                for (int c = 0; c < cols; c++) dx[c] += local[c];
+                ArrayPool<float>.Shared.Return(local);
+            }
+            ArrayPool<float>.Shared.Return(gradient);
         }
 
         /// <summary>y = W x for runtime int8 group-quantized weights.</summary>

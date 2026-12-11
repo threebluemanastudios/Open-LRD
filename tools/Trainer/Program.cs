@@ -103,7 +103,7 @@ namespace Trainer
             var flatGradients = new double[parameters.FlatCount];
             var accumulatedA = new double[parameters.A.Length];
             var accumulatedB = new double[parameters.B.Length];
-            var trainingModel = new TrainingModel(model.Weights, checkpointed: true);
+            var trainingModel = new TrainingModel(model.Weights, checkpointed: true, fast: true);
             using var log = new StreamWriter(new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.Read));
             int accumulated = 0;
             int step = optimizer.StepCount;
@@ -248,7 +248,7 @@ namespace Trainer
                 var flatGradients = new double[parameters.FlatCount];
                 var accumulatedA = new double[parameters.A.Length];
                 var accumulatedB = new double[parameters.B.Length];
-                var trainingModel = new TrainingModel(model.Weights, checkpointed: true);
+                var trainingModel = new TrainingModel(model.Weights, checkpointed: true, fast: true);
                 int accumulated = 0;
                 int steps = 0;
                 var watch = Stopwatch.StartNew();

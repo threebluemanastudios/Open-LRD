@@ -232,6 +232,31 @@ namespace OPEN_LRD.Desktop.Services
             CancellationToken cancellationToken = default,
             IProgress<VisualizerSnapshotProgressDto>? progress = null);
 
+        /// <summary>Builds the sphere-first full-store overview from the cached lightweight graph index (no per-node DTO conversion).</summary>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <param name="progress">Optional snapshot-style progress sink.</param>
+        Task<VisualizerOverviewDto> BuildVisualizerOverviewAsync(
+            CancellationToken cancellationToken = default,
+            IProgress<VisualizerSnapshotProgressDto>? progress = null);
+
+        /// <summary>Loads one on-demand leaf scope page (bucket or persisted sub-cluster) with whole-leaf totals and truncation state.</summary>
+        /// <param name="request">Bucket/sub-cluster key, page size, and offset.</param>
+        /// <param name="cancellationToken">Cancellation token; stale focus requests are cancelled through it.</param>
+        /// <param name="progress">Optional snapshot-style progress sink.</param>
+        Task<VisualizerScopeDto> GetVisualizerScopeAsync(
+            VisualizerScopeRequest request,
+            CancellationToken cancellationToken = default,
+            IProgress<VisualizerSnapshotProgressDto>? progress = null);
+
+        /// <summary>Fetches the bounded (at most 32) on-demand neighbors incident to the frontier nodes without loading the full store.</summary>
+        /// <param name="frontierNodeIds">Node identifiers whose incident links are queried.</param>
+        /// <param name="maxNeighbors">Maximum neighbor nodes to return; clamped to the 32-neighbor reveal bound.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        Task<VisualizerNeighborResultDto> GetVisualizerNeighborsAsync(
+            IReadOnlyList<Guid> frontierNodeIds,
+            int maxNeighbors,
+            CancellationToken cancellationToken = default);
+
         /// <summary>Gets cached tensor and layer statistics for the currently loaded model.</summary>
         Task<IReadOnlyList<TensorStatistics>> GetLoadedModelTensorStatisticsAsync(
             CancellationToken cancellationToken = default);

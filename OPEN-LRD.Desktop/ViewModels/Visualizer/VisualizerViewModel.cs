@@ -22,15 +22,18 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <param name="isOverview">True for the all-buckets overview option.</param>
         /// <param name="parentBucketKey">Primary layout bucket for a persisted sub-cluster.</param>
         /// <param name="persistedClusterKey">Persisted node-cluster key, when this is a sub-cluster option.</param>
+        /// <param name="totalNodeCount">Full-store node count from the sphere-first overview; defaults to <paramref name="loadedNodeCount"/>.</param>
         public VisualizerClusterFocusOption(
             string key,
             int loadedNodeCount,
             bool isOverview = false,
             string? parentBucketKey = null,
-            string? persistedClusterKey = null)
+            string? persistedClusterKey = null,
+            int totalNodeCount = -1)
         {
             Key = key ?? throw new ArgumentNullException(nameof(key));
             LoadedNodeCount = loadedNodeCount;
+            TotalNodeCount = totalNodeCount >= 0 ? totalNodeCount : loadedNodeCount;
             IsOverview = isOverview;
             ParentBucketKey = parentBucketKey;
             PersistedClusterKey = persistedClusterKey;
@@ -41,6 +44,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
 
         /// <summary>Number of nodes in this bucket within the current loaded snapshot.</summary>
         public int LoadedNodeCount { get; }
+
+        /// <summary>Full-store number of nodes in this bucket/sub-cluster from the sphere-first overview index.</summary>
+        public int TotalNodeCount { get; }
 
         /// <summary>True for the all-buckets overview option.</summary>
         public bool IsOverview { get; }
@@ -119,6 +125,33 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         private readonly List<VisualizerNodeDto> similarityNodes = new();
         private readonly List<VisualizerLinkDto> similarityLinks = new();
 
+        // Sphere-first scoped leaf state (S1-S6): nodes/links loaded on demand for the
+        // focused leaf, plus neighbors appended by explicit per-hop reveal.
+        private readonly List<VisualizerNodeDto> scopedNodes = new();
+        private readonly Dictionary<Guid, VisualizerNodeDto> scopedNodeById = new();
+        private readonly List<VisualizerLinkDto> scopedLinks = new();
+        private readonly HashSet<(Guid AssertionId, Guid SourceId, Guid TargetId)> scopedLinkKeys = new();
+        private readonly List<VisualizerNodeDto> scopedNeighborNodes = new();
+        private readonly Dictionary<Guid, VisualizerNodeDto> scopedNeighborById = new();
+        private readonly List<VisualizerLinkDto> scopedNeighborLinks = new();
+        private readonly HashSet<(Guid AssertionId, Guid SourceId, Guid TargetId)> scopedNeighborLinkKeys = new();
+        private string? scopeBucketKey;
+        private string? scopeClusterKey;
+        private bool scopeLoaded;
+        private int scopeLoadedNodeCount;
+        private int scopeTotalNodeCount;
+        private int scopeTotalLinkCount;
+        private bool isScopeTruncated;
+        private string scopeStatusText = string.Empty;
+        private CancellationTokenSource? scopeCancellation;
+        private Task? scopeLoadTask;
+        private bool scopedNeighborFetchPending;
+        private bool isApplyingFilters;
+        private bool filtersApplyPending;
+        private int scopeGeneration;
+        private int renderedSubClusterSphereCount;
+        private int totalSubClusterSphereCount;
+
         private string searchText = string.Empty;
         private string targetKindFilter = "All";
         private string viewMode = StandardViewMode;
@@ -144,6 +177,10 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         private bool isClusterSimilarityProjectionBusy;
         private string clusterSimilarityProjectionStatus = "Project bounded top-K neighbors for Model tokens in the current overview or focus.";
         private double minTrustFilter;
+        private bool showClusterSpheres = true;
+        private bool showSphereLabels = true;
+        private int leafNodeCeiling = 25_000;
+        private VisualizerOverviewDto? visualizerOverview;
         private int maxNodes = 5000;
         private int maxLinks = 15000;
         private int totalGraphNodes;
@@ -238,6 +275,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 if (value is null || !SetProperty(ref selectedClusterFocus, value)) return;
                 ResetInspectedCrossClusterReveal();
                 OnPropertyChanged(nameof(IsClusterFocused));
+                OnPropertyChanged(nameof(IsSphereFirstOverview));
+                OnPropertyChanged(nameof(FocusedSphereKey));
+                BeginScopeLoad();
                 RebuildVisibleSubClusterSpheres();
                 RebuildMacroOverview();
                 ApplyFilters();
@@ -271,6 +311,120 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 }
             }
         }
+
+        /// <summary>Gets or sets whether the sphere-first cluster spheres drive the Standard/Semantic navigation model (S1).</summary>
+        public bool ShowClusterSpheres
+        {
+            get => showClusterSpheres;
+            set
+            {
+                if (!SetProperty(ref showClusterSpheres, value)) return;
+                OnPropertyChanged(nameof(IsSphereFirstOverview));
+                OnPropertyChanged(nameof(FocusedSphereKey));
+                if (!value)
+                {
+                    CancelScopeLoad();
+                    ClearScopedState();
+                }
+                else
+                {
+                    BeginScopeLoad();
+                }
+                RebuildVisibleSubClusterSpheres();
+                ApplyFilters();
+                LoadMoreLeafCommand?.RaiseCanExecuteChanged();
+            }
+        }
+
+        /// <summary>Gets or sets whether primary/sub-cluster sphere labels are drawn (S1/S2).</summary>
+        public bool ShowSphereLabels
+        {
+            get => showSphereLabels;
+            set => SetProperty(ref showSphereLabels, value);
+        }
+
+        /// <summary>
+        /// Gets or sets the configurable leaf safety ceiling (S3, default 25,000): the maximum
+        /// number of leaf nodes loaded per scope page in sphere-first mode. Beyond the ceiling
+        /// the status reports <c>Showing N of M</c> and <see cref="LoadMoreLeafCommand"/> pages.
+        /// </summary>
+        public int LeafNodeCeiling
+        {
+            get => leafNodeCeiling;
+            set
+            {
+                int clamped = Math.Clamp(value, 100, 250_000);
+                if (!SetProperty(ref leafNodeCeiling, clamped)) return;
+                if (IsScopeSourceActive)
+                {
+                    BeginScopeLoad();
+                }
+                else
+                {
+                    ApplyFilters();
+                }
+            }
+        }
+
+        /// <summary>Gets the cached sphere-first full-store overview built at refresh time, when available.</summary>
+        public VisualizerOverviewDto? Overview
+        {
+            get => visualizerOverview;
+            private set
+            {
+                if (SetProperty(ref visualizerOverview, value))
+                {
+                    OnPropertyChanged(nameof(IsSphereFirstOverview));
+                    OnPropertyChanged(nameof(FocusedSphereKey));
+                }
+            }
+        }
+
+        /// <summary>Gets whether the sphere-first model applies (Standard/Semantic graph views with spheres shown).</summary>
+        public bool IsSphereFirstView =>
+            ShowClusterSpheres && Layout is not null &&
+            (ViewMode == StandardViewMode || ViewMode == SemanticViewMode);
+
+        /// <summary>Gets whether nodes/links are hidden behind spheres (overview or a primary sphere with sub-clusters).</summary>
+        public bool IsSphereFirstOverview =>
+            IsSphereFirstView && (SelectedClusterFocus.IsOverview || IsPrimaryWithSubClustersFocused);
+
+        /// <summary>Gets the focused sphere key for the 3D control (bucket key or sub-cluster focus key), or null at overview.</summary>
+        public string? FocusedSphereKey =>
+            IsSphereFirstView && !SelectedClusterFocus.IsOverview ? SelectedClusterFocus.Key : null;
+
+        /// <summary>Gets whether the focused primary bucket has persisted sub-clusters (so it shows spheres, not nodes).</summary>
+        private bool IsPrimaryWithSubClustersFocused =>
+            IsClusterFocused && !SelectedClusterFocus.IsSubCluster && HasSubClusters(SelectedClusterFocus.Key);
+
+        /// <summary>Gets whether the latest scope page was truncated by the leaf ceiling or link cap.</summary>
+        public bool IsScopeTruncated
+        {
+            get => isScopeTruncated;
+            private set => SetProperty(ref isScopeTruncated, value);
+        }
+
+        /// <summary>Gets the number of leaf nodes loaded into the current scope (all pages).</summary>
+        public int ScopeLoadedNodeCount => scopeLoadedNodeCount;
+
+        /// <summary>Gets the whole-leaf node total reported by the current scope.</summary>
+        public int ScopeTotalNodeCount => scopeTotalNodeCount;
+
+        /// <summary>Gets the whole-leaf internal link total reported by the current scope.</summary>
+        public int ScopeTotalLinkCount => scopeTotalLinkCount;
+
+        /// <summary>Gets the <c>Showing N of M nodes</c> leaf scope status, or empty when no scope is loaded.</summary>
+        public string ScopeStatusText
+        {
+            get => scopeStatusText;
+            private set => SetProperty(ref scopeStatusText, value);
+        }
+
+        /// <summary>Gets the 64-sphere cap status, or empty when every sub-cluster sphere fits.</summary>
+        public string SubClusterSphereStatus =>
+            totalSubClusterSphereCount > renderedSubClusterSphereCount && totalSubClusterSphereCount > 0
+                ? $"Showing {renderedSubClusterSphereCount:N0} of {totalSubClusterSphereCount:N0} sub-cluster spheres; use the focus list for the rest."
+                : string.Empty;
 
         /// <summary>Gets the current focused-bucket or overview status.</summary>
         public string ClusterFocusStatus
@@ -380,6 +534,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             {
                 if (SetProperty(ref viewMode, value))
                 {
+                    OnPropertyChanged(nameof(IsSphereFirstOverview));
+                    OnPropertyChanged(nameof(FocusedSphereKey));
+                    BeginScopeLoad();
                     RebuildVisibleSubClusterSpheres();
                     RebuildMacroOverview();
                     ApplyFilters();
@@ -823,8 +980,11 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Gets the command to return to the overview across all loaded layout buckets.</summary>
         public RelayCommand ReturnToOverviewCommand { get; }
 
-        /// <summary>Gets the command to reveal the next cross-cluster neighbor hop.</summary>
-        public RelayCommand RevealNextCrossClusterHopCommand { get; }
+        /// <summary>Gets the command to reveal the next cross-cluster neighbor hop (snapshot or on-demand scoped fetch).</summary>
+        public AsyncRelayCommand RevealNextCrossClusterHopCommand { get; }
+
+        /// <summary>Gets the command to load the next leaf scope page beyond the leaf ceiling (Load more).</summary>
+        public AsyncRelayCommand LoadMoreLeafCommand { get; }
 
         /// <summary>Gets the command used by Graph3DControl when a primary layout bucket sphere is picked.</summary>
         public RelayCommand<string> FocusClusterCommand { get; }
@@ -930,9 +1090,12 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             Inspector.PropertyChanged += inspectorPropertyChangedHandler;
             ResetFiltersCommand = new RelayCommand(ResetFilters);
             ReturnToOverviewCommand = new RelayCommand(ReturnToOverview, () => IsClusterFocused);
-            RevealNextCrossClusterHopCommand = new RelayCommand(
-                RevealNextCrossClusterHop,
+            RevealNextCrossClusterHopCommand = new AsyncRelayCommand(
+                RevealNextCrossClusterHopAsync,
                 CanRevealNextCrossClusterHop);
+            LoadMoreLeafCommand = new AsyncRelayCommand(
+                LoadMoreLeafAsync,
+                () => IsScopeTruncated && !IsBusy);
             FocusClusterCommand = new RelayCommand<string>(FocusCluster, key =>
                 key is not null && AvailableClusterFocus.Any(option => !option.IsOverview && option.Key == key));
 
@@ -971,6 +1134,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Detaches service and inspector handlers when the Visualizer window closes.</summary>
         public void Dispose()
         {
+            CancelScopeLoad();
             engineService.StateChanged -= engineStateChangedHandler;
             Inspector.PropertyChanged -= inspectorPropertyChangedHandler;
             GC.SuppressFinalize(this);
@@ -995,11 +1159,21 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             try
             {
                 var snapshot = await engineService.BuildGraphSnapshotAsync(MaxNodes, MaxLinks, cancellationToken, progress);
+                VisualizerOverviewDto? overview = await engineService.BuildVisualizerOverviewAsync(cancellationToken, progress);
                 string fullStoreSummary = string.Empty;
                 if (snapshot.TotalGraphNodes > snapshot.Nodes.Count)
                 {
-                    IReadOnlyDictionary<string, int> clusterCounts =
-                        await engineService.GetPersistedClusterCountsAsync(cancellationToken);
+                    // Prefer the already-built overview index counts over a third full
+                    // presentation stream; fall back to the service query when the
+                    // overview carries no sub-cluster data.
+                    Dictionary<string, int> overviewClusterCounts = overview?.Buckets
+                        .SelectMany(bucket => bucket.SubClusters)
+                        .GroupBy(subCluster => subCluster.ClusterKey, StringComparer.Ordinal)
+                        .ToDictionary(group => group.Key, group => group.Sum(subCluster => subCluster.NodeCount), StringComparer.Ordinal)
+                        ?? new Dictionary<string, int>(StringComparer.Ordinal);
+                    IReadOnlyDictionary<string, int> clusterCounts = overviewClusterCounts.Count > 0
+                        ? overviewClusterCounts
+                        : await engineService.GetPersistedClusterCountsAsync(cancellationToken);
                     int clusteredNodes = clusterCounts.Values.Sum();
                     string topClusters = string.Join(", ", clusterCounts
                         .OrderByDescending(pair => pair.Value)
@@ -1013,6 +1187,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 await dispatcherService.InvokeAsync(() =>
                 {
                     ResetInspectedCrossClusterReveal();
+                    CancelScopeLoad();
+                    ClearScopedState();
+                    Overview = overview;
                     allNodes.Clear();
                     allNodes.AddRange(snapshot.Nodes);
                     allNodeById.Clear();
@@ -1041,6 +1218,15 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                     SnapshotProgressStatus = "Snapshot complete";
                     StatusMessage = $"Snapshot ready: {VisibleNodes.Count} node(s), {VisibleLinks.Count} link(s) displayed." + fullStoreSummary;
                 });
+
+                // A preserved leaf focus reloads its first scope page (awaited so refresh
+                // completion implies the scope is ready; focus changes use the same path
+                // fire-and-forget with stale-request cancellation).
+                BeginScopeLoad();
+                if (scopeLoadTask is not null)
+                {
+                    await scopeLoadTask;
+                }
             }
             catch (Exception ex)
             {
@@ -1163,9 +1349,50 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Applies visibility filters across loaded nodes and links.</summary>
         public void ApplyFilters()
         {
+            // Scoped neighbor fetches and inspector clearing can re-enter while a filter
+            // pass is on the stack; coalesce those into one rerun instead of nesting a
+            // second pass that would double-populate the visible collections.
+            if (isApplyingFilters)
+            {
+                filtersApplyPending = true;
+                return;
+            }
+
+            isApplyingFilters = true;
+            try
+            {
+                do
+                {
+                    filtersApplyPending = false;
+                    ApplyFiltersCore();
+                }
+                while (filtersApplyPending);
+            }
+            finally
+            {
+                isApplyingFilters = false;
+            }
+        }
+
+        private void ApplyFiltersCore()
+        {
             VisibleNodes.Clear();
+            if (IsSphereFirstOverview)
+            {
+                // S1: overview and sub-clustered primary spheres hide all nodes/links.
+                VisibleLinks.Clear();
+                if (Inspector.SelectedNode is not null) Inspector.Clear();
+                SnapshotVersion++;
+                UpdateClusterFocusStatus();
+                RevealNextCrossClusterHopCommand?.RaiseCanExecuteChanged();
+                return;
+            }
+
             var visibleIds = new HashSet<Guid>();
-            IEnumerable<VisualizerNodeDto> sourceNodes = ViewMode == TensorViewMode ? tensorNodes : allNodes;
+            bool scopeSourceActive = IsScopeSourceActive;
+            IEnumerable<VisualizerNodeDto> sourceNodes = ViewMode == TensorViewMode
+                ? tensorNodes
+                : scopeSourceActive ? scopedNodes.Concat(scopedNeighborNodes) : allNodes;
             if (ViewMode == TensorViewMode) sourceNodes = sourceNodes.Concat(tensorVocabularyNodes);
             if (IsSemanticViewMode) sourceNodes = sourceNodes.Concat(layerProjectionNodes);
             if (IsSimilarityProjectionView) sourceNodes = sourceNodes.Concat(similarityNodes);
@@ -1180,6 +1407,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 focusedBucketKey, focusedSubClusterKey, inspectedFocusNodeId);
             HashSet<Guid> crossClusterNeighborIds = GetVisibleInspectedCrossClusterNeighborIds();
             int revealedClusterNodes = 0;
+            int revealCap = EffectiveRevealCap;
 
             foreach (var node in sourceNodes)
             {
@@ -1222,7 +1450,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
 
                 bool isFocusedClusterMember = !isVirtualLayerHub && !isInspectedCrossClusterNeighbor &&
                                               (focusedBucketKey is not null || focusedSubClusterKey is not null);
-                if (isFocusedClusterMember && revealedClusterNodes >= ClusterNodeBudget)
+                if (isFocusedClusterMember && revealedClusterNodes >= revealCap)
                 {
                     continue;
                 }
@@ -1233,7 +1461,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             }
 
             VisibleLinks.Clear();
-            IEnumerable<VisualizerLinkDto> sourceLinks = ViewMode == TensorViewMode ? tensorLinks : allLinks;
+            IEnumerable<VisualizerLinkDto> sourceLinks = ViewMode == TensorViewMode
+                ? tensorLinks
+                : scopeSourceActive ? scopedLinks.Concat(scopedNeighborLinks) : allLinks;
             if (ViewMode == TensorViewMode) sourceLinks = sourceLinks.Concat(tensorVocabularyLinks);
             if (IsSemanticViewMode)
             {
@@ -1243,8 +1473,11 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                     .Concat(clusterLayerAttributionLinks);
             }
             if (IsSimilarityProjectionView) sourceLinks = sourceLinks.Concat(similarityLinks);
-            HashSet<Guid> snapshotLinkIds = allLinks.Select(link => link.AssertionId).ToHashSet();
-            foreach (var link in sourceLinks)
+            List<VisualizerLinkDto> sourceLinkList = sourceLinks.ToList();
+            HashSet<Guid> snapshotLinkIds = (scopeSourceActive
+                ? scopedLinks.Concat(scopedNeighborLinks)
+                : (IEnumerable<VisualizerLinkDto>)allLinks).Select(link => link.AssertionId).ToHashSet();
+            foreach (var link in sourceLinkList)
             {
                 bool isCrossClusterLink = snapshotLinkIds.Contains(link.AssertionId) &&
                                           (focusedBucketKey is not null || focusedSubClusterKey is not null) &&
@@ -1307,15 +1540,48 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         {
             string selectedKey = selectedClusterFocus.Key;
             AvailableClusterFocus.Clear();
-            var overview = new VisualizerClusterFocusOption("__overview__", allNodes.Count, isOverview: true);
+            var overview = new VisualizerClusterFocusOption(
+                "__overview__", allNodes.Count, isOverview: true,
+                totalNodeCount: visualizerOverview?.TotalNodeCount ?? allNodes.Count);
             AvailableClusterFocus.Add(overview);
             if (Layout is not null)
             {
+                Dictionary<string, VisualizerOverviewBucketDto>? overviewBuckets = visualizerOverview?.Buckets
+                    .ToDictionary(bucket => bucket.BucketKey, StringComparer.Ordinal);
                 foreach (VisualizerLayoutBucketDto bucket in Layout.Buckets.OrderBy(bucket => bucket.Key, StringComparer.Ordinal))
                 {
                     int count = allNodes.Count(node => string.Equals(node.LayoutBucketKey, bucket.Key, StringComparison.Ordinal));
-                    AvailableClusterFocus.Add(new VisualizerClusterFocusOption(bucket.Key, count));
-                    if (count <= 2500) continue;
+                    int totalCount = overviewBuckets is not null &&
+                                     overviewBuckets.TryGetValue(bucket.Key, out VisualizerOverviewBucketDto? overviewBucket)
+                        ? overviewBucket.NodeCount
+                        : count;
+                    AvailableClusterFocus.Add(new VisualizerClusterFocusOption(
+                        bucket.Key, count, totalNodeCount: totalCount));
+
+                    if (overviewBuckets is not null &&
+                        overviewBuckets.TryGetValue(bucket.Key, out VisualizerOverviewBucketDto? bucketOverview) &&
+                        bucketOverview.SubClusters.Count > 0)
+                    {
+                        // S6: every persisted sub-cluster stays reachable through the focus
+                        // list even when only the top rendered spheres fit the 64 cap.
+                        foreach (VisualizerOverviewSubClusterDto subCluster in bucketOverview.SubClusters
+                                     .OrderBy(sub => sub.ClusterKey, StringComparer.Ordinal))
+                        {
+                            int loaded = allNodes.Count(node =>
+                                string.Equals(node.LayoutBucketKey, bucket.Key, StringComparison.Ordinal) &&
+                                string.Equals(node.ClusterKey, subCluster.ClusterKey, StringComparison.Ordinal));
+                            string optionKey = "subcluster:" + bucket.Key + ":" + subCluster.ClusterKey;
+                            AvailableClusterFocus.Add(new VisualizerClusterFocusOption(
+                                optionKey,
+                                loaded,
+                                parentBucketKey: bucket.Key,
+                                persistedClusterKey: subCluster.ClusterKey,
+                                totalNodeCount: subCluster.NodeCount));
+                        }
+                        continue;
+                    }
+
+                    if (visualizerOverview is not null || count <= 2500) continue;
 
                     foreach (IGrouping<string, VisualizerNodeDto> cluster in allNodes
                                  .Where(node => string.Equals(node.LayoutBucketKey, bucket.Key, StringComparison.Ordinal) &&
@@ -1347,7 +1613,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         {
             if (focusedBucketKey is null && focusedSubClusterKey is null) return null;
             VisualizerNodeDto? selected = Inspector.SelectedNode;
-            if (selected is null || selected.IsVirtual || !allNodeById.ContainsKey(selected.Id) ||
+            if (selected is null || selected.IsVirtual || !TryGetAnyNode(selected.Id, out _) ||
                 !IsNodeInFocusScope(selected.Id, focusedBucketKey, focusedSubClusterKey))
             {
                 return null;
@@ -1374,6 +1640,22 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             if ((crossClusterRevealInitialized &&
                  (crossClusterRevealHop > 0 || inspectedCrossClusterNeighborIds.Count > 0)) ||
                 !inspectedNodeId.HasValue || focusKey is null) return;
+
+            if (IsScopeSourceActive)
+            {
+                // S5: scoped leaves fetch neighbors on demand from the service instead of
+                // scanning the loaded snapshot. Mark initialized first so the completion's
+                // ApplyFilters does not re-enter this seeding path.
+                crossClusterRevealInitialized = true;
+                crossClusterRevealHop = 0;
+                if (!scopedNeighborFetchPending)
+                {
+                    _ = FetchScopedNeighborsAsync(
+                        new[] { inspectedNodeId.Value }, scopeGeneration,
+                        scopeCancellation?.Token ?? CancellationToken.None);
+                }
+                return;
+            }
 
             List<(Guid NeighborId, double Confidence, Guid[] LinkIds, Guid[] ParentIds)> directCandidates =
                 GetCrossClusterRevealCandidates(new[] { inspectedNodeId.Value }, focusedBucketKey, focusedSubClusterKey)
@@ -1495,12 +1777,14 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         {
             var visibleNeighborIds = new HashSet<Guid>();
             HashSet<Guid> eligibleLinkIds = allLinks
+                .Concat(scopedLinks)
+                .Concat(scopedNeighborLinks)
                 .Where(IsCrossClusterRevealLinkEligible)
                 .Select(link => link.AssertionId)
                 .ToHashSet();
             var reachableIds = new HashSet<Guid>();
-            if (crossClusterRevealAnchorId is Guid anchorId && allNodeById.TryGetValue(anchorId, out VisualizerNodeDto? anchor) &&
-                PassesCrossClusterRevealNodeFilters(anchor))
+            if (crossClusterRevealAnchorId is Guid anchorId && TryGetAnyNode(anchorId, out VisualizerNodeDto? anchor) &&
+                anchor is not null && PassesCrossClusterRevealNodeFilters(anchor))
             {
                 reachableIds.Add(anchorId);
             }
@@ -1515,8 +1799,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                         !discovery.Value.Overlaps(eligibleLinkIds) ||
                         !inspectedCrossClusterDiscoveryParents.TryGetValue(discovery.Key, out HashSet<Guid>? parents) ||
                         !parents.Any(reachableIds.Contains) ||
-                        !allNodeById.TryGetValue(discovery.Key, out VisualizerNodeDto? node) ||
-                        !PassesCrossClusterRevealNodeFilters(node))
+                        !TryGetAnyNode(discovery.Key, out VisualizerNodeDto? node) ||
+                        node is null || !PassesCrossClusterRevealNodeFilters(node))
                     {
                         continue;
                     }
@@ -1537,6 +1821,115 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                        SelectedClusterFocus.IsSubCluster ? SelectedClusterFocus.PersistedClusterKey : null) &&
                    inspectedCrossClusterNeighborIds.Count < MaximumInspectedCrossClusterNeighbors &&
                    inspectedCrossClusterFrontier.Any(frontierId => VisibleNodes.Any(node => node.Id == frontierId));
+        }
+
+        private async Task RevealNextCrossClusterHopAsync(CancellationToken cancellationToken)
+        {
+            if (IsScopeSourceActive)
+            {
+                if (!CanRevealNextCrossClusterHop()) return;
+                Guid[] visibleFrontier = inspectedCrossClusterFrontier
+                    .Where(frontierId => VisibleNodes.Any(node => node.Id == frontierId))
+                    .ToArray();
+                int generation = scopeGeneration;
+                bool added = await FetchScopedNeighborsAsync(visibleFrontier, generation, cancellationToken);
+                if (added && generation == scopeGeneration)
+                {
+                    FrameAllRequestId++;
+                }
+                return;
+            }
+
+            RevealNextCrossClusterHop();
+        }
+
+        /// <summary>
+        /// S5 on-demand neighbor fetch for scoped leaves: asks the service for neighbors of
+        /// the frontier (capped at the shared 32 total), appends them to the scoped neighbor
+        /// lists, and re-runs filtering. Stale generations (focus changed mid-flight) are dropped.
+        /// </summary>
+        private async Task<bool> FetchScopedNeighborsAsync(
+            IReadOnlyList<Guid> frontierIds,
+            int generation,
+            CancellationToken cancellationToken)
+        {
+            if (scopedNeighborFetchPending || frontierIds.Count == 0) return false;
+            int remaining = MaximumInspectedCrossClusterNeighbors - inspectedCrossClusterNeighborIds.Count;
+            if (remaining <= 0) return false;
+
+            scopedNeighborFetchPending = true;
+            try
+            {
+                VisualizerNeighborResultDto result =
+                    await engineService.GetVisualizerNeighborsAsync(frontierIds, remaining, cancellationToken);
+                if (generation != scopeGeneration || cancellationToken.IsCancellationRequested) return false;
+
+                bool added = false;
+                foreach (VisualizerNodeDto node in result.Nodes)
+                {
+                    if (inspectedCrossClusterNeighborIds.Contains(node.Id) ||
+                        scopedNodeById.ContainsKey(node.Id) ||
+                        scopedNeighborById.ContainsKey(node.Id))
+                    {
+                        continue;
+                    }
+                    List<VisualizerLinkDto> incident = result.Links
+                        .Where(link => link.SourceId == node.Id || link.TargetId == node.Id)
+                        .ToList();
+                    if (incident.Count == 0) continue;
+                    Guid[] parents = frontierIds
+                        .Where(frontierId => incident.Any(link =>
+                            (link.SourceId == frontierId && link.TargetId == node.Id) ||
+                            (link.TargetId == frontierId && link.SourceId == node.Id)))
+                        .ToArray();
+                    scopedNeighborNodes.Add(node);
+                    scopedNeighborById[node.Id] = node;
+                    AddInspectedCrossClusterNeighbor(node.Id, incident.Select(link => link.AssertionId), parents);
+                    added = true;
+                }
+
+                foreach (VisualizerLinkDto link in result.Links)
+                {
+                    var key = (link.AssertionId, link.SourceId, link.TargetId);
+                    if (scopedNeighborLinkKeys.Add(key) && !scopedLinkKeys.Contains(key))
+                    {
+                        scopedNeighborLinks.Add(link);
+                    }
+                }
+
+                if (!added)
+                {
+                    CrossClusterRevealStatus = inspectedCrossClusterNeighborIds.Count == 0
+                        ? "No eligible cross-cluster neighbors were found for the inspected node."
+                        : "No additional eligible cross-cluster neighbors are available from the current frontier.";
+                    RevealNextCrossClusterHopCommand?.RaiseCanExecuteChanged();
+                    return false;
+                }
+
+                crossClusterRevealHop++;
+                inspectedCrossClusterFrontier.Clear();
+                inspectedCrossClusterFrontier.AddRange(
+                    result.Nodes.Where(node => inspectedCrossClusterNeighborIds.Contains(node.Id)).Select(node => node.Id));
+                UpdateCrossClusterRevealStatus();
+                ApplyFilters();
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                if (generation == scopeGeneration)
+                {
+                    CrossClusterRevealStatus = $"Neighbor reveal failed: {ex.Message}";
+                }
+                return false;
+            }
+            finally
+            {
+                scopedNeighborFetchPending = false;
+            }
         }
 
         private void RevealNextCrossClusterHop()
@@ -1584,6 +1977,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             crossClusterRevealFocusKey = null;
             crossClusterRevealHop = 0;
             crossClusterRevealInitialized = false;
+            scopedNeighborFetchPending = false;
             CrossClusterRevealStatus = "Focus a cluster and inspect one of its nodes to reveal cross-cluster neighbors.";
             RevealNextCrossClusterHopCommand?.RaiseCanExecuteChanged();
         }
@@ -1607,10 +2001,31 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             RevealNextCrossClusterHopCommand?.RaiseCanExecuteChanged();
         }
 
+        private bool TryGetAnyNode(Guid nodeId, out VisualizerNodeDto? node)
+        {
+            if (allNodeById.TryGetValue(nodeId, out node)) return true;
+            if (scopedNodeById.TryGetValue(nodeId, out node)) return true;
+            if (scopedNeighborById.TryGetValue(nodeId, out node)) return true;
+            node = null;
+            return false;
+        }
+
+        private bool HasSubClusters(string bucketKey)
+        {
+            if (visualizerOverview?.Buckets.Any(bucket =>
+                    string.Equals(bucket.BucketKey, bucketKey, StringComparison.Ordinal) &&
+                    bucket.SubClusters.Count > 0) == true)
+            {
+                return true;
+            }
+            return AvailableClusterFocus.Any(option => option.IsSubCluster &&
+                string.Equals(option.ParentBucketKey, bucketKey, StringComparison.Ordinal));
+        }
+
         private bool IsNodeInFocusScope(Guid nodeId, string? focusedBucketKey, string? focusedSubClusterKey)
         {
             if (focusedBucketKey is null && focusedSubClusterKey is null) return true;
-            if (!allNodeById.TryGetValue(nodeId, out VisualizerNodeDto? node)) return false;
+            if (!TryGetAnyNode(nodeId, out VisualizerNodeDto? node) || node is null) return false;
             if (focusedBucketKey is not null)
             {
                 return string.Equals(node.LayoutBucketKey, focusedBucketKey, StringComparison.Ordinal);
@@ -1619,9 +2034,184 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                    string.Equals(node.ClusterKey, focusedSubClusterKey, StringComparison.Ordinal);
         }
 
+        /// <summary>
+        /// Gets the focused-leaf reveal cap: in sphere-first mode the leaf ceiling bounds each
+        /// loaded page, and already-loaded scope pages remain revealable after Load more;
+        /// legacy focused reveal uses the cluster node budget.
+        /// </summary>
+        private int EffectiveRevealCap => IsScopeSourceActive
+            ? Math.Max(LeafNodeCeiling, scopeLoadedNodeCount)
+            : IsSphereFirstView && IsClusterFocused ? LeafNodeCeiling : ClusterNodeBudget;
+
+        /// <summary>Gets whether the loaded scope belongs to the currently focused leaf.</summary>
+        private bool IsScopeSourceActive
+        {
+            get
+            {
+                if (!scopeLoaded || SelectedClusterFocus.IsOverview) return false;
+                if (SelectedClusterFocus.IsSubCluster)
+                {
+                    return string.Equals(scopeBucketKey, SelectedClusterFocus.ParentBucketKey, StringComparison.Ordinal) &&
+                           string.Equals(scopeClusterKey, SelectedClusterFocus.PersistedClusterKey, StringComparison.Ordinal);
+                }
+                return scopeClusterKey is null &&
+                       string.Equals(scopeBucketKey, SelectedClusterFocus.Key, StringComparison.Ordinal);
+            }
+        }
+
+        private bool ShouldLoadScope() =>
+            ShowClusterSpheres && Layout is not null && IsClusterFocused &&
+            (ViewMode == StandardViewMode || ViewMode == SemanticViewMode) &&
+            !IsPrimaryWithSubClustersFocused;
+
+        /// <summary>
+        /// Starts loading the focused leaf scope on demand (S3/S4), cancelling any stale
+        /// in-flight scope request first. Fire-and-forget: completion applies on the
+        /// dispatcher and re-runs filtering; <see cref="scopeLoadTask"/> lets refresh await it.
+        /// </summary>
+        private void BeginScopeLoad()
+        {
+            CancelScopeLoad();
+            ClearScopedState();
+            if (!ShouldLoadScope()) return;
+
+            scopeBucketKey = SelectedClusterFocus.IsSubCluster
+                ? SelectedClusterFocus.ParentBucketKey
+                : SelectedClusterFocus.Key;
+            scopeClusterKey = SelectedClusterFocus.IsSubCluster
+                ? SelectedClusterFocus.PersistedClusterKey
+                : null;
+            var cancellation = new CancellationTokenSource();
+            scopeCancellation = cancellation;
+            int generation = scopeGeneration;
+            scopeLoadTask = LoadScopePageAsync(generation, cancellation.Token, append: false);
+        }
+
+        private void CancelScopeLoad()
+        {
+            scopeGeneration++;
+            scopeLoadTask = null;
+            scopedNeighborFetchPending = false;
+            scopeCancellation?.Cancel();
+            scopeCancellation?.Dispose();
+            scopeCancellation = null;
+        }
+
+        private void ClearScopedState()
+        {
+            scopedNodes.Clear();
+            scopedNodeById.Clear();
+            scopedLinks.Clear();
+            scopedLinkKeys.Clear();
+            scopedNeighborNodes.Clear();
+            scopedNeighborById.Clear();
+            scopedNeighborLinks.Clear();
+            scopedNeighborLinkKeys.Clear();
+            scopeBucketKey = null;
+            scopeClusterKey = null;
+            scopeLoaded = false;
+            scopeLoadedNodeCount = 0;
+            scopeTotalNodeCount = 0;
+            scopeTotalLinkCount = 0;
+            IsScopeTruncated = false;
+            ScopeStatusText = string.Empty;
+            OnPropertyChanged(nameof(ScopeLoadedNodeCount));
+            OnPropertyChanged(nameof(ScopeTotalNodeCount));
+            LoadMoreLeafCommand?.RaiseCanExecuteChanged();
+        }
+
+        private async Task LoadScopePageAsync(int generation, CancellationToken cancellationToken, bool append)
+        {
+            string bucketKey = scopeBucketKey ?? string.Empty;
+            string? clusterKey = scopeClusterKey;
+            int offset = append ? scopeLoadedNodeCount : 0;
+            var request = new VisualizerScopeRequest(bucketKey, clusterKey, LeafNodeCeiling, MaxLinks, offset);
+            VisualizerScopeDto scope;
+            try
+            {
+                scope = await engineService.GetVisualizerScopeAsync(request, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                if (generation == scopeGeneration)
+                {
+                    ScopeStatusText = $"Leaf scope load failed: {ex.Message}";
+                }
+                return;
+            }
+
+            if (generation != scopeGeneration || cancellationToken.IsCancellationRequested) return;
+            await dispatcherService.InvokeAsync(() =>
+            {
+                if (generation != scopeGeneration) return;
+                ApplyScopePage(scope, append);
+            });
+        }
+
+        private void ApplyScopePage(VisualizerScopeDto scope, bool append)
+        {
+            if (!append)
+            {
+                scopedNodes.Clear();
+                scopedNodeById.Clear();
+                scopedLinks.Clear();
+                scopedLinkKeys.Clear();
+                scopedNeighborNodes.Clear();
+                scopedNeighborById.Clear();
+                scopedNeighborLinks.Clear();
+                scopedNeighborLinkKeys.Clear();
+                scopeLoadedNodeCount = 0;
+            }
+
+            foreach (VisualizerNodeDto node in scope.Nodes)
+            {
+                if (scopedNodeById.ContainsKey(node.Id) || scopedNeighborById.ContainsKey(node.Id)) continue;
+                scopedNodes.Add(node);
+                scopedNodeById[node.Id] = node;
+            }
+            foreach (VisualizerLinkDto link in scope.Links)
+            {
+                var key = (link.AssertionId, link.SourceId, link.TargetId);
+                if (scopedLinkKeys.Add(key) && !scopedNeighborLinkKeys.Contains(key))
+                {
+                    scopedLinks.Add(link);
+                }
+            }
+
+            scopeLoadedNodeCount += scope.Nodes.Count;
+            scopeTotalNodeCount = scope.TotalNodeCount;
+            scopeTotalLinkCount = scope.TotalLinkCount;
+            IsScopeTruncated = scope.IsTruncated;
+            scopeLoaded = true;
+            ScopeStatusText = $"Showing {scopeLoadedNodeCount:N0} of {scope.TotalNodeCount:N0} nodes" +
+                              (scope.IsTruncated ? " (leaf ceiling reached; load more for the remainder)" : string.Empty);
+            OnPropertyChanged(nameof(ScopeLoadedNodeCount));
+            OnPropertyChanged(nameof(ScopeTotalNodeCount));
+            LoadMoreLeafCommand?.RaiseCanExecuteChanged();
+            ApplyFilters();
+        }
+
+        private async Task LoadMoreLeafAsync(CancellationToken cancellationToken)
+        {
+            if (!IsScopeTruncated || !IsScopeSourceActive) return;
+            int generation = scopeGeneration;
+            await LoadScopePageAsync(generation, cancellationToken, append: true);
+            if (generation == scopeGeneration)
+            {
+                FrameAllRequestId++;
+            }
+        }
+
         private void RebuildVisibleSubClusterSpheres()
         {
             VisibleSubClusterSpheres.Clear();
+            renderedSubClusterSphereCount = 0;
+            totalSubClusterSphereCount = 0;
+            OnPropertyChanged(nameof(SubClusterSphereStatus));
             if (Layout is null || ViewMode == TensorViewMode || SelectedClusterFocus.IsSubCluster) return;
 
             int primarySphereCount = Layout.Buckets.Count(bucket =>
@@ -1629,35 +2219,37 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 double.IsFinite(bucket.CenterX) && double.IsFinite(bucket.CenterY) &&
                 double.IsFinite(bucket.CenterZ));
             int maximumSubClusterSpheres = Math.Max(0, MaximumRenderedClusterSpheres - primarySphereCount);
-            if (maximumSubClusterSpheres == 0) return;
 
-            IEnumerable<VisualizerLayoutBucketDto> buckets = Layout.Buckets
-                .OrderBy(bucket => bucket.Key, StringComparer.Ordinal);
+            var bucketsByKey = Layout.Buckets
+                .Where(bucket => double.IsFinite(bucket.Radius) && bucket.Radius > 0.0)
+                .ToDictionary(bucket => bucket.Key, StringComparer.Ordinal);
+            IEnumerable<string> eligibleBucketKeys = bucketsByKey.Keys;
             if (!SelectedClusterFocus.IsOverview)
             {
-                buckets = buckets.Where(bucket => string.Equals(bucket.Key, SelectedClusterFocus.Key, StringComparison.Ordinal));
+                eligibleBucketKeys = eligibleBucketKeys.Where(key =>
+                    string.Equals(key, SelectedClusterFocus.Key, StringComparison.Ordinal));
             }
+            var eligible = eligibleBucketKeys.ToHashSet(StringComparer.Ordinal);
 
-            foreach (VisualizerLayoutBucketDto bucket in buckets)
+            // S6: the 64-sphere cap is filled by node count descending, then key ascending;
+            // every sub-cluster remains in AvailableClusterFocus regardless of rendering.
+            VisualizerClusterFocusOption[] candidates = AvailableClusterFocus
+                .Where(option => option.IsSubCluster && eligible.Contains(option.ParentBucketKey!))
+                .OrderByDescending(option => option.TotalNodeCount)
+                .ThenBy(option => option.ParentBucketKey, StringComparer.Ordinal)
+                .ThenBy(option => option.PersistedClusterKey, StringComparer.Ordinal)
+                .ToArray();
+            totalSubClusterSphereCount = candidates.Length;
+            VisualizerClusterFocusOption[] selected = candidates.Take(maximumSubClusterSpheres).ToArray();
+            renderedSubClusterSphereCount = selected.Length;
+            OnPropertyChanged(nameof(SubClusterSphereStatus));
+
+            const int SpheresPerRing = 12;
+            foreach (IGrouping<string?, VisualizerClusterFocusOption> parentGroup in selected.GroupBy(option => option.ParentBucketKey))
             {
-                if (VisibleSubClusterSpheres.Count >= maximumSubClusterSpheres ||
-                    !double.IsFinite(bucket.Radius) || bucket.Radius <= 0.0)
-                {
-                    continue;
-                }
-
-                int parentCount = allNodes.Count(node =>
-                    string.Equals(node.LayoutBucketKey, bucket.Key, StringComparison.Ordinal));
-                if (parentCount <= 2500) continue;
-
-                VisualizerClusterFocusOption[] clusters = AvailableClusterFocus
-                    .Where(option => option.IsSubCluster &&
-                                     string.Equals(option.ParentBucketKey, bucket.Key, StringComparison.Ordinal))
-                    .OrderBy(option => option.PersistedClusterKey, StringComparer.Ordinal)
-                    .ToArray();
-                const int SpheresPerRing = 12;
-                for (int index = 0; index < clusters.Length &&
-                     VisibleSubClusterSpheres.Count < maximumSubClusterSpheres; index++)
+                VisualizerLayoutBucketDto bucket = bucketsByKey[parentGroup.Key!];
+                VisualizerClusterFocusOption[] clusters = parentGroup.ToArray();
+                for (int index = 0; index < clusters.Length; index++)
                 {
                     VisualizerClusterFocusOption cluster = clusters[index];
                     int ring = index / SpheresPerRing;
@@ -1671,7 +2263,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                         cluster.Key,
                         bucket.Key,
                         cluster.PersistedClusterKey!,
-                        cluster.LoadedNodeCount,
+                        cluster.TotalNodeCount,
                         bucket.CenterX + Math.Cos(angle) * offsetRadius,
                         bucket.CenterY + verticalOffset,
                         bucket.CenterZ + Math.Sin(angle) * offsetRadius,
@@ -1807,7 +2399,27 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
 
             if (!IsClusterFocused)
             {
-                ClusterFocusStatus = $"Overview: {VisibleNodes.Count:N0} node(s) from the current snapshot (snapshot cap {MaxNodes:N0}).";
+                if (IsSphereFirstOverview)
+                {
+                    int sphereCount = Layout?.Buckets.Count ?? 0;
+                    string sphereStatus = SubClusterSphereStatus;
+                    ClusterFocusStatus = $"Overview: {sphereCount:N0} sphere(s) showing {(visualizerOverview?.TotalNodeCount ?? allNodes.Count):N0} nodes in full store (nodes hidden until a leaf sphere is selected)." +
+                                         (sphereStatus.Length == 0 ? string.Empty : " " + sphereStatus);
+                }
+                else
+                {
+                    ClusterFocusStatus = $"Overview: {VisibleNodes.Count:N0} node(s) from the current snapshot (snapshot cap {MaxNodes:N0}).";
+                }
+                return;
+            }
+
+            if (IsPrimaryWithSubClustersFocused)
+            {
+                int subClusterCount = AvailableClusterFocus.Count(option => option.IsSubCluster &&
+                    string.Equals(option.ParentBucketKey, SelectedClusterFocus.Key, StringComparison.Ordinal));
+                string sphereStatus = SubClusterSphereStatus;
+                ClusterFocusStatus = $"Focused {SelectedClusterFocus.DisplayName}: {subClusterCount:N0} sub-cluster sphere(s) (nodes hidden until a leaf is selected)." +
+                                     (sphereStatus.Length == 0 ? string.Empty : " " + sphereStatus);
                 return;
             }
 
@@ -1820,8 +2432,12 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             string neighborText = inspectedNeighborCount == 0
                 ? string.Empty
                 : $"; {inspectedNeighborCount:N0} inspected cross-cluster neighbor(s)";
+            int revealCap = EffectiveRevealCap;
+            string scopeText = scopeLoaded
+                ? $" Showing {scopeLoadedNodeCount:N0} of {scopeTotalNodeCount:N0} nodes."
+                : string.Empty;
             ClusterFocusStatus = $"Focused {SelectedClusterFocus.DisplayName}: showing {VisibleNodes.Count:N0} loaded node(s) " +
-                                 $"(budget {ClusterNodeBudget:N0}; snapshot cap {MaxNodes:N0}{neighborText}).";
+                                 $"(budget {revealCap:N0}; snapshot cap {MaxNodes:N0}{neighborText}).{scopeText}";
         }
 
         private async Task LoadTensorProjectionAsync(CancellationToken cancellationToken)

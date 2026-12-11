@@ -34,7 +34,7 @@ namespace TrainingMeasure
             {
                 var parameters = new LoraParameters(model.Weights.Config, rank: 16, alpha: 16.0);
                 parameters.Initialize(new Random(20261204), zeroB: true, scale: 0.02);
-                var training = new TrainingModel(model.Weights, checkpointed: true);
+                var training = new TrainingModel(model.Weights, checkpointed: true, fast: true);
                 var targets = new int[length];
                 for (int i = 0; i + 1 < length; i++) targets[i] = tokens[i + 1];
                 targets[length - 1] = -1;

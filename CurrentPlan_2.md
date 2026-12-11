@@ -2,14 +2,14 @@
 
 This file records **future work only**. Completed work, including the accepted decision checklist and the Step 9 trust path, is in `CurrentPlan.md`.
 
-The implementation and short-running automated verification are complete through Pass 63. What remains is long-running real-model execution, full-scale Visualizer work, one import cleanup, manual UI/transport verification, the HardInspector follow-up enhancements, and an optional fenced-code formatting follow-up. No active item is blocked by an unresolved design decision; the planned and proposed tracks have accepted designs.
+The implementation and short-running automated verification are complete through Pass 67. What remains is long-running real-model execution, full-scale Visualizer work, one import cleanup, manual UI/transport verification, the HardInspector follow-up enhancements, and an optional fenced-code formatting follow-up. No active item is blocked by an unresolved design decision; the planned and proposed tracks have accepted designs.
 
 ## Current verification baseline
 
-- Default smoke suite: **576 passed, 0 failed**.
-- `--scale-gate`: **550 passed, 0 failed** (not re-run in Passes 52-60).
+- Default smoke suite: **579 passed, 0 failed**.
+- `--scale-gate`: **581 passed, 0 failed** (re-run in Pass 66).
 - Standalone runners: `OPEN-LRD.ModelFormats.Tests` **26 passed**, `tools/ModelInspector.Tests` **25 passed**, `tools/HardInspector.Tests` **15 passed**.
-- Desktop and Desktop.Tests compile on WSL; their STA runners execute on Windows.
+- Desktop.Tests: **91 passed, 0 failed** via the Windows `dotnet.exe` runner (Pass 66); Desktop/Desktop.Tests also compile on WSL.
 - Re-measure and use the printed count. Do not hard-code an older suite count.
 
 ## Remaining work
@@ -19,12 +19,12 @@ The implementation and short-running automated verification are complete through
 | Step 2 / C9-A gate | Complete; gate FAIL (Pass 61) | 200-item run: overall delta 1.0 pp, but `number` delta 6.0 pp exceeds the 2 pp per-type limit. Recorded in `Benchmark.md`. |
 | Step 2 / C9-B category report | Complete (Pass 62) | 200-item run: math 14/77 baseline and template, word 20/111, 0 tool calls/errors; physics deferred. Recorded in `Benchmark.md`. |
 | Step 3 / C12 | Complete (Pass 63) | Framed 200-item rerun: 65 correct / 135 incorrect; all moved in the expected direction; 0 path changes; exact persistence. Full main-store copy remains optional. |
-| Step 4 / C10 | Tooling done; executions pending | Run the 500-item sampling pilot, LR sweep, real 512/2048 step measurements, full training run, and held-out/C9-A evaluation. |
+| Step 4 / C10 | Fast training path done (Pass 64); executions pending | 512-token training step is now 474 s; run the 500-item sampling pilot, LR sweep, 512/2048 measurements, full training, and evaluation. |
 | Step 6 / GCIDE residual | Import and verification done | Clean up or explicitly accept the 8,058 recorded legacy webfont entity fallbacks. |
 | Step 8 / Visualizer scale | Four modes done; scale work open | Full-token layer attribution beyond 64 seeds, live similarity beyond eight seeds, broader tensor-to-cluster attribution, landmarks outside the loaded snapshot, and real-model/full-store performance. |
 | Step 9 / trust path | Code and automated tests done | Manual live OpenCode gateway + Windows UI run: read/stage/edit/trust, operator fallback, audit file, and fail-closed behavior when the gateway is unavailable. |
 | HardInspector + shared formats | Shared library, reader migration, initial deep scan (Pass 52), safetensors deep stats (Pass 54) | Add deferred IQ/TQ/MXFP4 decoders and a warm-up-discarded deep-scan benchmark in `Benchmark.md`. See `HardInspector.md` H1-H18. |
-| Sphere-first Visualizer + collision layout | Not started | Accepted S1-S8: full-store overview spheres, on-demand leaf scopes, 64-sphere cap, deterministic collision solver. See `HardInspector.md`. |
+| Sphere-first Visualizer + collision layout | Complete (Pass 66) | S1-S8 implemented: full-store overview spheres, on-demand leaf scopes with 25,000 ceiling and Load more, 64-sphere cap by count/key, deterministic spatial-hash collision solver with diagnostics. Real-model/full-store frame-target acceptance remains under Step 8/M12. |
 | Phi chat/code behavior correction | Comparison done (Pass 59) | No unwanted markers; DPO not triggered. Fenced-code compliance remains a separate residual. See `BehaviorCorrection.md`. |
 | AdditionalTools Part II / coding tools | Done (Passes 56, 58, 59) | Read-only tools including directory/file info, approved EDIT/CREATE, write audit, and Desktop controls are implemented. Policy-file and shell follow-ups are not scheduled. |
 | AdditionalTools Part III / RC scratchpad | Done (Pass 57) | Per-run store, next-turn snapshot, filtered enablement, Desktop/prompt wiring, and tests are implemented. |
@@ -62,7 +62,7 @@ C10 code and tooling are complete: data manifest, fp64 reference backward, gradi
 1. Run `tools/TrainingSamples` on the 500-item pilot and record the acceptance rate. If acceptance is below 10%, apply and record the approved fallback.
 2. Run `tools/Trainer --lr-sweep` over `{1e-4, 3e-4, 1e-3}` and choose the learning rate by validation loss.
 3. Complete real 512 and 2048 step measurements with `tools/TrainingMeasure`; record time, peak memory, and step delta in `Benchmark.md`.
-4. Run the full training job with the accepted settings: sequence 512, batch 1, gradient accumulation 8, AdamW wd 0.01, and the chosen learning rate. Record commit/file hashes, adapter hash, and per-step/per-epoch logs.
+4. Run the full training job with the accepted settings: sequence 512, batch 1, gradient accumulation 8, AdamW wd 0.01, and the chosen learning rate. Use the Pass 64 fast training path. Record commit/file hashes, adapter hash, and per-step/per-epoch logs.
 5. Run `tools/TrainingEval` for held-out loss and C9-A accuracy before/after the adapter on the 200-item holdout. If rank 16 does not improve over the base, run ranks 32 and 8 with the same data and schedule.
 6. Record all results in `Benchmark.md`; adapter evaluation uses single-token forward because `Decoder.Prefill*` refuses an attached adapter.
 
@@ -125,7 +125,7 @@ Verification: builds for `OPEN-LRD.ModelFormats`, the solution, `ModelInspector`
 
 ## Sphere-first Visualizer and collision-free layout
 
-Source: `HardInspector.md` (accepted 2026-12-05). Status: not started. This extends the Step 8 Visualizer work and depends on the same `OPEN-LRD.ModelFormats` architecture roles.
+Source: `HardInspector.md` (accepted 2026-12-05). Status: **complete (Pass 66, 2026-12-11)**. Implemented: spatial-hash collision solver with capacity pre-check and diagnostics (`NodeCollisionSolver`, S7/S8); cached `VisualizerGraphIndex` plus `BuildVisualizerOverviewAsync`/`GetVisualizerScopeAsync`/`GetVisualizerNeighborsAsync` service APIs with epoch/`StateChanged` invalidation and stale-load cancellation; sphere-first VM navigation (solid spheres, translucent-plus-wire focused sphere, leaf scopes with the 25,000 default ceiling and Load more, on-demand 32-bound neighbor hops, 64-sphere cap by count desc/key asc with every sub-cluster in the focus list). Verification: smoke 579, `--scale-gate` 581, Desktop.Tests 91 passed; Release `--layout-bench` recorded in `Benchmark.md`. Remaining under this heading is only the Step 8/M12 reference-machine frame-target acceptance (overview ≤33 ms, zoom ≤500 ms) on real-model/full-store data.
 
 - **S1-S2:** sphere-first overview; focused spheres use a translucent shell plus wire outline.
 - **S3-S4:** reveal all nodes in a selected leaf with a configurable safety ceiling (default 25,000) and `Showing N of M`; replace the 5,000-node snapshot cap for overview/leaf with a lightweight full-store index and on-demand scope loading.
@@ -166,7 +166,7 @@ Tests: Phi framing, code template, stop sequences, DPO finite-difference/gradien
 2. Step 8 full-scale Visualizer work.
 3. Step 6 residual entity cleanup.
 4. Step 9 manual live trust-path run when the gateway and Windows UI are available.
-5. HardInspector deferred decoders/benchmark and the sphere-first Visualizer/collision layout (the shared-format migration, initial HardInspector, and safetensors deep stats are complete).
+5. HardInspector deferred decoders/benchmark (the shared-format migration, initial HardInspector, safetensors deep stats, and the sphere-first Visualizer/collision layout are complete).
 6. Optional code-format follow-up for fenced Python blocks; the live comparison is complete and DPO is not triggered.
 
 C9/C10 runs should not overlap with each other or with a store-mutating import. Step 9 must not make remote calls during a C9/RC benchmark.
@@ -227,7 +227,7 @@ Limits: 32 entries/run, 1,000 characters/entry, 4,000-character snapshot, 32 `St
 | M12 follow-up | Visualizer full-scale acceptance | Full-store/real-model performance and the listed attribution/similarity/landmark limits are measured |
 | M13 follow-up | Manual trust-path verification | The live OpenCode/Windows UI checklist above is completed and recorded |
 | H1-H18 / HardInspector | Shared formats and integrity scanner | Shared library, migration, GGUF/A12/safetensors deep scans, deterministic report/exit-code tests, and ModelFormats/ModelInspector/HardInspector runners are complete; deferred decoders and the deep-scan benchmark remain |
-| S1-S8 | Sphere-first Visualizer | Full-store overview/scope loading, leaf reveal, 64-sphere cap, deterministic collision layout, and scoped API tests pass |
+| S1-S8 | Sphere-first Visualizer | Complete in Pass 66: full-store overview/scope loading, leaf reveal with ceiling + Load more, 64-sphere cap, deterministic spatial-hash collision layout with diagnostics, and scoped API/VM tests pass (smoke 579, scale-gate 581, Desktop.Tests 91) |
 | BC Phase 1 | Phi chat/code behavior correction | Phi framing, explicit Chat/Code template, default code stops, and live comparison are complete; no boilerplate markers, fenced-code residual remains |
 | BC Phase 3 (conditional) | DPO behavior correction | Not triggered: the live comparison showed no remaining boilerplate marker leak |
 | AT-II Phase 1 | Read-only coding tools | Complete in Pass 56: workspace policy/path safety, READ/GREP/GLOB, audit, prompt/Desktop enablement, allowlist pins, and tests pass |
@@ -240,7 +240,7 @@ Limits: 32 entries/run, 1,000 characters/entry, 4,000-character snapshot, 32 `St
 - **C9 statistical power.** The 200-item set gives roughly a ±6 to ±7 point Wilson half-width; the 2-point gate is descriptive, so rely on McNemar for significance. C9-B cells are thin and remain non-gating.
 - **Physics template vs available data.** Do not claim a physics capability until sim-authored items with `{sim_config}` and expected values exist.
 - **C12 topology.** The direct problem-to-answer pair gives one path per session, so path-change counts stay zero; report the direction of edge weight and path confidence instead.
-- **C10 time and memory.** Real 512/2048 measurements and the full run are multi-hour/overnight work. Keep the int8 base and dequantize one layer at a time; do not start training unless the gradient check still passes on the same code version.
+- **C10 time and memory.** The Pass 64 fast path brings a 512-token training step to 474 s (1.36 GB step delta) versus the earlier multi-hour reference estimate. Sampling and evaluation remain long; keep the int8 base and do not start the full run unless the fast/reference smoke test and gradient check pass on the same code version.
 - **Visualizer scale.** Keep `ClusterNodeBudget` bounded, reuse persisted partitions, and measure on the reference machine; do not add an FPS gate.
 - **Trust-path privacy and credentials.** Model IDs and verdicts may be audited; prompts may leave the machine. Keys and authorization headers must never appear in prompts, logs, audit records, manifests, graph data, or tool results.
 - **HardInspector memory and time.** Deep scans stream and sample; enforce `--max-tensor-bytes`, cancellation, and file-derived allocation caps. Record warm-up-discarded Release timings.

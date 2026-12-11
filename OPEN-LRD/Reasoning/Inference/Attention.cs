@@ -560,30 +560,24 @@ namespace OPEN_LRD.Reasoning.Inference
             int rowBase = g * cfg.MaxSeq;   // row index of (kvHead g, position 0) inside the layer arrays
             ReadOnlySpan<float> qh = qBuf.AsSpan(g * group * hd, group * hd);
             Span<float> sc = scores.AsSpan(slot * group * Chunk, group * Chunk);
-            Span<float> kb = kbuf.AsSpan(slot * hd, hd);
-            Span<float> vb = vbuf.AsSpan(slot * hd, hd);
 
-            // Scores: each key row is read once and dotted with all group queries.
+            // Scores: each key row is read once and dotted with all group queries. Int8 rows are widened
+            // directly in registers, so no per-row float staging buffer is written and re-read.
             for (int t = t0; t < t1; t++)
             {
-                ReadOnlySpan<float> kr;
                 float f = curScale;
+                ref float qref = ref MemoryMarshal.GetReference(qh);
                 if (curInt8)
                 {
-                    Convert(cache.Keys8(curLayer).AsSpan((rowBase + t) * hd, hd), kb);
-                    kr = kb;
+                    ref sbyte kref = ref MemoryMarshal.GetReference(cache.Keys8(curLayer).AsSpan((rowBase + t) * hd, hd));
                     f *= cache.KeyScale(curLayer)[rowBase + t];
+                    for (int qi = 0; qi < group; qi++)
+                        sc[qi * Chunk + (t - t0)] = DotInt8Ref(ref kref, ref Unsafe.Add(ref qref, qi * hd), hd) * f;
+                    continue;
                 }
-                else
-                {
-                    kr = cache.KeysF(curLayer).AsSpan((rowBase + t) * hd, hd);
-                }
-                ref float kref = ref MemoryMarshal.GetReference(kr);
-                ref float qref = ref MemoryMarshal.GetReference(qh);
+                ref float kfp = ref MemoryMarshal.GetReference(cache.KeysF(curLayer).AsSpan((rowBase + t) * hd, hd));
                 for (int qi = 0; qi < group; qi++)
-                {
-                    sc[qi * Chunk + (t - t0)] = DotRef(ref Unsafe.Add(ref qref, qi * hd), ref kref, hd) * f;
-                }
+                    sc[qi * Chunk + (t - t0)] = DotRef(ref Unsafe.Add(ref qref, qi * hd), ref kfp, hd) * f;
             }
 
             // Chunk max, exponentials, and sum per query.
@@ -606,27 +600,20 @@ namespace OPEN_LRD.Reasoning.Inference
             // Values: each value row is read once and applied to all group queries.
             Span<float> acc = accs.AsSpan(slot * group * hd, group * hd);
             acc.Clear();
+            ref float aref = ref MemoryMarshal.GetReference(acc);
             for (int t = t0; t < t1; t++)
             {
-                ReadOnlySpan<float> vr;
-                float wScale = 1f;
                 if (curInt8)
                 {
-                    Convert(cache.Vals8(curLayer).AsSpan((rowBase + t) * hd, hd), vb);
-                    vr = vb;
-                    wScale = cache.ValScale(curLayer)[rowBase + t];
+                    ref sbyte vref8 = ref MemoryMarshal.GetReference(cache.Vals8(curLayer).AsSpan((rowBase + t) * hd, hd));
+                    float wScale = cache.ValScale(curLayer)[rowBase + t];
+                    for (int qi = 0; qi < group; qi++)
+                        AxpyInt8Ref(ref Unsafe.Add(ref aref, qi * hd), sc[qi * Chunk + (t - t0)] * wScale, ref vref8, hd);
+                    continue;
                 }
-                else
-                {
-                    vr = cache.ValsF(curLayer).AsSpan((rowBase + t) * hd, hd);
-                }
-                ref float vref = ref MemoryMarshal.GetReference(vr);
-                ref float aref = ref MemoryMarshal.GetReference(acc);
+                ref float vref = ref MemoryMarshal.GetReference(cache.ValsF(curLayer).AsSpan((rowBase + t) * hd, hd));
                 for (int qi = 0; qi < group; qi++)
-                {
-                    float w = sc[qi * Chunk + (t - t0)] * wScale;
-                    AxpyRef(ref Unsafe.Add(ref aref, qi * hd), w, ref vref, hd);
-                }
+                    AxpyRef(ref Unsafe.Add(ref aref, qi * hd), sc[qi * Chunk + (t - t0)], ref vref, hd);
             }
         }
 
@@ -635,6 +622,14 @@ namespace OPEN_LRD.Reasoning.Inference
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static float DotRef(ref float a, ref float b, int n)
         {
+            if (Avx512F.IsSupported)
+            {
+                Vector512<float> acc512 = Vector512<float>.Zero;
+                for (int d = 0; d < n; d += 16)
+                    acc512 = Avx512F.FusedMultiplyAdd(Vector512.LoadUnsafe(ref a, (nuint)d),
+                        Vector512.LoadUnsafe(ref b, (nuint)d), acc512);
+                return Vector512.Sum(acc512);
+            }
             Vector256<float> acc = Vector256<float>.Zero;
             for (int d = 0; d < n; d += 8)
                 acc = Fma.MultiplyAdd(Vector256.LoadUnsafe(ref a, (nuint)d), Vector256.LoadUnsafe(ref b, (nuint)d), acc);
@@ -647,6 +642,17 @@ namespace OPEN_LRD.Reasoning.Inference
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void AxpyRef(ref float acc, float w, ref float v, int n)
         {
+            if (Avx512F.IsSupported)
+            {
+                Vector512<float> wv512 = Vector512.Create(w);
+                for (int d = 0; d < n; d += 16)
+                {
+                    Vector512<float> r = Avx512F.FusedMultiplyAdd(wv512, Vector512.LoadUnsafe(ref v, (nuint)d),
+                        Vector512.LoadUnsafe(ref acc, (nuint)d));
+                    r.StoreUnsafe(ref acc, (nuint)d);
+                }
+                return;
+            }
             Vector256<float> wv = Vector256.Create(w);
             for (int d = 0; d < n; d += 8)
             {
@@ -656,10 +662,65 @@ namespace OPEN_LRD.Reasoning.Inference
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float DotInt8Ref(ref sbyte k, ref float q, int n)
+        {
+            if (Avx512F.IsSupported)
+            {
+                ref byte kb = ref Unsafe.As<sbyte, byte>(ref k);
+                Vector512<float> acc = Vector512<float>.Zero;
+                for (int d = 0; d < n; d += 16)
+                    acc = Avx512F.FusedMultiplyAdd(Kernels.WidenInt8x16(ref Unsafe.Add(ref kb, (nuint)d)),
+                        Vector512.LoadUnsafe(ref q, (nuint)d), acc);
+                return Vector512.Sum(acc);
+            }
+            Vector256<float> acc256 = Vector256<float>.Zero;
+            for (int d = 0; d < n; d += 8)
+                acc256 = Fma.MultiplyAdd(Kernels.WidenInt8(ref Unsafe.Add(ref Unsafe.As<sbyte, byte>(ref k), (nuint)d)),
+                    Vector256.LoadUnsafe(ref q, (nuint)d), acc256);
+            Vector128<float> s = Sse.Add(acc256.GetLower(), acc256.GetUpper());
+            s = Sse.Add(s, Sse.MoveHighToLow(s, s));
+            s = Sse.Add(s, Sse.Shuffle(s, s, 0x55));
+            return s.ToScalar();
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void AxpyInt8Ref(ref float acc, float w, ref sbyte v, int n)
+        {
+            if (Avx512F.IsSupported)
+            {
+                ref byte vb = ref Unsafe.As<sbyte, byte>(ref v);
+                Vector512<float> wv = Vector512.Create(w);
+                for (int d = 0; d < n; d += 16)
+                {
+                    Vector512<float> r = Avx512F.FusedMultiplyAdd(wv, Kernels.WidenInt8x16(ref Unsafe.Add(ref vb, (nuint)d)),
+                        Vector512.LoadUnsafe(ref acc, (nuint)d));
+                    r.StoreUnsafe(ref acc, (nuint)d);
+                }
+                return;
+            }
+            Vector256<float> wv256 = Vector256.Create(w);
+            ref byte v8 = ref Unsafe.As<sbyte, byte>(ref v);
+            for (int d = 0; d < n; d += 8)
+            {
+                Vector256<float> r = Fma.MultiplyAdd(wv256, Kernels.WidenInt8(ref Unsafe.Add(ref v8, (nuint)d)),
+                    Vector256.LoadUnsafe(ref acc, (nuint)d));
+                r.StoreUnsafe(ref acc, (nuint)d);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static float DotAvx2(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
         {
             ref float ar = ref MemoryMarshal.GetReference(a);
             ref float br = ref MemoryMarshal.GetReference(b);
+            if (Avx512F.IsSupported)
+            {
+                Vector512<float> acc512 = Vector512<float>.Zero;
+                for (int d = 0; d < a.Length; d += 16)
+                    acc512 = Avx512F.FusedMultiplyAdd(Vector512.LoadUnsafe(ref ar, (nuint)d),
+                        Vector512.LoadUnsafe(ref br, (nuint)d), acc512);
+                return Vector512.Sum(acc512);
+            }
             Vector256<float> acc = Vector256<float>.Zero;
             for (int d = 0; d < a.Length; d += 8)
                 acc = Fma.MultiplyAdd(Vector256.LoadUnsafe(ref ar, (nuint)d), Vector256.LoadUnsafe(ref br, (nuint)d), acc);
@@ -674,6 +735,17 @@ namespace OPEN_LRD.Reasoning.Inference
         {
             ref float ar = ref MemoryMarshal.GetReference(acc);
             ref float vr = ref MemoryMarshal.GetReference(v);
+            if (Avx512F.IsSupported)
+            {
+                Vector512<float> wv512 = Vector512.Create(w);
+                for (int d = 0; d < acc.Length; d += 16)
+                {
+                    Vector512<float> r = Avx512F.FusedMultiplyAdd(wv512, Vector512.LoadUnsafe(ref vr, (nuint)d),
+                        Vector512.LoadUnsafe(ref ar, (nuint)d));
+                    r.StoreUnsafe(ref ar, (nuint)d);
+                }
+                return;
+            }
             Vector256<float> wv = Vector256.Create(w);
             for (int d = 0; d < acc.Length; d += 8)
             {
@@ -689,6 +761,13 @@ namespace OPEN_LRD.Reasoning.Inference
             ref sbyte sr = ref MemoryMarshal.GetReference(src);
             ref float dr = ref MemoryMarshal.GetReference(dst);
             int n = src.Length;
+            if (Avx512F.IsSupported)
+            {
+                ref byte srb = ref Unsafe.As<sbyte, byte>(ref sr);
+                for (int d = 0; d < n; d += 16)
+                    Kernels.WidenInt8x16(ref Unsafe.Add(ref srb, (nuint)d)).StoreUnsafe(ref dr, (nuint)d);
+                return;
+            }
             for (int d = 0; d < n; d += 16)
             {
                 Vector128<sbyte> v = Vector128.LoadUnsafe(ref sr, (nuint)d);

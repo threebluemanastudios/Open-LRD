@@ -1526,3 +1526,60 @@ Release command:
 | L1, `step`/ln 2 ranking on | 200 | 65 | 135 | 200 | 65/65 | 135/135 | 0 | exact after export/reopen |
 
 This supersedes the provisional 2026-12-06 run. Framing raised the scored-correct count from 7 to 65; all feedback moved in the expected direction, with zero path changes and exact confidence/LinkCost/path-score persistence. Raw reports are in untracked `.Storage/c12-direction-rerun/`.
+
+
+## C10 fast training kernels (2026-12-08)
+
+The C10 training path now has an opt-in AVX2 fp32 kernel path (`TrainingModel(..., fast: true)`) used by `tools/Trainer` and `tools/TrainingMeasure`. It reuses the inference int8 group-scale dot kernel for forward matvecs, adds an AVX2 transpose matvec for embedding/weight gradients, and uses the same fast path for the LM head and embedding gradient. The fp64 reference path remains the default for the gradient-check tests; a new smoke test compares fast vs reference loss, logits, and gradients.
+
+Release measurements on the real `Phi-4-mini-reasoning-g32.a12` (payload `667c38ca...`), rank 16, no warm-up, single process:
+
+| Length | Before step | Before tok/s | Fast step | Fast tok/s | Throughput gain |
+|---:|---:|---:|---:|---:|---:|
+| 16 | 96.147 s | 0.166 | 10.452 s | 1.531 | **+823%** |
+| 32 | 187.037 s | 0.171 | 19.518 s | 1.639 | **+858%** |
+| 128 | not measured | — | 87.563 s | 1.462 | — |
+| 256 | not measured | — | 192.899 s | 1.327 | — |
+| 512 | not measured | — | 474.033 s | 1.080 | — |
+
+At 512 tokens the fast step is 7 min 54 s (128.629 s forward) with peak working set 7,227.5 MB and a 1,357.6 MB step delta. The earlier fp64 reference path was estimated at roughly 6.7 hours per 512-token step. Losses at 16 and 32 tokens match the reference within ~3e-6 (18.552672 vs 18.552675; 16.956874 vs 16.956876); the new smoke test is **577 passed**.
+
+This is a training-throughput result. Single-stream decode remains bandwidth-bound: the C6 16k int8 gate measured **4.14 tok/s** (matvec 169 ms, attention 69 ms), and the int8 weights plus scales are already close to the measured memory-bandwidth ceiling. An 80% decode gain would require reducing bytes read (for example lower-bit weights), not another kernel tweak.
+
+
+## Inference AVX-512 and fused int8 attention (2026-12-08)
+
+Release C6 measurement on the real `Phi-4-mini-reasoning-g32.a12` (payload `667c38ca...`), int8 weights/KV, 16 logical processors, two warm-up runs discarded. `C6_POS` was added so the same gate can be sampled at shorter contexts.
+
+| Position | Before tok/s | After tok/s | Matvec after | Attention after |
+|---:|---:|---:|---:|---:|
+| 1024 | not measured | **5.35** | 174.4 ms | 9.4 ms |
+| 4096 | not measured | **4.74** | 183.1 ms | 25.1 ms |
+| 15344 | 4.14 | **4.38** | 169.5 ms | 54.0 ms |
+
+At 16k the median improved from 4.14 to 4.38 tok/s (~+6%) and attention dropped from ~69 ms to ~54 ms per token (~22%). Matvec stayed at ~169 ms and remains the ceiling. A separate 8-block trial reached 4.59 tok/s once but was unstable when the machine was warm; the default remains one block per logical processor, with `C6_BLOCKS` available for experiments.
+
+Changes:
+
+- AVX-512 16-wide int8 widening and FMA in `Kernels.DotRowAvx2` / `DotRowAvx2Group4`, with AVX2 fallback.
+- AVX-512 dot, AXPY, and int8 widening in the attention helpers.
+- Int8 K/V rows are widened directly in registers during attention score/value passes; the per-row float staging buffers are no longer written and re-read.
+- `MatVecEngine.DefaultBlocks` centralizes the inference block count; tools and `RCBench` use it.
+- `C6_POS` lets the C6 gate measure 1k/4k/16k without changing the gate defaults.
+
+Smoke suite: **577 passed, 0 failed**.
+
+Single-stream decode is still bandwidth-bound. The int8 weights plus group scales are ~4.3 GB per token; at ~169 ms matvec time the engine streams ~25 GB/s against a measured 26–29 GB/s ceiling. At 1k positions the measured ceiling is about 5.3–5.4 tok/s. A larger gain requires reducing bytes per token (lower-bit weights or sparse/pruned weights), not more attention or matvec tuning.
+
+## Sphere-first layout collision solver (2026-12-11)
+
+Release `--layout-bench` (`OPEN-LRD.SmokeTests`, single-bucket seeded graph with chain links, warm-up pass discarded) on the WSL development machine. This replaces the ≤256-node quadratic spacing guard with the deterministic spatial-hash solver (S7); link clearance remains bounded to ≤256-node graphs (S8).
+
+| Nodes (single bucket) | Per call | Alloc/call | Residual overlap pairs | Worst ratio | Collision iterations |
+|---:|---:|---:|---:|---:|---:|
+| 500 | 26.93 ms | 0.46 MB | 2 | 6.2e-09 | 21 |
+| 10,000 | 308.82 ms | 9.07 MB | 2 | 1.5e-09 | 32 |
+
+Residuals are at double-precision noise level (bounded, not exactly zero); repeated calculations are bit-identical. These are layout-calculation timings on the development machine, not the Step 8/M12 reference-machine visualizer frame targets (overview ≤33 ms, zoom reveal ≤500 ms), which remain open for real-model/full-store acceptance.
+
+Pass 67 (2026-12-11) pooled the solver's spatial hash across passes (clear-and-refill instead of reallocating the dictionary and cell lists per pass): identical diagnostics and iterations, allocation 41.97 → 9.07 MB/call @10k and 1.55 → 0.46 MB/call @500, time 337.95 → 308.82 ms @10k. Table above shows post-pooling values.

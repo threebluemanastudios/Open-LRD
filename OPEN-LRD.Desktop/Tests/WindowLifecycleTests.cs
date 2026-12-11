@@ -31,6 +31,7 @@ namespace OPEN_LRD.Desktop.Tests
             int batchCount = 0;
             int sliderCount = 0;
             bool hasClusterNodeBudgetSlider = false;
+            bool hasLeafNodeCeilingSlider = false;
             bool hasWeightThresholdSlider = false;
             bool hasTopKNeighborsSlider = false;
             bool primaryLayoutSphereFocused = false;
@@ -89,6 +90,8 @@ namespace OPEN_LRD.Desktop.Tests
                                 },
                                 0.0, 0.0, 0.0)));
                         var visVm = new VisualizerViewModel(engine, dialog, dispatcher, nav);
+                        // Legacy snapshot-mode window assertions (default overlay hidden, node batches).
+                        visVm.ShowClusterSpheres = false;
                         visVm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
                         createdVisViewModel = visVm;
                         createdVisWindow = new VisualizerWindow(visVm);
@@ -196,6 +199,7 @@ namespace OPEN_LRD.Desktop.Tests
                         CollectLogicalDescendants(createdVisWindow, sliders);
                         sliderCount = sliders.Count;
                         hasClusterNodeBudgetSlider = sliders.Any(slider => slider.Minimum == 500 && slider.Maximum == 15000);
+                        hasLeafNodeCeilingSlider = sliders.Any(slider => slider.Minimum == 1000 && slider.Maximum == 100000);
                         hasWeightThresholdSlider = sliders.Any(slider => slider.Minimum == 0.0 && slider.Maximum == 1.0);
                         hasTopKNeighborsSlider = sliders.Any(slider => slider.Minimum == 1 && slider.Maximum == 32);
                     }
@@ -218,8 +222,9 @@ namespace OPEN_LRD.Desktop.Tests
             }
 
             TestHarness.Assert(batchCount > 0, $"Graph3DControl should build 3D geometry batches for visible nodes and links (actual: {batchCount}).");
-            TestHarness.AssertEqual(6, sliderCount, "VisualizerWindow should expose MovementSpeed, RotationSpeed, MeshScale, MinWeightThreshold, TopKNeighbors, and ClusterNodeBudget sliders.");
+            TestHarness.AssertEqual(7, sliderCount, "VisualizerWindow should expose MovementSpeed, RotationSpeed, MeshScale, MinWeightThreshold, TopKNeighbors, ClusterNodeBudget, and LeafNodeCeiling sliders.");
             TestHarness.Assert(hasClusterNodeBudgetSlider, "ClusterNodeBudget should use the planned range [500, 15,000].");
+            TestHarness.Assert(hasLeafNodeCeilingSlider, "LeafNodeCeiling should use the sphere-first range [1,000, 100,000].");
             TestHarness.Assert(hasWeightThresholdSlider, "MinWeightThreshold should use the planned range [0, 1].");
             TestHarness.Assert(hasTopKNeighborsSlider, "TopKNeighbors should use the planned range [1, 32].");
             TestHarness.Assert(primaryLayoutSphereFocused,

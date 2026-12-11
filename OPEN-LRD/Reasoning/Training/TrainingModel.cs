@@ -16,17 +16,20 @@ namespace OPEN_LRD.Reasoning.Training
         private readonly double[] cos;
         private readonly double[] sin;
         private readonly bool checkpointed;
+        private readonly bool fast;
         private Cache? cache;
 
         /// <summary>Creates a model over frozen int8 weights.</summary>
         /// <param name="weights">Int8 weights.</param>
         /// <param name="checkpointed">When true, do not retain per-layer activations between forward and backward.</param>
-        public TrainingModel(DecoderWeights weights, bool checkpointed = false)
+        /// <param name="fast">Use AVX2 fp32 kernels for the large matvecs and embedding-gradient path.</param>
+        public TrainingModel(DecoderWeights weights, bool checkpointed = false, bool fast = false)
         {
             this.weights = weights ?? throw new ArgumentNullException(nameof(weights));
             weights.Config.Validate();
             config = weights.Config;
             this.checkpointed = checkpointed;
+            this.fast = fast;
             int pairs = config.EffectiveRotaryDims / 2;
             cos = new double[config.MaxSeq * pairs];
             sin = new double[config.MaxSeq * pairs];
@@ -126,6 +129,7 @@ namespace OPEN_LRD.Reasoning.Training
             foreach (int target in c.Targets) if (target >= 0) valid++;
             if (valid == 0) throw new InvalidOperationException("At least one target must be valid.");
             var logits = new double[config.Vocab];
+            var coefficients = new double[config.Vocab];
             for (int p = 0; p < t; p++)
             {
                 int target = c.Targets[p];
@@ -142,12 +146,16 @@ namespace OPEN_LRD.Reasoning.Training
                     sum += logits[vocab];
                 }
                 double inv = 1.0 / sum / valid;
-                var coefficients = new double[config.Vocab];
                 for (int vocab = 0; vocab < config.Vocab; vocab++)
                 {
                     double coefficient = logits[vocab] * inv;
                     if (vocab == target) coefficient -= 1.0 / valid;
                     coefficients[vocab] = coefficient;
+                }
+                if (fast)
+                {
+                    MatVecTranspose(weights.Embedding, coefficients, dFinal.AsSpan(p * h, h));
+                    continue;
                 }
                 object reductionLock = new object();
                 Parallel.For<double[]>(0, config.Vocab, () => new double[h],
@@ -196,10 +204,10 @@ namespace OPEN_LRD.Reasoning.Training
             for (int p = 0; p < t; p++)
             {
                 ReadOnlySpan<double> input = a.Xn1.AsSpan(p * h, h);
-                TrainingMath.MatVec(weights.Wq[layer], input, a.Q.AsSpan(p * h, h));
+                MatVec(weights.Wq[layer], input, a.Q.AsSpan(p * h, h));
                 AddAdapter(parameters, layer, LoraProjection.Q, input, a.Q.AsSpan(p * h, h));
-                TrainingMath.MatVec(weights.Wk[layer], input, a.K.AsSpan(p * kvd, kvd));
-                TrainingMath.MatVec(weights.Wv[layer], input, a.V.AsSpan(p * kvd, kvd));
+                MatVec(weights.Wk[layer], input, a.K.AsSpan(p * kvd, kvd));
+                MatVec(weights.Wv[layer], input, a.V.AsSpan(p * kvd, kvd));
                 AddAdapter(parameters, layer, LoraProjection.V, input, a.V.AsSpan(p * kvd, kvd));
             }
 
@@ -218,7 +226,7 @@ namespace OPEN_LRD.Reasoning.Training
             for (int p = 0; p < t; p++)
             {
                 ReadOnlySpan<double> context = a.Context.AsSpan(p * h, h);
-                TrainingMath.MatVec(weights.Wo[layer], context, o);
+                MatVec(weights.Wo[layer], context, o);
                 AddAdapter(parameters, layer, LoraProjection.O, context, o);
                 for (int i = 0; i < h; i++) a.XMid[p * h + i] = x[p * h + i] + o[i];
             }
@@ -229,15 +237,15 @@ namespace OPEN_LRD.Reasoning.Training
             for (int p = 0; p < t; p++)
             {
                 ReadOnlySpan<double> input = a.Xn2.AsSpan(p * h, h);
-                TrainingMath.MatVec(weights.W1[layer], input, a.Gate.AsSpan(p * f, f));
-                TrainingMath.MatVec(weights.W3[layer], input, a.Up.AsSpan(p * f, f));
+                MatVec(weights.W1[layer], input, a.Gate.AsSpan(p * f, f));
+                MatVec(weights.W3[layer], input, a.Up.AsSpan(p * f, f));
             }
 
             var hidden = new double[f];
             for (int p = 0; p < t; p++)
             {
                 TrainingMath.SwiGlu(a.Gate.AsSpan(p * f, f), a.Up.AsSpan(p * f, f), hidden);
-                TrainingMath.MatVec(weights.W2[layer], hidden, output.AsSpan(p * h, h));
+                MatVec(weights.W2[layer], hidden, output.AsSpan(p * h, h));
                 AddAdapter(parameters, layer, LoraProjection.Down, hidden, output.AsSpan(p * h, h));
                 for (int i = 0; i < h; i++) output[p * h + i] += a.XMid[p * h + i];
             }
@@ -252,7 +260,7 @@ namespace OPEN_LRD.Reasoning.Training
 
             double[] dHid = new double[t * f];
             for (int p = 0; p < t; p++)
-                TrainingMath.MatVecTranspose(weights.W2[layer], dX.AsSpan(p * h, h), dHid.AsSpan(p * f, f));
+                MatVecTranspose(weights.W2[layer], dX.AsSpan(p * h, h), dHid.AsSpan(p * f, f));
             var hidden = new double[f];
             for (int p = 0; p < t; p++)
             {
@@ -269,8 +277,8 @@ namespace OPEN_LRD.Reasoning.Training
             double[] dXn2 = new double[size];
             for (int p = 0; p < t; p++)
             {
-                TrainingMath.MatVecTranspose(weights.W1[layer], dGate.AsSpan(p * f, f), dXn2.AsSpan(p * h, h));
-                TrainingMath.MatVecTranspose(weights.W3[layer], dUp.AsSpan(p * f, f), dXn2.AsSpan(p * h, h));
+                MatVecTranspose(weights.W1[layer], dGate.AsSpan(p * f, f), dXn2.AsSpan(p * h, h));
+                MatVecTranspose(weights.W3[layer], dUp.AsSpan(p * f, f), dXn2.AsSpan(p * h, h));
             }
             var dTmp = new double[size];
             for (int p = 0; p < t; p++)
@@ -283,7 +291,7 @@ namespace OPEN_LRD.Reasoning.Training
             double[] dContext = new double[size];
             for (int p = 0; p < t; p++)
             {
-                TrainingMath.MatVecTranspose(weights.Wo[layer], dMid.AsSpan(p * h, h), dContext.AsSpan(p * h, h));
+                MatVecTranspose(weights.Wo[layer], dMid.AsSpan(p * h, h), dContext.AsSpan(p * h, h));
                 AdapterBackward(parameters, layer, LoraProjection.O, a.Context.AsSpan(p * h, h),
                     dMid.AsSpan(p * h, h), dContext.AsSpan(p * h, h));
             }
@@ -305,9 +313,9 @@ namespace OPEN_LRD.Reasoning.Training
             double[] dXn1 = new double[size];
             for (int p = 0; p < t; p++)
             {
-                TrainingMath.MatVecTranspose(weights.Wq[layer], dQ.AsSpan(p * h, h), dXn1.AsSpan(p * h, h));
-                TrainingMath.MatVecTranspose(weights.Wk[layer], dK.AsSpan(p * kvd, kvd), dXn1.AsSpan(p * h, h));
-                TrainingMath.MatVecTranspose(weights.Wv[layer], dV.AsSpan(p * kvd, kvd), dXn1.AsSpan(p * h, h));
+                MatVecTranspose(weights.Wq[layer], dQ.AsSpan(p * h, h), dXn1.AsSpan(p * h, h));
+                MatVecTranspose(weights.Wk[layer], dK.AsSpan(p * kvd, kvd), dXn1.AsSpan(p * h, h));
+                MatVecTranspose(weights.Wv[layer], dV.AsSpan(p * kvd, kvd), dXn1.AsSpan(p * h, h));
                 ReadOnlySpan<double> input = a.Xn1.AsSpan(p * h, h);
                 AdapterBackward(parameters, layer, LoraProjection.Q, input, dQ.AsSpan(p * h, h), dXn1.AsSpan(p * h, h));
                 AdapterBackward(parameters, layer, LoraProjection.V, input, dV.AsSpan(p * kvd, kvd), dXn1.AsSpan(p * h, h));
@@ -322,6 +330,18 @@ namespace OPEN_LRD.Reasoning.Training
                     dXNew[p * h + i] = dMid[p * h + i] + dTmp[p * h + i];
             }
             return dXNew;
+        }
+
+        private void MatVec(QMat matrix, ReadOnlySpan<double> input, Span<double> output)
+        {
+            if (fast) TrainingMath.MatVecFast(matrix, input, output);
+            else TrainingMath.MatVec(matrix, input, output);
+        }
+
+        private void MatVecTranspose(QMat matrix, ReadOnlySpan<double> input, Span<double> output)
+        {
+            if (fast) TrainingMath.MatVecTransposeFast(matrix, input, output);
+            else TrainingMath.MatVecTranspose(matrix, input, output);
         }
 
         private void AddAdapter(LoraParameters parameters, int layer, LoraProjection projection, ReadOnlySpan<double> input, Span<double> output)
@@ -393,8 +413,13 @@ namespace OPEN_LRD.Reasoning.Training
 
         private double[] LogitsFor(ReadOnlySpan<double> final)
         {
-            double[] input = final.ToArray();
             var logits = new double[config.Vocab];
+            if (fast)
+            {
+                TrainingMath.MatVecFast(weights.Embedding, final, logits);
+                return logits;
+            }
+            double[] input = final.ToArray();
             if (config.Vocab >= 4096)
             {
                 Parallel.For(0, config.Vocab, vocab =>

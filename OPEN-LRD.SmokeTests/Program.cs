@@ -56,6 +56,15 @@ namespace OPEN_LRD.SmokeTests
                 return;
             }
 
+            int layoutIndex = Array.FindIndex(args, arg => string.Equals(arg, "--layout-bench", StringComparison.OrdinalIgnoreCase));
+            if (layoutIndex >= 0)
+            {
+                int nodes = args.Length > layoutIndex + 1 && int.TryParse(args[layoutIndex + 1], out int parsedNodes) ? parsedNodes : 10_000;
+                int layoutCalls = args.Length > layoutIndex + 2 && int.TryParse(args[layoutIndex + 2], out int parsedLayoutCalls) ? parsedLayoutCalls : 5;
+                LayoutBenchmark.Run(nodes, layoutCalls);
+                return;
+            }
+
             if (Array.Exists(args, arg => string.Equals(arg, "--behavior-check", StringComparison.OrdinalIgnoreCase)))
             {
                 string? behaviorModel = Environment.GetEnvironmentVariable("REAL_MODEL_A12");
@@ -68,7 +77,8 @@ namespace OPEN_LRD.SmokeTests
             {
                 RealModelTests.RunAll();
                 Console.WriteLine($"{passed} passed, {failed} failed");
-                Environment.ExitCode = failed == 0 ? 0 : 1;
+                // A skipped real-model run (missing env vars) must not read as a pass.
+                Environment.ExitCode = failed == 0 && passed > 0 ? 0 : 1;
                 return;
             }
 
@@ -166,6 +176,7 @@ namespace OPEN_LRD.SmokeTests
             {
                 failed++;
                 Console.WriteLine($"FAIL {name}: {exception.Message}");
+                Console.WriteLine(exception.StackTrace);
             }
         }
 
@@ -200,6 +211,20 @@ namespace OPEN_LRD.SmokeTests
 
         internal static void AssertComplexEqual(Complex actual, Complex expected, string message, double tolerance = 1e-8)
         {
+            // NaN components must fail (Abs(NaN diff) > tolerance is false, which would
+            // otherwise wave NaN-producing bugs through). Matching infinities pass, as in
+            // AssertEqual(double).
+            if (double.IsNaN(actual.Real) || double.IsNaN(actual.Imaginary) ||
+                double.IsNaN(expected.Real) || double.IsNaN(expected.Imaginary))
+            {
+                throw new InvalidOperationException($"{message}: expected {expected}, got {actual}");
+            }
+            if ((double.IsInfinity(actual.Real) || double.IsInfinity(actual.Imaginary) ||
+                 double.IsInfinity(expected.Real) || double.IsInfinity(expected.Imaginary)) &&
+                actual != expected)
+            {
+                throw new InvalidOperationException($"{message}: expected {expected}, got {actual}");
+            }
             if (Complex.Abs(actual - expected) > tolerance * (1.0 + Complex.Abs(expected)))
             {
                 throw new InvalidOperationException($"{message}: expected {expected}, got {actual}");
@@ -218,7 +243,15 @@ namespace OPEN_LRD.SmokeTests
             {
                 for (int column = 0; column < actual.GetLength(1); column++)
                 {
-                    maximum = Math.Max(maximum, Math.Abs(actual[row, column] - expected[row, column]));
+                    double actualValue = actual[row, column];
+                    double expectedValue = expected[row, column];
+                    // NaN must fail: Math.Max propagates NaN and NaN > tolerance is false.
+                    if (double.IsNaN(actualValue) || double.IsNaN(expectedValue))
+                    {
+                        throw new InvalidOperationException(
+                            $"{message}: NaN entry at [{row},{column}]: expected {expectedValue}, got {actualValue}");
+                    }
+                    maximum = Math.Max(maximum, Math.Abs(actualValue - expectedValue));
                 }
             }
             if (maximum > tolerance)

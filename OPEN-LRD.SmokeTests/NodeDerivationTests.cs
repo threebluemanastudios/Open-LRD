@@ -26,6 +26,8 @@ namespace OPEN_LRD.SmokeTests
             Program.Run("Link mutations keep stored positions synchronized", LinkMutationsKeepStoredPositionsSynchronized);
             Program.Run("Layout is deterministic and virtual around the origin", LayoutIsDeterministicAndVirtualAroundOrigin);
             Program.Run("Layout spacing and link clearance remain deterministic", LayoutSpacingAndLinkClearanceRemainDeterministic);
+            Program.Run("Layout collision solver resolves large buckets deterministically within bounds", LayoutCollisionSolverResolvesLargeBucketsDeterministically);
+            Program.Run("Layout collision runs above the quadratic guard and expands bucket capacity", LayoutCollisionRunsAboveGuardAndExpandsCapacity);
             Program.Run("Layout settings payloads version and read legacy records", LayoutSettingsPayloadsVersionAndReadLegacyRecords);
             Program.Run("Untrusted reference changes recalculate derived color", UntrustedReferenceChangesRecalculateColor);
             Program.Run("Layout snapshot exposes isolated virtual buckets and assignments", LayoutSnapshotExposesIsolatedVirtualBuckets);
@@ -566,6 +568,127 @@ namespace OPEN_LRD.SmokeTests
                 Program.Assert(DistanceToSegment(layout.Positions[otherId], start, end) >= requiredClearance - 0.1,
                     "Best-effort clearance should keep non-incident nodes away from link segments when feasible.");
             }
+        }
+
+        private static void LayoutCollisionSolverResolvesLargeBucketsDeterministically()
+        {
+            const int nodeCount = 600;
+            Guid[] ids = new Guid[nodeCount];
+            var seededRandom = new Random(20261211);
+            for (int i = 0; i < nodeCount; i++)
+            {
+                byte[] idBytes = new byte[16];
+                seededRandom.NextBytes(idBytes);
+                ids[i] = new Guid(idBytes);
+            }
+            Array.Sort(ids);
+            double[] sizes = new double[nodeCount];
+            Array.Fill(sizes, 1.0);
+
+            Dictionary<Guid, Vector3> FirstRun()
+            {
+                var positions = new Dictionary<Guid, Vector3>(nodeCount);
+                foreach (Guid id in ids) positions[id] = Vector3.Zero;
+                CollisionDiagnostics diagnostics = NodeCollisionSolver.ResolveInBucket(
+                    ids, sizes, positions, Vector3.Zero, 60.0, SolverTestDirection);
+                Program.Assert(diagnostics.OverlapPairCount <= 8 && diagnostics.WorstOverlapRatio < 1e-6 &&
+                               diagnostics.Iterations >= 1 && diagnostics.Iterations <= 32,
+                    $"A coincident 600-node bucket should resolve to zero or bounded residual overlap (got {diagnostics.OverlapPairCount} pairs, " +
+                    $"{diagnostics.WorstOverlapRatio} worst ratio, {diagnostics.Iterations} iterations).");
+                foreach (Guid id in ids)
+                {
+                    Program.Assert(positions[id].IsFinite && positions[id].Distance(Vector3.Zero) <= 59.0 + 1e-9,
+                        "Solver positions should stay finite and inside the bucket fill bounds.");
+                }
+                for (int i = 0; i < nodeCount; i++)
+                {
+                    for (int j = i + 1; j < nodeCount; j++)
+                    {
+                        double required = NodeCollisionSolver.RequiredSeparation(sizes[i], sizes[j]);
+                        Program.Assert(positions[ids[i]].Distance(positions[ids[j]]) >= required - 1e-6,
+                            "Solver output should satisfy the pairwise separation requirement.");
+                    }
+                }
+                return positions;
+            }
+
+            Dictionary<Guid, Vector3> first = FirstRun();
+            Dictionary<Guid, Vector3> second = FirstRun();
+            Program.Assert(ids.All(id => first[id] == second[id]),
+                "Repeated solver runs over coincident nodes should produce identical positions.");
+        }
+
+        private static void LayoutCollisionRunsAboveGuardAndExpandsCapacity()
+        {
+            // Above the former 256-node quadratic guard, collision resolution must still run (S7).
+            var snapshots = new Dictionary<Guid, NodeDerivationSnapshot>();
+            var sizes = new Dictionary<Guid, double>();
+            var seededRandom = new Random(20261212);
+            for (int i = 0; i < 2000; i++)
+            {
+                byte[] idBytes = new byte[16];
+                seededRandom.NextBytes(idBytes);
+                Guid id = new Guid(idBytes);
+                snapshots[id] = CreateSnapshot(id);
+                sizes[id] = 2.0;
+            }
+
+            NodeLayoutResult layout = NodeLayoutCalculator.Calculate(snapshots, sizes,
+                new[] { NodeTargetKind.Symbol }, new NodeLayoutOptions());
+            NodeLayoutResult repeated = NodeLayoutCalculator.Calculate(snapshots, sizes,
+                new[] { NodeTargetKind.Symbol }, new NodeLayoutOptions());
+            NodeLayoutBucket bucket = GetBucket(layout, NodeTargetKind.Symbol, true);
+            Program.Assert(layout.OverlapPairCount <= 8 && layout.WorstOverlapRatio < 1e-6 &&
+                           layout.CollisionIterations > 0,
+                $"A 2,000-node bucket should resolve to zero or bounded residual overlap (got {layout.OverlapPairCount} pairs, " +
+                $"{layout.WorstOverlapRatio} worst ratio, {layout.CollisionIterations} iterations).");
+            Program.Assert(snapshots.Keys.All(id => layout.Positions[id] == repeated.Positions[id]),
+                "Large-bucket layout should be repeatable for a fixed graph.");
+            foreach (Guid id in snapshots.Keys)
+            {
+                Program.Assert(layout.Positions[id].Distance(bucket.Center) <= bucket.Radius * 0.88 - 2.0 + 1e-9,
+                    "Collision-solved positions should respect bucket boundaries.");
+            }
+
+            // Capacity pre-check: 100 very large nodes need more room than the cube-root radius gives.
+            var largeSnapshots = new Dictionary<Guid, NodeDerivationSnapshot>();
+            var largeSizes = new Dictionary<Guid, double>();
+            for (int i = 0; i < 100; i++)
+            {
+                Guid id = Guid.NewGuid();
+                largeSnapshots[id] = CreateSnapshot(id);
+                largeSizes[id] = 10.0;
+            }
+            NodeLayoutResult largeLayout = NodeLayoutCalculator.Calculate(largeSnapshots, largeSizes,
+                new[] { NodeTargetKind.Symbol }, new NodeLayoutOptions());
+            NodeLayoutBucket largeBucket = GetBucket(largeLayout, NodeTargetKind.Symbol, true);
+            Program.Assert(largeBucket.Radius > NodeLayoutCalculator.CalculateRadius(100, 0) + 5.0,
+                "The capacity pre-check should expand buckets whose exclusion volumes outgrow the cube-root radius.");
+            Program.Assert(NodeLayoutCalculator.CalculateCapacityRadius(0.0) == 0.0 &&
+                           NodeLayoutCalculator.CalculateCapacityRadius(1_000.0) <
+                           NodeLayoutCalculator.CalculateCapacityRadius(1_000_000.0) &&
+                           NodeLayoutCalculator.CalculateCapacityRadius(double.NaN) == 4096.0,
+                "Capacity radius should be zero for empty buckets, monotonic in volume, and saturate when non-finite.");
+        }
+
+        private static Vector3 SolverTestDirection(Guid first, Guid second)
+        {
+            ulong hash = 14695981039346656037UL;
+            foreach (byte value in first.ToByteArray())
+            {
+                hash ^= value;
+                hash *= 1099511628211UL;
+            }
+            foreach (byte value in second.ToByteArray())
+            {
+                hash ^= value;
+                hash *= 1099511628211UL;
+            }
+            double x = ((hash >> 11) & 0x1FFFFFUL) / 1048576.0 - 1.0;
+            double y = ((hash >> 32) & 0x1FFFFFUL) / 1048576.0 - 1.0;
+            double z = ((hash >> 53) & 0x7FFUL) / 1024.0 - 1.0;
+            var direction = new Vector3(x, y, z);
+            return direction.Length() < 1e-9 ? Vector3.UnitX : direction.Normalize();
         }
 
         private static double DistanceToSegment(Vector3 point, Vector3 start, Vector3 end)

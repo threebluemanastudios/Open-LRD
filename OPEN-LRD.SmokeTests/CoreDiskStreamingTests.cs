@@ -2590,8 +2590,11 @@ namespace OPEN_LRD.SmokeTests
 
                     // Stream to disk and open in read-only paged mode
                     core.StreamTrustedDictionariesToDisk(directory);
-                    core.StreamTrustedDictionariesFromDisk(directory, true, false, 0);
+                    var openProgress = new RecordingProgress<DiskStoreProgress>();
+                    core.OpenDiskStore(directory, 0, openProgress);
                     Program.Assert(core.IsDiskPagedReadOnly, "Core should be in disk-paged read-only mode.");
+                    Program.Assert(openProgress.Values.Any(sample => sample.Stage == "Retaining persisted presentations"),
+                        "Paged open of a store with persisted presentations should retain them instead of recalculating.");
 
                     // Parity assertions under paged mode
                     string pagedSentenceText = core.GetTextFromSentenceID(sentenceId);

@@ -18,6 +18,7 @@ namespace OPEN_LRD.SmokeTests
             Run("C10 forward: zero adapter matches the runtime decoder", ForwardMatchesDecoder);
             Run("C10 gradient: full adapter loss on the small shape", FullLossGradient);
             Run("C10 checkpointing: loss, logits, and gradients match the full cache", CheckpointedEqualsFull);
+            Run("C10 fast kernels: loss, logits, and gradients match the reference", FastMatchesReference);
         }
 
         private static ModelConfig TrainingShape =>
@@ -306,6 +307,42 @@ namespace OPEN_LRD.SmokeTests
                 AssertEqual(checkpointedLogits[i], fullLogits[i], $"checkpointed logit {i} matches", 1e-12);
             for (int i = 0; i < fullGradients.Length; i++)
                 AssertEqual(parameters.GetGradFlat(i), fullGradients[i], $"checkpointed gradient {i} matches", 1e-12);
+        }
+
+        private static void FastMatchesReference()
+        {
+            ModelConfig cfg = TrainingShape;
+            DecoderWeights weights = DecoderWeights.Random(cfg, new Random(20261206));
+            weights.RmsEpsilon = 1e-5f;
+            var parameters = new LoraParameters(cfg, rank: 2, alpha: 4.0);
+            parameters.Initialize(new Random(23), zeroB: false, scale: 0.05);
+            int[] tokens = { 1, 7, 13, 29 };
+            int[] targets = { 7, 13, 29, -1 };
+
+            var reference = new TrainingModel(weights);
+            double referenceLoss = reference.Forward(tokens, targets, parameters);
+            double[] referenceLogits = reference.Logits();
+            reference.Backward(parameters);
+            var referenceGradients = new double[parameters.FlatCount];
+            for (int i = 0; i < referenceGradients.Length; i++) referenceGradients[i] = parameters.GetGradFlat(i);
+
+            var fast = new TrainingModel(weights, fast: true);
+            double fastLoss = fast.Forward(tokens, targets, parameters);
+            double[] fastLogits = fast.Logits();
+            fast.Backward(parameters);
+
+            AssertNear("fast loss matches reference", fastLoss, referenceLoss, 1e-5);
+            for (int i = 0; i < referenceLogits.Length; i++)
+                AssertNear($"fast logit {i} matches reference", fastLogits[i], referenceLogits[i], 1e-5);
+            for (int i = 0; i < referenceGradients.Length; i++)
+                AssertNear($"fast gradient {i} matches reference", parameters.GetGradFlat(i), referenceGradients[i], 1e-5);
+        }
+
+        private static void AssertNear(string name, double actual, double expected, double tolerance)
+        {
+            double scale = Math.Max(1.0, Math.Max(Math.Abs(actual), Math.Abs(expected)));
+            Assert(Math.Abs(actual - expected) <= tolerance * scale,
+                $"{name}: {actual:G17} vs {expected:G17} (tolerance {tolerance:G3})");
         }
 
         private static void FullLossGradient()

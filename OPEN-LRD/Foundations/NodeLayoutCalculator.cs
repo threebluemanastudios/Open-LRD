@@ -20,18 +20,33 @@ namespace OPEN_LRD.Foundations
             IReadOnlyDictionary<Guid, Vector3> positions,
             IReadOnlyList<NodeLayoutBucket> buckets,
             IReadOnlyDictionary<Guid, string> nodeBuckets,
-            Vector3 coreAnchor)
+            Vector3 coreAnchor,
+            int overlapPairCount = 0,
+            double worstOverlapRatio = 0.0,
+            int collisionIterations = 0)
         {
             Positions = positions ?? throw new ArgumentNullException(nameof(positions));
             Buckets = buckets ?? throw new ArgumentNullException(nameof(buckets));
             NodeBuckets = nodeBuckets ?? throw new ArgumentNullException(nameof(nodeBuckets));
             CoreAnchor = coreAnchor;
+            OverlapPairCount = overlapPairCount;
+            WorstOverlapRatio = worstOverlapRatio;
+            CollisionIterations = collisionIterations;
         }
 
         internal IReadOnlyDictionary<Guid, Vector3> Positions { get; }
         internal IReadOnlyList<NodeLayoutBucket> Buckets { get; }
         internal IReadOnlyDictionary<Guid, string> NodeBuckets { get; }
         internal Vector3 CoreAnchor { get; }
+
+        /// <summary>Node pairs still overlapping after the collision solver (0 when fully resolved).</summary>
+        internal int OverlapPairCount { get; }
+
+        /// <summary>Worst remaining overlap as a ratio of required separation, in [0, 1].</summary>
+        internal double WorstOverlapRatio { get; }
+
+        /// <summary>Total spatial-hash solver passes executed across all buckets.</summary>
+        internal int CollisionIterations { get; }
     }
 
     /// <summary>Read-only layout bucket data safe for presentation services to consume.</summary>
@@ -54,23 +69,36 @@ namespace OPEN_LRD.Foundations
                 .ToArray();
             NodeBuckets = new ReadOnlyDictionary<Guid, string>(new Dictionary<Guid, string>(result.NodeBuckets));
             CoreAnchor = result.CoreAnchor;
+            OverlapPairCount = result.OverlapPairCount;
+            WorstOverlapRatio = result.WorstOverlapRatio;
+            CollisionIterations = result.CollisionIterations;
         }
 
         internal IReadOnlyList<NodeLayoutBucketSnapshot> Buckets { get; }
         internal IReadOnlyDictionary<Guid, string> NodeBuckets { get; }
         internal Vector3 CoreAnchor { get; }
+
+        /// <summary>Node pairs still overlapping after the collision solver (0 when fully resolved).</summary>
+        internal int OverlapPairCount { get; }
+
+        /// <summary>Worst remaining overlap as a ratio of required separation, in [0, 1].</summary>
+        internal double WorstOverlapRatio { get; }
+
+        /// <summary>Total spatial-hash solver passes executed across all buckets.</summary>
+        internal int CollisionIterations { get; }
     }
 
     /// <summary>
     /// Deterministically places primary-store buckets around the origin. Spoke order is
     /// Symbol, Word, Sentence, Sense, Usage, Source, Group, Function. Bucket radii are
-    /// clamped cube-root volumes; positions use stable-ID uniform-volume samples,
-    /// bounded weight/neighbor offsets, fixed spacing passes, and best-effort clearance.
+    /// clamped cube-root volumes expanded once by a capacity pre-check when node exclusion
+    /// volumes require more room; positions use stable-ID uniform-volume samples, bounded
+    /// weight/neighbor offsets, a spatial-hash collision solver, and best-effort clearance.
     /// A sample has radius cbrt(u) * bucketRadius * 0.88; NodeWeightBias scales its offset
     /// by max(0, 1 - bias * weight). Two confidence-weighted neighbor passes lerp toward
-    /// the weighted neighbor average by NeighborPositionBias. Four spacing passes require
-    /// 0.55 * (sizeA + sizeB) + 0.4 separation; two clearance passes target 0.55 * nodeSize
-    /// + 0.35 from non-incident link segments.
+    /// the weighted neighbor average by NeighborPositionBias. The collision solver requires
+    /// 0.55 * (sizeA + sizeB) + 0.4 separation at every scale; two clearance passes target
+    /// 0.55 * nodeSize + 0.35 from non-incident link segments on small graphs only (S8).
     /// </summary>
     internal static class NodeLayoutCalculator
     {
@@ -98,14 +126,16 @@ namespace OPEN_LRD.Foundations
         private const double SphereMargin = 8.0;
         // Samples and final coordinates fill at most 88% of each sphere radius.
         private const double PositionFill = 0.88;
-        // Four size-aware pair-spacing passes and two link-clearance passes use these factors.
-        private const double SpacingFactor = 0.55;
         private const double ClearanceFactor = 0.55;
         private const double GoldenAngle = 2.399963229728653;
 
-        // At scale (>256 nodes), expensive O(N²) all-pairs spacing and O(E*N) link-clearance
-        // passes are bypassed so full presentation recalculation remains O(N + E).
+        // S7: node collision resolution uses the near-O(N) spatial-hash solver at every scale.
+        // S8: link clearance stays separate and bounded — its O(E*N) passes run only on small
+        // graphs (at most 256 nodes); larger graphs skip it deterministically.
         private const int MaxNodesForQuadraticRefinement = 256;
+
+        // Packing density assumed by the bucket capacity pre-check (random close packing).
+        private const double PackingDensity = 0.64;
 
         internal static NodeLayoutResult Calculate(
             IReadOnlyDictionary<Guid, NodeDerivationSnapshot> snapshots,
@@ -126,6 +156,7 @@ namespace OPEN_LRD.Foundations
 
             Dictionary<Guid, string> nodeBuckets = new Dictionary<Guid, string>(ordered.Length);
             Dictionary<string, int> nodeCounts = new Dictionary<string, int>();
+            Dictionary<string, double> exclusionVolumes = new Dictionary<string, double>();
             Dictionary<string, int> internalLinkCounts = new Dictionary<string, int>();
             HashSet<(string Bucket, Guid AssertionId)> countedInternalAssertions = new HashSet<(string, Guid)>();
             HashSet<NodeTargetKind> splitSet = new HashSet<NodeTargetKind>(splitKinds);
@@ -138,6 +169,12 @@ namespace OPEN_LRD.Foundations
                 nodeBuckets[entry.Key] = key;
                 nodeCounts.TryGetValue(key, out int count);
                 nodeCounts[key] = count + 1;
+                // S7 capacity pre-check input: each node's exclusion sphere has radius
+                // 0.55 * size + 0.2 (half its pairwise required separation contribution).
+                double size = sizes.TryGetValue(entry.Key, out double value) ? Math.Max(0.1, value) : 1.0;
+                double exclusionRadius = NodeCollisionSolver.SpacingFactor * size + 0.2;
+                exclusionVolumes[key] = exclusionVolumes.GetValueOrDefault(key) +
+                    (4.0 / 3.0) * Math.PI * exclusionRadius * exclusionRadius * exclusionRadius;
             }
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -178,8 +215,10 @@ namespace OPEN_LRD.Foundations
                         -trustedDirection.X, trustedDirection.Y, trustedDirection.Z);
                     groups.Add(new LayoutGroup(new[]
                     {
-                        new BucketDefinition(BucketKey(kind, true), kind, true, trustedCount, trustedLinks, trustedDirection),
-                        new BucketDefinition(BucketKey(kind, false), kind, false, untrustedCount, untrustedLinks, untrustedDirection)
+                        new BucketDefinition(BucketKey(kind, true), kind, true, trustedCount, trustedLinks, trustedDirection,
+                            CalculateCapacityRadius(exclusionVolumes.GetValueOrDefault(BucketKey(kind, true)))),
+                        new BucketDefinition(BucketKey(kind, false), kind, false, untrustedCount, untrustedLinks, untrustedDirection,
+                            CalculateCapacityRadius(exclusionVolumes.GetValueOrDefault(BucketKey(kind, false))))
                     }));
                 }
                 else
@@ -189,7 +228,8 @@ namespace OPEN_LRD.Foundations
                     groups.Add(new LayoutGroup(new[]
                     {
                         new BucketDefinition(BucketKey(kind, null), kind, null, sharedCount, sharedLinks,
-                            sharedDirection.Normalize())
+                            sharedDirection.Normalize(),
+                            CalculateCapacityRadius(exclusionVolumes.GetValueOrDefault(BucketKey(kind, null))))
                     }));
                 }
             }
@@ -210,14 +250,20 @@ namespace OPEN_LRD.Foundations
             }
 
             ApplyNeighborPasses(ordered, positions, bucketByKey, nodeBuckets, options, sizes, cancellationToken);
+            // S7: spatial-hash collision resolution runs at every scale (run order: neighbor
+            // attraction, collision, optional bounded link clearance, collision again, clamp).
+            CollisionDiagnostics collision = ApplyCollisionPasses(ordered, positions, bucketByKey, nodeBuckets, sizes, cancellationToken);
             if (ordered.Length <= MaxNodesForQuadraticRefinement)
             {
-                ApplySpacingPasses(ordered, positions, bucketByKey, nodeBuckets, sizes, cancellationToken);
+                // S8: link clearance is bounded separately from node collision resolution.
                 ApplyLinkClearancePasses(ordered, positions, bucketByKey, nodeBuckets, options, sizes, cancellationToken);
+                collision = ApplyCollisionPasses(ordered, positions, bucketByKey, nodeBuckets, sizes, cancellationToken);
             }
             ApplyFinalClamp(ordered, positions, bucketByKey, nodeBuckets, sizes, cancellationToken);
 
-            return new NodeLayoutResult(positions, buckets, nodeBuckets, CoreAnchor);
+            return new NodeLayoutResult(
+                positions, buckets, nodeBuckets, CoreAnchor,
+                collision.OverlapPairCount, collision.WorstOverlapRatio, collision.Iterations);
         }
 
         private static KeyValuePair<Guid, NodeDerivationSnapshot>[] SortByKey(
@@ -256,6 +302,21 @@ namespace OPEN_LRD.Foundations
             double raw = Math.Cbrt(nodeCount * NodeVolume + linkCount * LinkVolume) * 2.25;
             if (!double.IsFinite(raw)) return MaximumRadius;
             return Math.Clamp(raw, MinimumRadius, MaximumRadius);
+        }
+
+        /// <summary>
+        /// Returns the bucket radius whose usable fill volume (radius * PositionFill) can hold
+        /// the summed node exclusion volumes at the assumed packing density. Zero when there is
+        /// nothing to pack; the effective bucket radius takes the max of this capacity radius
+        /// and <see cref="CalculateRadius"/>, clamped to [MinimumRadius, MaximumRadius].
+        /// </summary>
+        internal static double CalculateCapacityRadius(double exclusionVolume)
+        {
+            if (exclusionVolume <= 0.0) return 0.0;
+            if (!double.IsFinite(exclusionVolume)) return MaximumRadius;
+            double fillRadius = Math.Cbrt(3.0 * (exclusionVolume / PackingDensity) / (4.0 * Math.PI));
+            if (!double.IsFinite(fillRadius)) return MaximumRadius;
+            return fillRadius / PositionFill;
         }
 
         private static void AssignBucketCenters(List<LayoutGroup> groups, List<NodeLayoutBucket> buckets)
@@ -360,7 +421,7 @@ namespace OPEN_LRD.Foundations
             }
         }
 
-        private static void ApplySpacingPasses(
+        private static CollisionDiagnostics ApplyCollisionPasses(
             KeyValuePair<Guid, NodeDerivationSnapshot>[] ordered,
             Dictionary<Guid, Vector3> positions,
             IReadOnlyDictionary<string, NodeLayoutBucket> buckets,
@@ -368,11 +429,13 @@ namespace OPEN_LRD.Foundations
             IReadOnlyDictionary<Guid, double> sizes,
             CancellationToken cancellationToken)
         {
-            // Bucket membership and sizes do not change between passes, so both are resolved once.
+            // Bucket membership and sizes do not change between runs, so both are resolved once.
+            // Groups are visited in bucket-key order and node identifiers are already sorted
+            // ascending, keeping every solver pass deterministic.
             List<(string Key, NodeLayoutBucket Bucket, Guid[] Ids, double[] Sizes)> groups = new();
             foreach (IGrouping<string, KeyValuePair<Guid, NodeDerivationSnapshot>> bucketNodes in ordered
                          .GroupBy(pair => nodeBuckets[pair.Key])
-                         .OrderBy(group => group.Key))
+                         .OrderBy(group => group.Key, StringComparer.Ordinal))
             {
                 Guid[] ids = bucketNodes.Select(pair => pair.Key).ToArray();
                 double[] idSizes = new double[ids.Length];
@@ -381,36 +444,26 @@ namespace OPEN_LRD.Foundations
                 groups.Add((bucketNodes.Key, buckets[bucketNodes.Key], ids, idSizes));
             }
 
-            for (int pass = 0; pass < 4; pass++)
+            int overlapPairs = 0;
+            double worstRatio = 0.0;
+            int iterations = 0;
+            foreach ((string key, NodeLayoutBucket bucket, Guid[] ids, double[] idSizes) in groups)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                foreach ((string key, NodeLayoutBucket bucket, Guid[] ids, double[] idSizes) in groups)
-                {
-                    for (int i = 0; i < ids.Length; i++)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        for (int j = i + 1; j < ids.Length; j++)
-                        {
-                            Guid firstId = ids[i];
-                            Guid secondId = ids[j];
-                            double firstSize = idSizes[i];
-                            double secondSize = idSizes[j];
-                            double required = SpacingFactor * (firstSize + secondSize) + 0.4;
-                            Vector3 delta = positions[secondId] - positions[firstId];
-                            double distance = delta.Length();
-                            if (distance >= required) continue;
-                            Vector3 direction = distance > 1e-9
-                                ? delta / distance
-                                : DeterministicDirection(key, firstId, secondId);
-                            double move = (required - distance) / 2.0;
-                            positions[firstId] = ClampToSphere(positions[firstId] - direction * move, bucket.Center,
-                                bucket.Radius * PositionFill - firstSize);
-                            positions[secondId] = ClampToSphere(positions[secondId] + direction * move, bucket.Center,
-                                bucket.Radius * PositionFill - secondSize);
-                        }
-                    }
-                }
+                CollisionDiagnostics diagnostics = NodeCollisionSolver.ResolveInBucket(
+                    ids,
+                    idSizes,
+                    positions,
+                    bucket.Center,
+                    bucket.Radius * PositionFill,
+                    (first, second) => DeterministicDirection(key, first, second),
+                    cancellationToken);
+                overlapPairs += diagnostics.OverlapPairCount;
+                worstRatio = Math.Max(worstRatio, diagnostics.WorstOverlapRatio);
+                iterations += diagnostics.Iterations;
             }
+
+            return new CollisionDiagnostics(overlapPairs, worstRatio, iterations);
         }
 
         private static void ApplyLinkClearancePasses(
@@ -579,9 +632,14 @@ namespace OPEN_LRD.Foundations
             bool? IsTrusted,
             int NodeCount,
             int InternalLinkCount,
-            Vector3 Direction)
+            Vector3 Direction,
+            double CapacityRadius)
         {
-            internal double Radius => CalculateRadius(NodeCount, InternalLinkCount);
+            // S7 capacity pre-check: expand the cube-root radius once when the summed node
+            // exclusion volumes need more room, before bucket centers are assigned.
+            internal double Radius => Math.Clamp(
+                Math.Max(CalculateRadius(NodeCount, InternalLinkCount), CapacityRadius),
+                MinimumRadius, MaximumRadius);
         }
 
         private sealed class LayoutGroup

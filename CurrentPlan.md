@@ -51,10 +51,14 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 - Pass 50 (2026-12-05, `Remediation.md` executed scope): **519 passed, 0 failed**; `--scale-gate` **521 passed, 0 failed**. Completed and verified R-1–R-18. New work in this pass: checkpoint export rejects a non-empty target with `CheckpointExportException` and the Desktop asks for confirmation (R-16); graph-backed runs use an isolated core instead of resetting `LRD_Core.Instance`, and the skill path rejects `graphDir` configs (R-17); expression calls use an explicit type/method allowlist with a 100,000 integer-argument cap and `ExpressionCallLimitException` (R-18); the skill path rejects custom law labels with a clear message that graph laws require the headless/CLI path (R-10). `OPEN-LRD`, `OPEN-LRD.Desktop`, and `OPEN-LRD.SmokeTests` build with 0 warnings and 0 errors.
 - Pass 51 (2026-12-05, `CurrentPlan_2.md` Step 9 trust path): **548 passed, 0 failed**; `--scale-gate` **550 passed, 0 failed**. Completed the two-model consensus trust path: read/stage/edit/trust dictionary tools, fail-closed policy and per-run approval gate, consensus evaluator with distinct-family and score checks, audited promotion service with quotas/stale checks, operator fallback, provenance attachment, bounded transport retries, and Desktop toggles/audit sink. Debug solution and QualityGate builds pass; Release solution build passes via an artifacts path because a locked WSL `bin/Release` file prevented the default output copy. Only the manual live OpenCode/Windows UI run remains.
 - Pass 52 (2026-12-05, `CurrentPlan_2.md` HardInspector + shared formats): **548 passed, 0 failed** on the default smoke suite; `--scale-gate` not re-run. Added `OPEN-LRD.ModelFormats` (GGUF/safetensors/A12 readers, GGML block decoder for the H11 set, streaming tensor reads, architecture/tensor-role mapping), migrated `ModelInspector`/`ModelConverter`/`LogitCheck` to it, and added `tools/HardInspector` + tests. Standalone runners: `OPEN-LRD.ModelFormats.Tests` **26 passed**, `tools/ModelInspector.Tests` **25 passed**, `tools/HardInspector.Tests` **12 passed**. Solution build: 0 warnings, 0 errors.
-- Pass 60 (2026-12-06, `CurrentPlan_2.md` C12 L0/L1 direction): completed one Release `QualityGate --mode direction` run over 200 non-holdout items. L0/L1 both applied 200 feedback batches; all 7 correct items moved up, all 193 incorrect items moved down, path changes were 0, and exported stores reopened with exact confidence/LinkCost/path-score equality. The run used `--store in-memory` because full-store materialization exceeded practical time in the 11 GiB WSL instance. **Provisional:** the run predates the Pass 61 chat-framing fix, so most reasoning outputs were empty and the correctness labels need a rerun. Default smoke remains **576 passed**.
+- Pass 60 (2026-12-06, `CurrentPlan_2.md` C12 L0/L1 direction): completed one Release `QualityGate --mode direction` run over 200 non-holdout items. L0/L1 both applied 200 feedback batches; all 7 correct items moved up, all 193 incorrect items moved down, path changes were 0, and exported stores reopened with exact confidence/LinkCost/path-score equality. The run used `--store in-memory` because full-store materialization exceeded practical time in the 11 GiB WSL instance. **Superseded by Pass 63:** the run predates the Pass 61 chat-framing fix, so most reasoning outputs were empty; the framed rerun is the final result. Default smoke at the time was **576 passed**.
 - Pass 61 (2026-12-07, `CurrentPlan_2.md` C9-A): fixed QualityGate prompt framing so the paper template is wrapped in Phi chat turns; without framing the model emitted immediate EOS. Completed the full 200-item int8-vs-fp32 gate in 25,811 s runtime + 84,695 s reference. Overall int8 accuracy was 16.5% vs 15.5% fp32 (1.0 pp), but the `number` type was 32.0% vs 26.0% (6.0 pp), so the per-type gate **failed**. McNemar p = 0.8804; recorded in `Benchmark.md`.
 - Pass 62 (2026-12-08, `CurrentPlan_2.md` C9-B): completed the 200-item non-gating category run in ~12 h. Math baseline/template were both 14/77 (18.2%), word both 20/111 (18.0%); math made 0 tool calls, had 0 tool errors, and 12/77 boxed-format completions. Physics remains deferred; recorded in `Benchmark.md`.
 - Pass 63 (2026-12-08, `CurrentPlan_2.md` C12 rerun): completed the framed 200-item L0/L1 direction run in 7 h 34 m. Both configurations scored 65 correct / 135 incorrect; all 65 correct moved up and all 135 incorrect moved down, with 0 path changes and exact persistence. Recorded in `Benchmark.md`.
+- Pass 64 (2026-12-08, C10 training throughput): added the AVX2 fp32 fast training path and wired `tools/Trainer` / `tools/TrainingMeasure` to it. End-to-end training step went from 96.147 s to 10.452 s at 16 tokens (+823%) and 187.037 s to 19.518 s at 32 (+858%); the real 512-token step is now 474.033 s with a 1.36 GB step delta. Losses match the reference within ~3e-6; added a fast-vs-reference smoke test. Default smoke is **577 passed**. Recorded in `Benchmark.md`.
+- Pass 65 (2026-12-08, inference kernels): added AVX-512 paths for int8 matvec, batched matvec, attention dot/AXPY, and fused int8 K/V widening directly in the attention loops; added `C6_POS` and `MatVecEngine.DefaultBlocks`. C6 16k median is 4.38 tok/s (from 4.14), attention 54 ms (from ~69 ms); 1k is 5.35 tok/s. Matvec remains bandwidth-bound at ~169 ms. Recorded in `Benchmark.md`; smoke **577 passed**.
+- Pass 66 (2026-12-11, sphere-first Visualizer S1–S8): implemented the accepted sphere-first navigation and collision layout. Core: deterministic spatial-hash `NodeCollisionSolver` at every scale with bucket-capacity pre-check and layout diagnostics (overlap pairs/worst ratio/iterations); link clearance stays bounded to ≤256 nodes. Desktop service: cached `VisualizerGraphIndex` with `BuildVisualizerOverviewAsync`/`GetVisualizerScopeAsync`/`GetVisualizerNeighborsAsync` (epoch + `StateChanged` invalidation, stale-load cancellation). Visualizer: solid primary/sub-cluster spheres with floating labels, translucent-plus-wire focused sphere, on-demand leaf scopes (25,000 default ceiling, `Showing N of M`, Load more), 32-bound on-demand neighbor hops, and the 64-sphere cap filled by count desc/key asc with every sub-cluster kept in the focus list. Benchmark recorded in `Benchmark.md` (`--layout-bench`, warm-up discarded). Default smoke **579 passed**; `--scale-gate` **581 passed**; Desktop.Tests **91 passed** (Windows runner); ModelFormats **26**, ModelInspector **25**, HardInspector **15 passed**. Step 8/M12 real-model/full-store frame-target acceptance remains open.
+- Pass 67 (2026-12-11, `ProjectAudit_20261211.md` high-priority fixes): paged open now retains persisted presentations instead of recalculating; the visualizer snapshot and overview share one epoch-cached index build (derivations/layout computed once per refresh) and the VM summary prefers overview cluster counts; CRC32 is table-driven with identical values; the collision solver pools its spatial hash across passes (alloc 41.97 → 9.07 MB/call @10k, identical diagnostics); smoke harness `AssertMatrixEqual`/`AssertComplexEqual` reject NaN, `--real-model-only` with zero tests run exits 1, and failures print stack traces. Default smoke **579 passed**; `--scale-gate` **581 passed**; Desktop.Tests **91 passed**; ModelFormats **26 passed**. Deferred audit items (training token-batching, recalc micro-opts, Graph3D coalescing, HardInspector fusion, CI) remain tracked in `ProjectAudit_20261211.md`.
 - Pass 59 (2026-12-06, `CurrentPlan_2.md` behavior comparison): live calculator comparison completed on the real Phi-4-mini g32 A12. Raw, Chat, Code, and RC Paper produced **no** GitHub/README/CI/HTML/upload markers, so conditional DPO was not triggered. The secondary one-fenced-Python-block criterion failed in all modes; recorded in `Benchmark.md`. Default smoke unchanged at **576 passed** after the AdditionalTools read-tool follow-up.
 - Pass 58 (2026-12-05, `CurrentPlan_2.md` AdditionalTools Part II Phase 2): **575 passed, 0 failed** on the default smoke suite; `--scale-gate` not re-run. Added approved `CodingSkills.Edit`/`Create`, write-effect allowlist entries and pins, `ICodingWriteApproval` with a Desktop modal, per-path locks, hash re-checks, atomic replace/create, BOM/EOL preservation, bounded diffs, write audit fields, write prompt instruction, and Desktop write toggle/validation. Solution, Desktop.Tests, and QualityGate builds: 0 warnings, 0 errors; Desktop STA runner not executed on WSL.
 - Pass 57 (2026-12-05, `CurrentPlan_2.md` AdditionalTools Part III): **572 passed, 0 failed** on the default smoke suite; `--scale-gate` not re-run. Added the per-run `ScratchpadStore` and `ScratchpadSkills.Stage`, snapshot injection through `{curr_summary}` while keeping `{existing_summary}` pure, tool-call-aware `\boxed{}` masking, filtered scratchpad allowlist loading, prompt advertisement, Desktop toggle/option, and smoke/Desktop coverage. Solution and Desktop.Tests builds: 0 warnings, 0 errors; Desktop STA runner not executed on WSL.
@@ -139,10 +143,14 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 | Pass 57: AdditionalTools Part III RC scratchpad | [Done] | Per-run bounded scratchpad, automatic next-turn snapshots, tool-call-safe boxed handling, filtered enablement, prompt/Desktop wiring, and tests. No persistence or graph mutation |
 | Pass 58: AdditionalTools Part II Phase 2 writes | [Done] | Approved EDIT/CREATE, write allowlist effects/pins, atomic writes, preserved BOM/EOL, bounded diffs, write audit, prompt/Desktop controls, and tests |
 | Pass 59: Behavior comparison and AdditionalTools read follow-ups | [Done] | Real calculator comparison recorded: no boilerplate markers, fenced-code criterion failed, DPO not triggered. Added approved-read `ListDirectory`/`FileInfo`, refreshed pins, tests, and docs |
-| Pass 60: C12 L0/L1 direction run | [Provisional] | 200-item Release run; direction/persistence passed with 0 path changes, but unframed prompts produced mostly empty outputs. Correctness labels require a rerun after the Pass 61 framing fix |
+| Pass 60: C12 L0/L1 direction run | [Superseded] | Direction/persistence passed, but unframed prompts produced mostly empty outputs; superseded by the framed Pass 63 rerun |
 | Pass 61: C9-A full gate + prompt framing | [Done/Fail] | Added Phi chat framing; 200-item gate: overall delta 1.0 pp, `number` delta 6.0 pp, McNemar p=0.8804, gate **FAIL**. Recorded |
 | Pass 62: C9-B category report | [Done] | 200-item non-gating run (~12 h): math 14/77 baseline and template, word 20/111; 0 tool calls/errors; physics deferred. Recorded |
 | Pass 63: C12 framed L0/L1 rerun | [Done] | 200-item run: 65 correct / 135 incorrect; 65/65 up, 135/135 down; 0 path changes; exact persistence. Recorded |
+| Pass 64: C10 fast training kernels | [Done] | AVX2 fp32 matvec/transpose path: 16-token step +823%, 32-token +858%; 512-token step 474 s; fast-vs-reference test added; smoke 577 |
+| Pass 65: inference AVX-512 + fused int8 attention | [Done] | C6 16k 4.38 tok/s (from 4.14), attention 54 ms (from ~69 ms), 1k 5.35 tok/s; matvec still bandwidth-bound |
+| Pass 66: sphere-first Visualizer S1–S8 | [Done] | Spatial-hash collision solver + diagnostics at every scale; cached overview index and scoped leaf/neighbor service APIs; solid/focused spheres, 25k leaf ceiling with Load more, 64-sphere cap by count/key. Smoke 579, scale-gate 581, Desktop.Tests 91 passed; M12 frame-target acceptance remains open |
+| Pass 67: audit remediation (paged-open skip, shared index, CRC table, solver pooling, harness fixes) | [Done] | Paged open retains persisted presentations; snapshot+overview share one index build; table CRC32 (values unchanged); solver alloc 42→9 MB @10k; NaN-safe matrix/complex asserts; vacuous real-model-only now exits 1. Smoke 579, scale-gate 581, Desktop.Tests 91 passed |
 | Phase 5: tests | [Done] | Baseline 412 passed / scale 414; final default 436 passed / scale 438. Full-budget real-model opt-in also passed (combined suite 438 passed) |
 | Phase 6: answer promotion | [Deferred] | Design not settled |
 
@@ -491,7 +499,7 @@ Verified in the default smoke suite (**475 passed, 0 failed**) and `--scale-gate
 | Item | Status | Where |
 |---|---|---|
 | Apply feedback and round-trip adjusted weight/penalty/path score | [Done] | `CoreDiskStreamingTests.OutcomeFeedbackCheckpointRoundTrip` |
-| Fake-model scoring harness and real L0/L1 C12 runs | [Done; C12 rerun pending] | Harness completed in Pass 55; first real run in Pass 60 verified direction/persistence, but correctness labels need the Pass 61 framing fix. Tracked in `CurrentPlan_2.md` |
+| Fake-model scoring harness and real L0/L1 C12 runs | [Done] | Harness completed in Pass 55; first real run in Pass 60 verified direction/persistence; framed rerun completed in Pass 63 |
 
 ## Pass 29: actual GCIDE corpus reader, bounded sample, and A12 payload check (2026-12-04) [Done; correction in Pass 39]
 
@@ -880,6 +888,68 @@ Implemented the accepted Option A shared-format layer and the initial HardInspec
 | Shared-format and integrity tests | [Done] | `OPEN-LRD.ModelFormats.Tests` 26, `tools/HardInspector.Tests` 12, `tools/ModelInspector.Tests` 25 |
 | Remaining enhancements | [Open] | Safetensors deep streaming stats, deferred IQ/TQ/MXFP4 decoders, and warm-up-discarded deep-scan timing in `Benchmark.md`; tracked in `CurrentPlan_2.md` |
 
+## Pass 65: inference AVX-512 and fused int8 attention (2026-12-08) [Done]
+
+Optimized the single-stream inference hot paths.
+
+| Item | Result |
+|---|---|
+| Matvec | AVX-512 16-wide int8 widening/FMA in the single and Group4 kernels; AVX2 fallback preserved |
+| Attention | AVX-512 dot/AXPY; int8 K/V rows widened directly in registers instead of staging through float buffers |
+| Threads | `MatVecEngine.DefaultBlocks` centralized; tools and `RCBench` use it |
+| C6 16k | 4.38 tok/s median (before 4.14), matvec ~169 ms, attention ~54 ms (before ~69 ms) |
+| C6 1k | 5.35 tok/s median, attention 9.4 ms |
+| C6 4k | 4.74 tok/s median, attention 25.1 ms |
+| Smoke | **577 passed, 0 failed** |
+| Limit | Matvec streams ~25 GB/s against a 26–29 GB/s ceiling; >5.4 tok/s at 1k needs fewer weight bytes |
+
+## Pass 67: audit remediation — paged-open skip, shared visualizer index, CRC table, solver pooling, harness fixes (2026-12-11) [Done]
+
+Implemented the high-priority fixes from `ProjectAudit_20261211.md`.
+
+| Item | Result |
+|---|---|
+| Paged open (P0) | `BuildPagedIndexesAndGraph` retains persisted presentations loaded from the store instead of unconditionally recalculating (mirrors the materialize skip); stores without a presentations partition still recalculate. Regression assert rides the paged-parity test (retaining stage reported) |
+| Visualizer double-build (P0) | `BuildGraphSnapshotAsync` now consumes the epoch-cached `VisualizerGraphIndex` datasets (presentations/derivations/layout) instead of refetching them, so refresh derives layout once for snapshot + overview; VM full-store cluster summary prefers overview index counts over a third presentation stream |
+| CRC32 (P1) | Bit-by-bit loop replaced with a generated 256-entry table (same reflected IEEE polynomial/init/xorout; values verified identical to the bitwise original and zlib). Stored checksums unchanged |
+| Collision solver pooling (P1) | Spatial hash dictionary and cell lists are cleared/refilled per pass instead of reallocated: identical diagnostics/iterations, alloc 41.97 → 9.07 MB/call @10k (`--layout-bench`, `Benchmark.md`) |
+| Test harness | `AssertMatrixEqual`/`AssertComplexEqual` reject NaN (matching infinities still pass; meta-tests added); `--real-model-only` with no tests run now exits 1 instead of a vacuous pass; Smoke failures print stack traces |
+| Verification | Solution build 0 warnings/errors; default smoke **579 passed**; `--scale-gate` **581 passed**; Desktop.Tests **91 passed** (Windows runner); ModelFormats.Tests **26 passed** |
+| Deferred from audit | Training token-batching/logits caching, recalc micro-optimizations (lock-free getters, index-aligned layout arrays), Graph3D rebuild coalescing, HardInspector fused streaming, CI/perf-gate additions — see `ProjectAudit_20261211.md` roadmap |
+
+## Pass 66: sphere-first Visualizer S1–S8 (2026-12-11) [Done]
+
+Implemented the accepted sphere-first plan in `HardInspector.md` (S1–S8) end to end.
+
+| Item | Result |
+|---|---|
+| S7 collision solver | New deterministic `NodeCollisionSolver` (3D spatial hash, Jacobi passes plus sequential refinement, bucket-boundary clamping, fixed pass budgets); the ≤256 quadratic spacing guard is removed. `NodeLayoutResult`/`NodeLayoutSnapshot` report overlap pairs, worst overlap ratio, and iterations; a capacity pre-check expands bucket radii once from summed exclusion volumes. Layout `Calculate` run order is neighbor → collision → bounded clearance → collision → clamp |
+| S8 link clearance | Unchanged passes, still bounded to graphs of ≤256 nodes so large leaves never pay O(E × N); the guard now applies only to clearance |
+| Service index/APIs | `CoreEngineService` caches a `VisualizerGraphIndex` (bucket/sub-cluster membership, presentations, derivations, layout, aggregated links) keyed by graph epoch and invalidated on `StateChanged`. `BuildVisualizerOverviewAsync` returns full-store sphere counts without per-node DTO conversion; `GetVisualizerScopeAsync` loads one leaf page (default ceiling applied by the caller) with whole-leaf totals/`IsTruncated`; `GetVisualizerNeighborsAsync` returns at most 32 incident neighbors without a full-store link load. Node/link conversion helpers were extracted from `BuildGraphSnapshotAsync` and shared by all paths |
+| S1/S2 spheres | `Graph3DControl` renders solid primary/sub-cluster spheres (`AppendSolidSphere`), the focused sphere as a translucent shell plus wire outline, floating sphere/sub-cluster labels (`ShowSphereLabels`), focused-sphere framing bounds, and sphere picking whenever spheres are shown. Legacy wireframe overlay remains available |
+| S3/S4 leaf scopes | VM on-demand scope loading replaces the 5,000-node snapshot cap for Standard/Semantic sphere-first navigation: `LeafNodeCeiling` (default 25,000, clamped) pages a leaf, status reports `Showing N of M nodes`, and Load more appends further pages. Turning `ShowClusterSpheres` off restores the legacy snapshot + `ClusterNodeBudget` behavior |
+| S5 neighbors | Scoped leaves fetch neighbor hops through the service (shared 32 bound, explicit per-hop action) and append them to the scope; snapshot-mode reveal is unchanged. Stale scope loads are cancelled by generation + token on focus change |
+| S6 64-sphere cap | Render slots fill by full-store node count descending, then parent bucket and cluster key ascending; `AvailableClusterFocus` lists every sub-cluster with loaded and total counts; `SubClusterSphereStatus` reports `Showing N of M sub-cluster spheres; use the focus list for the rest.` |
+| Verification | Default smoke **579 passed** (incl. solver determinism/bounds/capacity tests and `--layout-bench`); `--scale-gate` **581 passed**; Desktop.Tests **91 passed** via the Windows `dotnet.exe` runner (incl. 5 new sphere-first VM tests, 1 real-service overview/scope/neighbor test, STA window test with the seventh slider); `OPEN-LRD.ModelFormats.Tests` **26 passed**, `tools/ModelInspector.Tests` **25 passed**, `tools/HardInspector.Tests` **15 passed**; solution build 0 warnings/errors. Release `--layout-bench` timings recorded in `Benchmark.md` |
+| Remaining | Step 8/M12 full-scale acceptance only: real-model/full-store frame targets on the 16-logical-processor reference machine, attribution/similarity beyond seed budgets, and landmarks outside the loaded snapshot (`CurrentPlan_2.md` Step 8) |
+
+## Pass 64: C10 fast training kernels (2026-12-08) [Done]
+
+Added an AVX2 fp32 fast path for C10 training while keeping the fp64 reference path as the correctness default.
+
+| Item | Result |
+|---|---|
+| Forward matvec | Reuses `Kernels.DotRowAvx2` through `TrainingMath.MatVecFast` |
+| Backward/embedding gradient | New AVX2 block-parallel transpose matvec with row reuse |
+| LM head / embedding gradient | Fast path uses the same int8 kernel and transpose path |
+| Wiring | `tools/Trainer` and `tools/TrainingMeasure` use `TrainingModel(..., fast: true)`; smoke tests keep the reference path |
+| 16-token step | 96.147 s -> 10.452 s (**+823% throughput**) |
+| 32-token step | 187.037 s -> 19.518 s (**+858% throughput**) |
+| 512-token step | 474.033 s, 128.629 s forward, 1,357.6 MB step delta |
+| Correctness | Loss at 16/32 matches reference within ~3e-6; new fast-vs-reference smoke test passes |
+| Smoke | **577 passed, 0 failed** |
+| Scope | Training throughput only; single-stream decode remains memory-bandwidth-bound |
+
 ## Pass 63: C12 framed L0/L1 rerun (2026-12-08) [Done]
 
 Repeated the C12 direction run with the Pass 61 Phi chat framing.
@@ -926,11 +996,11 @@ The `math` template enabled `SymbolicSkills.*`, but the model made no tool calls
 | Decision | **FAIL** on the `number` per-type limit. Most items exhausted 512 tokens; only 3 reference items closed `\boxed{}` |
 | Artifacts | Untracked `.Storage/c9a-gate/`; recorded in `Benchmark.md` |
 
-The Pass 60 C12 correctness labels are now provisional: that run used the unframed prompt and mostly empty outputs. C12 should be repeated after the framing fix; its persistence/direction mechanics remain verified.
+The Pass 60 C12 correctness labels are superseded: that run used the unframed prompt and mostly empty outputs. The framed rerun was completed in Pass 63; the persistence/direction mechanics remain verified.
 
-## Pass 60: C12 L0/L1 feedback-direction run (2026-12-06) [Provisional]
+## Pass 60: C12 L0/L1 feedback-direction run (2026-12-06) [Superseded by Pass 63]
 
-Completed the configured C12 direction run and both configurations. **The correctness labels below are provisional:** this run predates the Pass 61 QualityGate chat-framing fix, so most reasoning outputs were empty. Direction and persistence mechanics remain valid; a framed rerun is required.
+Completed the configured C12 direction run and both configurations. **The correctness labels below are superseded:** this run predates the Pass 61 QualityGate chat-framing fix, so most reasoning outputs were empty. Direction and persistence mechanics remain valid; the framed rerun is in Pass 63.
 
 | Item | Status | Result |
 |---|---|---|

@@ -9,7 +9,8 @@ namespace OPEN_LRD.SmokeTests
     /// Presentation recalculation benchmark. Builds a seeded graph of senses and links in memory, then times
     /// repeated <c>RecalculateAllNodePresentations()</c> calls and records allocation per call.
     /// Run with: <c>--recalc-bench [senses] [linksPerSense] [calls]</c>.
-    /// Graphs of 256 nodes or fewer use the quadratic refinement passes; larger graphs skip them.
+    /// Node collision resolution uses the spatial-hash solver at every scale; graphs of 256 nodes
+    /// or fewer additionally run the bounded link-clearance passes.
     /// </summary>
     internal static class RecalcBenchmark
     {

@@ -26,6 +26,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Run("CoreEngineService executes real RcDecoder loop under OutputGate, streams live updates, and stages \\boxed{} answer", RealRcDecoderIntegrationTest);
             TestHarness.Run("CoreEngineService loads tiny .a12 into paged Decoder, uses PrefillBatched in RC & Direct Prompt, and falls back with LoRA", RealPagedDecoderBatchedPrefillAndDirectPromptTest);
             TestHarness.Run("CoreEngineService grounds RC and Direct prompts and executes verified KnowledgeSkills tools", RealGroundingAndKnowledgeToolsTest);
+            TestHarness.Run("CoreEngineService sphere-first overview, scoped leaf pages, neighbors, and index invalidation", SphereFirstServiceOverviewScopeNeighborsTest);
         }
 
         private static void InitOutputGateAndFallbackTest()
@@ -484,6 +485,70 @@ namespace OPEN_LRD.Desktop.Tests
             {
                 InputTokens.Add(token);
                 return inner.Forward(token, position);
+            }
+        }
+
+        private static void SphereFirstServiceOverviewScopeNeighborsTest()
+        {
+            var svc = new CoreEngineService();
+            svc.ResetCoreAsync().GetAwaiter().GetResult();
+            svc.InitializeCoreAsync(enableOutputGate: false).GetAwaiter().GetResult();
+            try
+            {
+                svc.IngestDirectTextAsync("Alpha beta gamma. Beta delta epsilon. Gamma zeta eta theta.", null, isDryRun: false)
+                    .GetAwaiter().GetResult();
+
+                VisualizerOverviewDto overview = svc.BuildVisualizerOverviewAsync().GetAwaiter().GetResult();
+                TestHarness.Assert(overview.TotalNodeCount > 0, "Sphere-first overview should index the staged graph.");
+                TestHarness.AssertEqual(overview.TotalNodeCount, overview.Buckets.Sum(bucket => bucket.NodeCount),
+                    "Overview bucket counts should sum to the full-store total (not a capped snapshot).");
+                TestHarness.AssertEqual(overview.Layout?.Buckets.Count ?? -1, overview.Buckets.Count,
+                    "Overview should carry one row per layout bucket sphere.");
+
+                VisualizerOverviewBucketDto largest = overview.Buckets
+                    .OrderByDescending(bucket => bucket.NodeCount)
+                    .ThenBy(bucket => bucket.BucketKey, StringComparer.Ordinal)
+                    .First();
+                TestHarness.Assert(largest.NodeCount >= 2, "The staged fixture should produce a multi-node leaf bucket.");
+
+                VisualizerScopeDto firstPage = svc.GetVisualizerScopeAsync(
+                    new VisualizerScopeRequest(largest.BucketKey, null, MaxNodes: 2, MaxLinks: 100)).GetAwaiter().GetResult();
+                TestHarness.AssertEqual(largest.NodeCount, firstPage.TotalNodeCount,
+                    "Scope totals should describe the whole leaf, not the returned page.");
+                TestHarness.AssertEqual(Math.Min(2, largest.NodeCount), firstPage.Nodes.Count,
+                    "Scope pages should honor the requested ceiling page size.");
+                TestHarness.Assert(firstPage.Nodes.All(node =>
+                        string.Equals(node.LayoutBucketKey, largest.BucketKey, StringComparison.Ordinal)),
+                    "Scoped nodes should come only from the requested bucket.");
+                var firstPageIds = firstPage.Nodes.Select(node => node.Id).ToHashSet();
+                TestHarness.Assert(firstPage.Links.All(link =>
+                        firstPageIds.Contains(link.SourceId) && firstPageIds.Contains(link.TargetId)),
+                    "Scoped links should have both endpoints inside the returned page.");
+
+                VisualizerScopeDto secondPage = svc.GetVisualizerScopeAsync(
+                    new VisualizerScopeRequest(largest.BucketKey, null, MaxNodes: 2, MaxLinks: 100, Offset: 2)).GetAwaiter().GetResult();
+                TestHarness.Assert(!secondPage.Nodes.Select(node => node.Id).Intersect(firstPageIds).Any(),
+                    "Paged scope loads should be disjoint by offset.");
+
+                VisualizerNeighborResultDto neighbors = svc.GetVisualizerNeighborsAsync(
+                    new[] { firstPage.Nodes[0].Id }, maxNeighbors: 32).GetAwaiter().GetResult();
+                TestHarness.Assert(neighbors.Nodes.Count <= 32, "Neighbor reveal should respect the 32-neighbor bound.");
+                TestHarness.Assert(neighbors.Nodes.All(node => node.Id != firstPage.Nodes[0].Id),
+                    "Neighbor reveal should exclude the frontier node itself.");
+                TestHarness.Assert(neighbors.Links.All(link =>
+                        link.SourceId == firstPage.Nodes[0].Id || link.TargetId == firstPage.Nodes[0].Id),
+                    "Neighbor links should be incident to the frontier node.");
+
+                int totalBefore = overview.TotalNodeCount;
+                svc.IngestDirectTextAsync("Zxqv uniquequokka words appear now. Quokkaunique sentences follow here.", null, isDryRun: false)
+                    .GetAwaiter().GetResult();
+                VisualizerOverviewDto refreshed = svc.BuildVisualizerOverviewAsync().GetAwaiter().GetResult();
+                TestHarness.Assert(refreshed.TotalNodeCount > totalBefore,
+                    "State changes should invalidate the cached sphere-first index so new nodes appear in the overview.");
+            }
+            finally
+            {
+                svc.ResetCoreAsync().GetAwaiter().GetResult();
             }
         }
 

@@ -472,17 +472,31 @@ namespace OPEN_LRD.Persistence
             return SHA256.HashData(stream);
         }
 
+        // Reflected CRC-32 (IEEE 802.3, polynomial 0xEDB88320) table, generated once from the
+        // same polynomial the previous bit-by-bit loop used, so stored checksums are unchanged.
+        private static readonly uint[] CrcTable = BuildCrcTable();
+
+        private static uint[] BuildCrcTable()
+        {
+            var table = new uint[256];
+            for (uint i = 0; i < table.Length; i++)
+            {
+                uint crc = i;
+                for (int bit = 0; bit < 8; bit++)
+                {
+                    crc = (crc & 1) != 0 ? 0xEDB88320 ^ (crc >> 1) : crc >> 1;
+                }
+                table[i] = crc;
+            }
+            return table;
+        }
+
         private static uint Crc32(ReadOnlySpan<byte> bytes)
         {
             uint crc = 0xFFFFFFFF;
             foreach (byte value in bytes)
             {
-                crc ^= value;
-                for (int bit = 0; bit < 8; bit++)
-                {
-                    uint mask = (uint)-(int)(crc & 1);
-                    crc = (crc >> 1) ^ (0xEDB88320 & mask);
-                }
+                crc = CrcTable[(crc ^ value) & 0xFF] ^ (crc >> 8);
             }
             return ~crc;
         }

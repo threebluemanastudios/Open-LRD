@@ -206,7 +206,7 @@ namespace QualityGate
 
             var runtimeWatch = Stopwatch.StartNew();
             {
-                var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, Environment.ProcessorCount);
+                var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, MatVecEngine.DefaultBlocks);
                 var prefixCache = new PrefixCache(narrow, KvMode.Int8, 64, 512L * 1024 * 1024);
                 int runtimeIndex = 0;
                 foreach (C9Item item in manifest.Items)
@@ -297,7 +297,7 @@ namespace QualityGate
             manifest.OutputGateSha256 = ExpectedOutputGateSha256;
             var summaries = new Dictionary<string, CategorySummary>(StringComparer.Ordinal);
             var results = new List<CategoryItemResult>();
-            var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, Environment.ProcessorCount);
+            var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, MatVecEngine.DefaultBlocks);
             PromptTemplateEntry math = PromptTemplates.Math;
             PromptTemplateEntry word = PromptTemplates.Word;
 

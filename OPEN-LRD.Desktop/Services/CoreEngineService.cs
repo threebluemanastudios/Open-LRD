@@ -46,7 +46,17 @@ namespace OPEN_LRD.Desktop.Services
         /// <summary>Optional test seam allowing deterministic fake models to run through <see cref="RunRcInferenceAsync"/> without a 4 GB file.</summary>
         internal (ILocalModel Model, IRcTokenizer Tokenizer)? TestModelOverride { get; set; }
 
-        private void NotifyStateChanged() => StateChanged?.Invoke();
+        private readonly object visualizerIndexSync = new();
+        private VisualizerGraphIndex? visualizerIndex;
+
+        private void NotifyStateChanged()
+        {
+            lock (visualizerIndexSync)
+            {
+                visualizerIndex = null;
+            }
+            StateChanged?.Invoke();
+        }
 
         private static string NormalizePrompt(string? text) =>
             string.IsNullOrWhiteSpace(text)
@@ -2146,21 +2156,18 @@ namespace OPEN_LRD.Desktop.Services
                         0);
                 }
 
-                var presentations = Core.GetNodePresentations();
-                progress?.Report(new VisualizerSnapshotProgressDto(15, "Fetched node presentations"));
-                var derivations = Core.GetNodeDerivationSnapshots();
-                progress?.Report(new VisualizerSnapshotProgressDto(35, "Built node derivations"));
-                var layout = Core.GetNodeLayoutSnapshot(derivations);
-                progress?.Report(new VisualizerSnapshotProgressDto(45, "Calculated node layout"));
-                WeightModel? modelForTokenIds;
-                Dictionary<Guid, int>? tokenIdsByWordId;
-                lock (modelSync)
-                {
-                    modelForTokenIds = loadedWeightModel;
-                    tokenIdsByWordId = loadedModelTokenWordIds;
-                }
+                // Share the epoch-cached index datasets with the sphere-first overview so a
+                // refresh derives presentations/layout once instead of twice. The index is
+                // validated by graph epoch and invalidated on StateChanged, matching the
+                // freshness the previous always-refetch snapshot had for service mutations.
+                VisualizerGraphIndex index = EnsureVisualizerIndex(cancellationToken, progress);
+                var presentations = index.Presentations;
+                var derivations = index.Derivations;
+                var layout = index.Layout;
+                progress?.Report(new VisualizerSnapshotProgressDto(45, "Fetched node presentations, derivations, and layout"));
                 var nodeList = new List<VisualizerNodeDto>();
                 var labelsById = new Dictionary<Guid, string>();
+                var tokenContext = new VisualizerNodeConversionContext(this);
 
                 int count = 0;
                 int nodeTotal = Math.Max(1, Math.Min(maxNodes, presentations.Count));
@@ -2176,66 +2183,7 @@ namespace OPEN_LRD.Desktop.Services
 
                     var repr = kvp.Value;
                     Guid nodeId = repr.GetNodeID();
-                    var node = Core.GetTrustedNode(nodeId) ?? Core.GetUntrustedNode(nodeId);
-                    derivations.TryGetValue(nodeId, out var deriv);
-                    string? partOfSpeech = node?.TargetKind == NodeTargetKind.Word
-                        ? Core.GetTrustedWordBox(node.TargetID)?.GetPartOfSpeech()?.ToString()
-                        : null;
-                    int? modelTokenId = null;
-                    if (partOfSpeech == nameof(PartOfSpeech.Model) && modelForTokenIds is not null)
-                    {
-                        if (tokenIdsByWordId is null)
-                        {
-                            tokenIdsByWordId = BuildModelTokenWordIdIndex(modelForTokenIds);
-                            lock (modelSync)
-                            {
-                                if (ReferenceEquals(loadedWeightModel, modelForTokenIds))
-                                {
-                                    loadedModelTokenWordIds ??= tokenIdsByWordId;
-                                    tokenIdsByWordId = loadedModelTokenWordIds;
-                                }
-                            }
-                        }
-                        if (tokenIdsByWordId.TryGetValue(node!.TargetID, out int tokenId)) modelTokenId = tokenId;
-                    }
-
-                    uint color = repr.GetColor();
-                    byte r = (byte)((color >> 16) & 0xFF);
-                    byte g = (byte)((color >> 8) & 0xFF);
-                    byte b = (byte)(color & 0xFF);
-                    var pos = repr.GetPosition();
-
-                    string label = repr.GetTextLabel()
-                        ?? deriv?.Summary
-                        ?? node?.Label
-                        ?? nodeId.ToString("N")[..8];
-
-                    labelsById[nodeId] = label;
-
-                    nodeList.Add(new VisualizerNodeDto(
-                        Id: nodeId,
-                        Label: label,
-                        TargetKind: node?.TargetKind.ToString() ?? deriv?.TargetKind.ToString() ?? "Unknown",
-                        X: pos.X,
-                        Y: pos.Y,
-                        Z: pos.Z,
-                        Size: repr.GetSize(),
-                        TrustRating: deriv?.TrustRating ?? (node?.IsTrusted == true ? 0.6 : 0.3),
-                        R: r,
-                        G: g,
-                        B: b,
-                        TargetId: node?.TargetID ?? deriv?.TargetId ?? Guid.Empty,
-                        IsTrusted: node?.IsTrusted ?? deriv?.IsTrusted ?? true,
-                        Class: deriv?.DerivedClass?.ToString() ?? "None",
-                        Weight: deriv?.Weight ?? 0.0,
-                        Summary: deriv?.Summary ?? label,
-                        VerifiedReferences: node?.GetVerifiedReferences() ?? 0,
-                        InvalidReferences: node?.GetInvalidReferences() ?? 0,
-                        IncidentLinkCount: deriv?.Links.Count ?? 0,
-                        LayoutBucketKey: layout.NodeBuckets.TryGetValue(nodeId, out string? bucketKey) ? bucketKey : "",
-                        PartOfSpeech: partOfSpeech,
-                        ModelTokenId: modelTokenId,
-                        ClusterKey: repr.GetClusterKey()));
+                    nodeList.Add(ConvertVisualizerNode(nodeId, repr, derivations, layout, tokenContext, labelsById));
                 }
 
                 var links = new List<VisualizerLinkDto>();
@@ -2252,102 +2200,14 @@ namespace OPEN_LRD.Desktop.Services
                         int linkPercent = 75 + 15 * linkCount / linkTotal;
                         progress?.Report(new VisualizerSnapshotProgressDto(linkPercent, $"Converting link {linkCount:N0}"));
                     }
-                    LinkCost? cost = Core.GetLinkCost(link.Provenance.AssertionId);
-                    labelsById.TryGetValue(link.SourceNodeId, out string? srcLbl);
-                    labelsById.TryGetValue(link.TargetNodeId, out string? dstLbl);
-
-                    links.Add(new VisualizerLinkDto(
-                        SourceId: link.SourceNodeId,
-                        TargetId: link.TargetNodeId,
-                        RelationType: link.RelationType.ToString(),
-                        Confidence: link.Weight,
-                        AssertionId: link.Provenance.AssertionId,
-                        SourceLabel: srcLbl ?? link.SourceNodeId.ToString("N")[..8],
-                        TargetLabel: dstLbl ?? link.TargetNodeId.ToString("N")[..8],
-                        Label: link.Label,
-                        Origin: link.Provenance.Origin.ToString(),
-                        Author: link.Provenance.Author,
-                        AssertedUtc: link.Provenance.AssertedAt,
-                        BaseCost: cost?.Base ?? 0.0,
-                        PenaltyCost: cost?.Penalty ?? 0.0));
+                    links.Add(ConvertTrustedLink(link, labelsById));
                 }
 
-                var nodeIdsByTarget = nodeList
-                    .Where(node => node.TargetId != Guid.Empty)
-                    .GroupBy(node => (node.TargetId, node.TargetKind))
-                    .ToDictionary(group => group.Key, group => group.First().Id);
-                var stagedLinks = new List<VisualizerLinkDto>();
-                var stagedLinkKeys = new HashSet<(Guid SourceId, Guid TargetId, string RelationType)>(
-                    links.Select(link => (link.SourceId, link.TargetId, link.RelationType)));
-
-                void AddStagedContainmentLink(
-                    Guid sourceTargetId,
-                    string sourceKind,
-                    Guid targetTargetId,
-                    string targetKind,
-                    string relationType)
-                {
-                    if (!nodeIdsByTarget.TryGetValue((sourceTargetId, sourceKind), out Guid sourceNodeId) ||
-                        !nodeIdsByTarget.TryGetValue((targetTargetId, targetKind), out Guid targetNodeId) ||
-                        !stagedLinkKeys.Add((sourceNodeId, targetNodeId, relationType)))
-                    {
-                        return;
-                    }
-
-                    labelsById.TryGetValue(sourceNodeId, out string? sourceLabel);
-                    labelsById.TryGetValue(targetNodeId, out string? targetLabel);
-                    stagedLinks.Add(new VisualizerLinkDto(
-                        SourceId: sourceNodeId,
-                        TargetId: targetNodeId,
-                        RelationType: relationType,
-                        Confidence: 0.0,
-                        AssertionId: Guid.Empty,
-                        SourceLabel: sourceLabel ?? sourceNodeId.ToString("N")[..8],
-                        TargetLabel: targetLabel ?? targetNodeId.ToString("N")[..8],
-                        Label: "Visual-only staged containment",
-                        Origin: "StagedContainment",
-                        IsVisualOnly: true));
-                }
-
-                progress?.Report(new VisualizerSnapshotProgressDto(90, "Converting staged sentence links"));
-                foreach (Guid sentenceId in Core.GetUntrustedSentenceIds().OrderBy(id => id))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var sentence = Core.GetUntrustedSentenceBox(sentenceId);                    foreach (Guid wordId in sentence?.GetWords() ?? new List<Guid>())
-                    {
-                        AddStagedContainmentLink(sentenceId, "Sentence", wordId, "Word", "ContainsWord");
-                    }
-                }
-
-                progress?.Report(new VisualizerSnapshotProgressDto(92, "Converting staged word/symbol links"));
-                foreach (Guid wordId in Core.GetUntrustedWordIds().OrderBy(id => id))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var word = Core.GetUntrustedWordBox(wordId);
-                    foreach (Guid symbolId in word?.GetSymbols() ?? new List<Guid>())
-                    {
-                        AddStagedContainmentLink(wordId, "Word", symbolId, "Symbol", "ContainsSymbol");
-                    }
-                }
-
-                links.AddRange(stagedLinks
-                    .OrderBy(link => link.SourceId)
-                    .ThenBy(link => link.TargetId)
-                    .ThenBy(link => link.RelationType, StringComparer.Ordinal));
+                progress?.Report(new VisualizerSnapshotProgressDto(90, "Converting staged containment links"));
+                links.AddRange(BuildStagedContainmentLinks(nodeList, labelsById, links, cancellationToken));
                 progress?.Report(new VisualizerSnapshotProgressDto(95, "Assembling snapshot layout"));
 
-                var layoutDto = new VisualizerLayoutDto(
-                    layout.Buckets.Select(bucket => new VisualizerLayoutBucketDto(
-                        bucket.Key,
-                        bucket.TargetKind.ToString(),
-                        bucket.IsTrusted,
-                        bucket.Center.X,
-                        bucket.Center.Y,
-                        bucket.Center.Z,
-                        bucket.Radius)).ToArray(),
-                    layout.CoreAnchor.X,
-                    layout.CoreAnchor.Y,
-                    layout.CoreAnchor.Z);
+                var layoutDto = BuildLayoutDto(layout);
 
                 progress?.Report(new VisualizerSnapshotProgressDto(100, "Snapshot complete"));
                 return new VisualizerSnapshotDto(
@@ -2370,6 +2230,637 @@ namespace OPEN_LRD.Desktop.Services
                 tokenIdsByWordId[wordId] = tokenId;
             }
             return tokenIdsByWordId;
+        }
+
+        /// <summary>Lazily resolves loaded-model token identifiers for node conversion, publishing the shared index once.</summary>
+        private sealed class VisualizerNodeConversionContext
+        {
+            private readonly CoreEngineService service;
+            private WeightModel? model;
+            private Dictionary<Guid, int>? tokenIdsByWordId;
+            private bool initialized;
+
+            internal VisualizerNodeConversionContext(CoreEngineService service)
+            {
+                this.service = service;
+            }
+
+            internal int? ResolveModelTokenId(string? partOfSpeech, Guid targetId)
+            {
+                if (partOfSpeech != nameof(PartOfSpeech.Model)) return null;
+                if (!initialized)
+                {
+                    lock (service.modelSync)
+                    {
+                        model = service.loadedWeightModel;
+                        tokenIdsByWordId = service.loadedModelTokenWordIds;
+                    }
+                    initialized = true;
+                }
+                if (model is null) return null;
+                if (tokenIdsByWordId is null)
+                {
+                    tokenIdsByWordId = BuildModelTokenWordIdIndex(model);
+                    lock (service.modelSync)
+                    {
+                        if (ReferenceEquals(service.loadedWeightModel, model))
+                        {
+                            service.loadedModelTokenWordIds ??= tokenIdsByWordId;
+                            tokenIdsByWordId = service.loadedModelTokenWordIds;
+                        }
+                    }
+                }
+                return tokenIdsByWordId.TryGetValue(targetId, out int tokenId) ? tokenId : null;
+            }
+        }
+
+        private VisualizerNodeDto ConvertVisualizerNode(
+            Guid nodeId,
+            NodeRepresentation repr,
+            IReadOnlyDictionary<Guid, NodeDerivationSnapshot> derivations,
+            NodeLayoutSnapshot layout,
+            VisualizerNodeConversionContext tokenContext,
+            IDictionary<Guid, string>? labelsById)
+        {
+            var node = Core.GetTrustedNode(nodeId) ?? Core.GetUntrustedNode(nodeId);
+            derivations.TryGetValue(nodeId, out var deriv);
+            string? partOfSpeech = node?.TargetKind == NodeTargetKind.Word
+                ? Core.GetTrustedWordBox(node.TargetID)?.GetPartOfSpeech()?.ToString()
+                : null;
+            int? modelTokenId = tokenContext.ResolveModelTokenId(partOfSpeech, node?.TargetID ?? Guid.Empty);
+
+            uint color = repr.GetColor();
+            byte r = (byte)((color >> 16) & 0xFF);
+            byte g = (byte)((color >> 8) & 0xFF);
+            byte b = (byte)(color & 0xFF);
+            var pos = repr.GetPosition();
+
+            string label = repr.GetTextLabel()
+                ?? deriv?.Summary
+                ?? node?.Label
+                ?? nodeId.ToString("N")[..8];
+
+            if (labelsById is not null) labelsById[nodeId] = label;
+
+            return new VisualizerNodeDto(
+                Id: nodeId,
+                Label: label,
+                TargetKind: node?.TargetKind.ToString() ?? deriv?.TargetKind.ToString() ?? "Unknown",
+                X: pos.X,
+                Y: pos.Y,
+                Z: pos.Z,
+                Size: repr.GetSize(),
+                TrustRating: deriv?.TrustRating ?? (node?.IsTrusted == true ? 0.6 : 0.3),
+                R: r,
+                G: g,
+                B: b,
+                TargetId: node?.TargetID ?? deriv?.TargetId ?? Guid.Empty,
+                IsTrusted: node?.IsTrusted ?? deriv?.IsTrusted ?? true,
+                Class: deriv?.DerivedClass?.ToString() ?? "None",
+                Weight: deriv?.Weight ?? 0.0,
+                Summary: deriv?.Summary ?? label,
+                VerifiedReferences: node?.GetVerifiedReferences() ?? 0,
+                InvalidReferences: node?.GetInvalidReferences() ?? 0,
+                IncidentLinkCount: deriv?.Links.Count ?? 0,
+                LayoutBucketKey: layout.NodeBuckets.TryGetValue(nodeId, out string? bucketKey) ? bucketKey : "",
+                PartOfSpeech: partOfSpeech,
+                ModelTokenId: modelTokenId,
+                ClusterKey: repr.GetClusterKey());
+        }
+
+        private static VisualizerLinkDto ConvertTrustedLink(
+            NodeLink link,
+            IReadOnlyDictionary<Guid, string> labelsById)
+        {
+            LinkCost? cost = Core.GetLinkCost(link.Provenance.AssertionId);
+            labelsById.TryGetValue(link.SourceNodeId, out string? srcLbl);
+            labelsById.TryGetValue(link.TargetNodeId, out string? dstLbl);
+
+            return new VisualizerLinkDto(
+                SourceId: link.SourceNodeId,
+                TargetId: link.TargetNodeId,
+                RelationType: link.RelationType.ToString(),
+                Confidence: link.Weight,
+                AssertionId: link.Provenance.AssertionId,
+                SourceLabel: srcLbl ?? link.SourceNodeId.ToString("N")[..8],
+                TargetLabel: dstLbl ?? link.TargetNodeId.ToString("N")[..8],
+                Label: link.Label,
+                Origin: link.Provenance.Origin.ToString(),
+                Author: link.Provenance.Author,
+                AssertedUtc: link.Provenance.AssertedAt,
+                BaseCost: cost?.Base ?? 0.0,
+                PenaltyCost: cost?.Penalty ?? 0.0);
+        }
+
+        private static string ResolveVisualizerLabel(
+            Guid nodeId,
+            NodeRepresentation? repr,
+            NodeDerivationSnapshot? deriv) =>
+            repr?.GetTextLabel() ?? deriv?.Summary ?? nodeId.ToString("N")[..8];
+
+        private List<VisualizerLinkDto> BuildStagedContainmentLinks(
+            IReadOnlyList<VisualizerNodeDto> nodes,
+            IReadOnlyDictionary<Guid, string> labelsById,
+            IEnumerable<VisualizerLinkDto> existingLinks,
+            CancellationToken cancellationToken)
+        {
+            var nodeIdsByTarget = nodes
+                .Where(node => node.TargetId != Guid.Empty)
+                .GroupBy(node => (node.TargetId, node.TargetKind))
+                .ToDictionary(group => group.Key, group => group.First().Id);
+            var stagedLinks = new List<VisualizerLinkDto>();
+            var stagedLinkKeys = new HashSet<(Guid SourceId, Guid TargetId, string RelationType)>(
+                existingLinks.Select(link => (link.SourceId, link.TargetId, link.RelationType)));
+
+            void AddStagedContainmentLink(
+                Guid sourceTargetId,
+                string sourceKind,
+                Guid targetTargetId,
+                string targetKind,
+                string relationType)
+            {
+                if (!nodeIdsByTarget.TryGetValue((sourceTargetId, sourceKind), out Guid sourceNodeId) ||
+                    !nodeIdsByTarget.TryGetValue((targetTargetId, targetKind), out Guid targetNodeId) ||
+                    !stagedLinkKeys.Add((sourceNodeId, targetNodeId, relationType)))
+                {
+                    return;
+                }
+
+                labelsById.TryGetValue(sourceNodeId, out string? sourceLabel);
+                labelsById.TryGetValue(targetNodeId, out string? targetLabel);
+                stagedLinks.Add(new VisualizerLinkDto(
+                    SourceId: sourceNodeId,
+                    TargetId: targetNodeId,
+                    RelationType: relationType,
+                    Confidence: 0.0,
+                    AssertionId: Guid.Empty,
+                    SourceLabel: sourceLabel ?? sourceNodeId.ToString("N")[..8],
+                    TargetLabel: targetLabel ?? targetNodeId.ToString("N")[..8],
+                    Label: "Visual-only staged containment",
+                    Origin: "StagedContainment",
+                    IsVisualOnly: true));
+            }
+
+            foreach (Guid sentenceId in Core.GetUntrustedSentenceIds().OrderBy(id => id))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var sentence = Core.GetUntrustedSentenceBox(sentenceId);
+                foreach (Guid wordId in sentence?.GetWords() ?? new List<Guid>())
+                {
+                    AddStagedContainmentLink(sentenceId, "Sentence", wordId, "Word", "ContainsWord");
+                }
+            }
+
+            foreach (Guid wordId in Core.GetUntrustedWordIds().OrderBy(id => id))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var word = Core.GetUntrustedWordBox(wordId);
+                foreach (Guid symbolId in word?.GetSymbols() ?? new List<Guid>())
+                {
+                    AddStagedContainmentLink(wordId, "Word", symbolId, "Symbol", "ContainsSymbol");
+                }
+            }
+
+            return stagedLinks
+                .OrderBy(link => link.SourceId)
+                .ThenBy(link => link.TargetId)
+                .ThenBy(link => link.RelationType, StringComparer.Ordinal)
+                .ToList();
+        }
+
+        private static VisualizerLayoutDto BuildLayoutDto(NodeLayoutSnapshot layout) =>
+            new VisualizerLayoutDto(
+                layout.Buckets.Select(bucket => new VisualizerLayoutBucketDto(
+                    bucket.Key,
+                    bucket.TargetKind.ToString(),
+                    bucket.IsTrusted,
+                    bucket.Center.X,
+                    bucket.Center.Y,
+                    bucket.Center.Z,
+                    bucket.Radius)).ToArray(),
+                layout.CoreAnchor.X,
+                layout.CoreAnchor.Y,
+                layout.CoreAnchor.Z);
+
+        /// <summary>
+        /// Cached sphere-first index: node buckets and persisted sub-cluster membership
+        /// plus the raw presentation/derivation/layout snapshots shared by the legacy
+        /// snapshot builder and scoped conversion. Built once per graph epoch;
+        /// invalidated by <see cref="NotifyStateChanged"/> and epoch checks. The overview
+        /// itself never converts every node to a DTO.
+        /// </summary>
+        private sealed class VisualizerGraphIndex
+        {
+            internal VisualizerGraphIndex(
+                long epoch,
+                IReadOnlyDictionary<UInt128, NodeRepresentation> presentations,
+                IReadOnlyDictionary<Guid, NodeRepresentation> presentationsByNodeId,
+                IReadOnlyDictionary<Guid, NodeDerivationSnapshot> derivations,
+                NodeLayoutSnapshot layout,
+                IReadOnlyDictionary<string, Guid[]> bucketNodeIds,
+                IReadOnlyDictionary<(string BucketKey, string ClusterKey), Guid[]> subClusterNodeIds,
+                VisualizerOverviewDto overview)
+            {
+                Epoch = epoch;
+                Presentations = presentations;
+                PresentationsByNodeId = presentationsByNodeId;
+                Derivations = derivations;
+                Layout = layout;
+                BucketNodeIds = bucketNodeIds;
+                SubClusterNodeIds = subClusterNodeIds;
+                Overview = overview;
+            }
+
+            internal long Epoch { get; }
+            internal IReadOnlyDictionary<UInt128, NodeRepresentation> Presentations { get; }
+            internal IReadOnlyDictionary<Guid, NodeRepresentation> PresentationsByNodeId { get; }
+            internal IReadOnlyDictionary<Guid, NodeDerivationSnapshot> Derivations { get; }
+            internal NodeLayoutSnapshot Layout { get; }
+            internal IReadOnlyDictionary<string, Guid[]> BucketNodeIds { get; }
+            internal IReadOnlyDictionary<(string BucketKey, string ClusterKey), Guid[]> SubClusterNodeIds { get; }
+            internal VisualizerOverviewDto Overview { get; }
+        }
+
+        private VisualizerGraphIndex EnsureVisualizerIndex(
+            CancellationToken cancellationToken,
+            IProgress<VisualizerSnapshotProgressDto>? progress)
+        {
+            lock (visualizerIndexSync)
+            {
+                long epoch = CurrentGraphEpoch;
+                if (visualizerIndex is not null && visualizerIndex.Epoch == epoch)
+                {
+                    return visualizerIndex;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                progress?.Report(new VisualizerSnapshotProgressDto(10, "Building sphere-first graph index"));
+                var presentations = Core.GetNodePresentations();
+                progress?.Report(new VisualizerSnapshotProgressDto(25, "Fetched node presentations"));
+                var derivations = Core.GetNodeDerivationSnapshots();
+                var layout = Core.GetNodeLayoutSnapshot(derivations);
+                progress?.Report(new VisualizerSnapshotProgressDto(45, "Calculated node layout"));
+
+                var presentationsByNodeId = new Dictionary<Guid, NodeRepresentation>(presentations.Count);
+                foreach (NodeRepresentation repr in presentations.Values)
+                {
+                    presentationsByNodeId[repr.GetNodeID()] = repr;
+                }
+
+                var bucketLists = new Dictionary<string, List<Guid>>(StringComparer.Ordinal);
+                foreach (KeyValuePair<Guid, string> assignment in layout.NodeBuckets)
+                {
+                    if (!bucketLists.TryGetValue(assignment.Value, out List<Guid>? list))
+                    {
+                        list = new List<Guid>();
+                        bucketLists[assignment.Value] = list;
+                    }
+                    list.Add(assignment.Key);
+                }
+
+                var bucketNodeIds = new Dictionary<string, Guid[]>(StringComparer.Ordinal);
+                foreach (KeyValuePair<string, List<Guid>> entry in bucketLists)
+                {
+                    entry.Value.Sort();
+                    bucketNodeIds[entry.Key] = entry.Value.ToArray();
+                }
+
+                var subClusterLists = new Dictionary<(string BucketKey, string ClusterKey), List<Guid>>();
+                foreach (KeyValuePair<string, Guid[]> entry in bucketNodeIds)
+                {
+                    foreach (Guid nodeId in entry.Value)
+                    {
+                        if (!presentationsByNodeId.TryGetValue(nodeId, out NodeRepresentation? repr)) continue;
+                        string? clusterKey = repr.GetClusterKey();
+                        if (string.IsNullOrWhiteSpace(clusterKey)) continue;
+                        var key = (entry.Key, clusterKey);
+                        if (!subClusterLists.TryGetValue(key, out List<Guid>? list))
+                        {
+                            list = new List<Guid>();
+                            subClusterLists[key] = list;
+                        }
+                        list.Add(nodeId);
+                    }
+                }
+                var subClusterNodeIds = subClusterLists.ToDictionary(
+                    entry => entry.Key, entry => entry.Value.ToArray());
+
+                // Distinct trusted assertions (deduped like the layout calculator), bucket
+                // link counts, and aggregated cross-bucket counts for the overview rows.
+                var bucketLinkCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+                var aggregates = new Dictionary<(string Source, string Target), (int Count, double Confidence)>();
+                var countedAssertions = new HashSet<(Guid AssertionId, Guid First, Guid Second)>();
+                int totalLinkCount = 0;
+                int visited = 0;
+                foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in derivations.OrderBy(pair => pair.Key))
+                {
+                    if ((++visited & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    Guid sourceId = entry.Key;
+                    if (!layout.NodeBuckets.TryGetValue(sourceId, out string? sourceBucket)) continue;
+                    foreach (NodeDerivationLink link in entry.Value.Links)
+                    {
+                        Guid otherId = link.OtherNodeId;
+                        if (otherId == sourceId) continue;
+                        Guid first = sourceId.CompareTo(otherId) < 0 ? sourceId : otherId;
+                        Guid second = sourceId.CompareTo(otherId) < 0 ? otherId : sourceId;
+                        if (!countedAssertions.Add((link.AssertionId, first, second))) continue;
+                        totalLinkCount++;
+                        if (!layout.NodeBuckets.TryGetValue(otherId, out string? targetBucket)) continue;
+                        if (string.Equals(sourceBucket, targetBucket, StringComparison.Ordinal))
+                        {
+                            bucketLinkCounts[sourceBucket] = bucketLinkCounts.GetValueOrDefault(sourceBucket) + 1;
+                            continue;
+                        }
+
+                        string aggregateSource = sourceBucket;
+                        string aggregateTarget = targetBucket;
+                        if (string.CompareOrdinal(aggregateSource, aggregateTarget) > 0)
+                        {
+                            (aggregateSource, aggregateTarget) = (aggregateTarget, aggregateSource);
+                        }
+                        var aggregateKey = (aggregateSource, aggregateTarget);
+                        aggregates.TryGetValue(aggregateKey, out (int Count, double Confidence) current);
+                        double confidence = double.IsFinite(link.Weight) ? Math.Max(0.0, link.Weight) : 0.0;
+                        aggregates[aggregateKey] = (current.Count + 1, current.Confidence + confidence);
+                    }
+                }
+
+                var overviewBuckets = layout.Buckets
+                    .Select(bucket =>
+                    {
+                        IReadOnlyList<VisualizerOverviewSubClusterDto> subClusters = subClusterNodeIds
+                            .Where(pair => string.Equals(pair.Key.BucketKey, bucket.Key, StringComparison.Ordinal))
+                            .OrderBy(pair => pair.Key.ClusterKey, StringComparer.Ordinal)
+                            .Select(pair => new VisualizerOverviewSubClusterDto(pair.Key.ClusterKey, pair.Value.Length))
+                            .ToArray();
+                        return new VisualizerOverviewBucketDto(
+                            bucket.Key,
+                            bucket.TargetKind.ToString(),
+                            bucket.IsTrusted,
+                            bucket.Center.X,
+                            bucket.Center.Y,
+                            bucket.Center.Z,
+                            bucket.Radius,
+                            bucketNodeIds.TryGetValue(bucket.Key, out Guid[]? ids) ? ids.Length : 0,
+                            bucketLinkCounts.GetValueOrDefault(bucket.Key),
+                            subClusters);
+                    })
+                    .ToArray();
+
+                var overview = new VisualizerOverviewDto(
+                    overviewBuckets,
+                    aggregates
+                        .Select(pair => new VisualizerAggregatedInterClusterLinkDto(
+                            pair.Key.Source, pair.Key.Target, pair.Value.Count, pair.Value.Confidence))
+                        .OrderBy(link => link.SourceBucketKey, StringComparer.Ordinal)
+                        .ThenBy(link => link.TargetBucketKey, StringComparer.Ordinal)
+                        .ToArray(),
+                    overviewBuckets.Sum(bucket => bucket.NodeCount),
+                    totalLinkCount,
+                    BuildLayoutDto(layout));
+
+                progress?.Report(new VisualizerSnapshotProgressDto(60, "Sphere-first graph index ready"));
+                visualizerIndex = new VisualizerGraphIndex(
+                    epoch,
+                    presentations,
+                    presentationsByNodeId,
+                    derivations,
+                    layout,
+                    bucketNodeIds,
+                    subClusterNodeIds,
+                    overview);
+                return visualizerIndex;
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<VisualizerOverviewDto> BuildVisualizerOverviewAsync(
+            CancellationToken cancellationToken = default,
+            IProgress<VisualizerSnapshotProgressDto>? progress = null)
+        {
+            return Task.Run(() =>
+            {
+                progress?.Report(new VisualizerSnapshotProgressDto(2, "Starting sphere-first overview build"));
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!IsInitialized)
+                {
+                    progress?.Report(new VisualizerSnapshotProgressDto(100, "Overview complete (core not initialized)"));
+                    return new VisualizerOverviewDto(
+                        Array.Empty<VisualizerOverviewBucketDto>(),
+                        Array.Empty<VisualizerAggregatedInterClusterLinkDto>(),
+                        0,
+                        0,
+                        null);
+                }
+
+                VisualizerGraphIndex index = EnsureVisualizerIndex(cancellationToken, progress);
+                progress?.Report(new VisualizerSnapshotProgressDto(100, "Overview complete"));
+                return index.Overview;
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<VisualizerScopeDto> GetVisualizerScopeAsync(
+            VisualizerScopeRequest request,
+            CancellationToken cancellationToken = default,
+            IProgress<VisualizerSnapshotProgressDto>? progress = null)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            return Task.Run(() =>
+            {
+                progress?.Report(new VisualizerSnapshotProgressDto(2, "Loading leaf scope"));
+                cancellationToken.ThrowIfCancellationRequested();
+                string bucketKey = request.BucketKey ?? string.Empty;
+                string? clusterKey = string.IsNullOrWhiteSpace(request.ClusterKey) ? null : request.ClusterKey;
+                if (!IsInitialized)
+                {
+                    progress?.Report(new VisualizerSnapshotProgressDto(100, "Scope complete (core not initialized)"));
+                    return new VisualizerScopeDto(
+                        Array.Empty<VisualizerNodeDto>(),
+                        Array.Empty<VisualizerLinkDto>(),
+                        0,
+                        0,
+                        false,
+                        bucketKey,
+                        clusterKey);
+                }
+
+                VisualizerGraphIndex index = EnsureVisualizerIndex(cancellationToken, progress);
+                Guid[] scopeIds;
+                if (clusterKey is null)
+                {
+                    scopeIds = index.BucketNodeIds.TryGetValue(bucketKey, out Guid[]? bucketIds)
+                        ? bucketIds
+                        : Array.Empty<Guid>();
+                }
+                else
+                {
+                    scopeIds = index.SubClusterNodeIds.TryGetValue((bucketKey, clusterKey), out Guid[]? subClusterIds)
+                        ? subClusterIds
+                        : Array.Empty<Guid>();
+                }
+
+                int offset = Math.Max(0, request.Offset);
+                int pageSize = Math.Max(0, request.MaxNodes);
+                int maxLinks = Math.Max(0, request.MaxLinks);
+                Guid[] pageIds = scopeIds.Skip(offset).Take(pageSize).ToArray();
+
+                // Whole-leaf trusted link total from the cached derivations (distinct assertions).
+                var scopeSet = new HashSet<Guid>(scopeIds);
+                var countedAssertions = new HashSet<(Guid AssertionId, Guid First, Guid Second)>();
+                int totalLinkCount = 0;
+                int visited = 0;
+                foreach (Guid scopeId in scopeIds)
+                {
+                    if ((++visited & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                    if (!index.Derivations.TryGetValue(scopeId, out NodeDerivationSnapshot? derivation)) continue;
+                    foreach (NodeDerivationLink link in derivation.Links)
+                    {
+                        Guid otherId = link.OtherNodeId;
+                        if (otherId == scopeId || !scopeSet.Contains(otherId)) continue;
+                        Guid first = scopeId.CompareTo(otherId) < 0 ? scopeId : otherId;
+                        Guid second = scopeId.CompareTo(otherId) < 0 ? otherId : scopeId;
+                        if (countedAssertions.Add((link.AssertionId, first, second))) totalLinkCount++;
+                    }
+                }
+
+                progress?.Report(new VisualizerSnapshotProgressDto(70, "Converting leaf nodes"));
+                var tokenContext = new VisualizerNodeConversionContext(this);
+                var labelsById = new Dictionary<Guid, string>();
+                var nodes = new List<VisualizerNodeDto>(pageIds.Length);
+                foreach (Guid nodeId in pageIds)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!index.PresentationsByNodeId.TryGetValue(nodeId, out NodeRepresentation? repr)) continue;
+                    nodes.Add(ConvertVisualizerNode(nodeId, repr, index.Derivations, index.Layout, tokenContext, labelsById));
+                }
+                var pageSet = new HashSet<Guid>(nodes.Select(node => node.Id));
+
+                // Only outgoing links of page nodes whose target is also on the page:
+                // no full-store link load for scoped rendering.
+                var pageLinks = new List<NodeLink>();
+                var seenPageLinks = new HashSet<(Guid AssertionId, Guid First, Guid Second)>();
+                foreach (Guid nodeId in pageIds)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!pageSet.Contains(nodeId)) continue;
+                    foreach (NodeLink link in Core.GetOutgoingLinks(nodeId))
+                    {
+                        if (!pageSet.Contains(link.TargetNodeId) || link.SourceNodeId == link.TargetNodeId) continue;
+                        Guid first = link.SourceNodeId.CompareTo(link.TargetNodeId) < 0 ? link.SourceNodeId : link.TargetNodeId;
+                        Guid second = link.SourceNodeId.CompareTo(link.TargetNodeId) < 0 ? link.TargetNodeId : link.SourceNodeId;
+                        if (seenPageLinks.Add((link.Provenance.AssertionId, first, second)))
+                        {
+                            pageLinks.Add(link);
+                        }
+                    }
+                }
+                pageLinks.Sort(static (left, right) =>
+                {
+                    int byAssertion = left.Provenance.AssertionId.CompareTo(right.Provenance.AssertionId);
+                    if (byAssertion != 0) return byAssertion;
+                    int bySource = left.SourceNodeId.CompareTo(right.SourceNodeId);
+                    return bySource != 0 ? bySource : left.TargetNodeId.CompareTo(right.TargetNodeId);
+                });
+                int pageInternalLinkCount = pageLinks.Count;
+                var links = pageLinks.Take(maxLinks).Select(link => ConvertTrustedLink(link, labelsById)).ToList();
+                links.AddRange(BuildStagedContainmentLinks(nodes, labelsById, links, cancellationToken));
+
+                bool isTruncated = offset + nodes.Count < scopeIds.Length || links.Count(link => !link.IsVisualOnly) < pageInternalLinkCount;
+                progress?.Report(new VisualizerSnapshotProgressDto(100, "Scope complete"));
+                return new VisualizerScopeDto(
+                    nodes,
+                    links,
+                    scopeIds.Length,
+                    totalLinkCount,
+                    isTruncated,
+                    bucketKey,
+                    clusterKey);
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<VisualizerNeighborResultDto> GetVisualizerNeighborsAsync(
+            IReadOnlyList<Guid> frontierNodeIds,
+            int maxNeighbors,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(frontierNodeIds);
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!IsInitialized || maxNeighbors <= 0)
+                {
+                    return new VisualizerNeighborResultDto(
+                        Array.Empty<VisualizerNodeDto>(),
+                        Array.Empty<VisualizerLinkDto>());
+                }
+
+                // S5 bound: on-demand neighbor reveal never exceeds the existing 32-neighbor cap.
+                int neighborCap = Math.Min(maxNeighbors, 32);
+                VisualizerGraphIndex index = EnsureVisualizerIndex(cancellationToken, null);
+                Guid[] frontier = frontierNodeIds.Distinct().OrderBy(id => id).ToArray();
+                var frontierSet = new HashSet<Guid>(frontier);
+
+                var candidates = new Dictionary<Guid, (double BestConfidence, List<NodeLink> Links)>();
+                var seenLinks = new HashSet<(Guid AssertionId, Guid First, Guid Second)>();
+                foreach (Guid frontierId in frontier)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    foreach (NodeLink link in Core.GetOutgoingLinks(frontierId).Concat(Core.GetIncomingLinks(frontierId)))
+                    {
+                        Guid otherId = link.SourceNodeId == frontierId ? link.TargetNodeId : link.SourceNodeId;
+                        if (otherId == frontierId || frontierSet.Contains(otherId)) continue;
+                        Guid first = link.SourceNodeId.CompareTo(link.TargetNodeId) < 0 ? link.SourceNodeId : link.TargetNodeId;
+                        Guid second = link.SourceNodeId.CompareTo(link.TargetNodeId) < 0 ? link.TargetNodeId : link.SourceNodeId;
+                        if (!seenLinks.Add((link.Provenance.AssertionId, first, second))) continue;
+                        if (!candidates.TryGetValue(otherId, out var candidate))
+                        {
+                            candidate = (double.NegativeInfinity, new List<NodeLink>());
+                        }
+                        double confidence = double.IsFinite(link.Weight) ? link.Weight : double.NegativeInfinity;
+                        if (confidence > candidate.BestConfidence) candidate.BestConfidence = confidence;
+                        candidate.Links.Add(link);
+                        candidates[otherId] = candidate;
+                    }
+                }
+
+                Guid[] selectedTargets = candidates
+                    .OrderByDescending(pair => pair.Value.BestConfidence)
+                    .ThenBy(pair => pair.Key)
+                    .Take(neighborCap)
+                    .Select(pair => pair.Key)
+                    .ToArray();
+
+                var tokenContext = new VisualizerNodeConversionContext(this);
+                var labelsById = new Dictionary<Guid, string>();
+                foreach (Guid nodeId in frontier.Concat(selectedTargets))
+                {
+                    index.PresentationsByNodeId.TryGetValue(nodeId, out NodeRepresentation? repr);
+                    index.Derivations.TryGetValue(nodeId, out NodeDerivationSnapshot? derivation);
+                    labelsById[nodeId] = ResolveVisualizerLabel(nodeId, repr, derivation);
+                }
+
+                var nodes = new List<VisualizerNodeDto>();
+                foreach (Guid targetId in selectedTargets)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!index.PresentationsByNodeId.TryGetValue(targetId, out NodeRepresentation? repr)) continue;
+                    nodes.Add(ConvertVisualizerNode(targetId, repr, index.Derivations, index.Layout, tokenContext, labelsById));
+                }
+
+                var selectedSet = new HashSet<Guid>(nodes.Select(node => node.Id));
+                var links = selectedTargets
+                    .Where(selectedSet.Contains)
+                    .SelectMany(targetId => candidates[targetId].Links)
+                    .OrderBy(link => link.Provenance.AssertionId)
+                    .ThenBy(link => link.SourceNodeId)
+                    .ThenBy(link => link.TargetNodeId)
+                    .Select(link => ConvertTrustedLink(link, labelsById))
+                    .ToList();
+
+                return new VisualizerNeighborResultDto(nodes, links);
+            }, cancellationToken);
         }
 
         /// <inheritdoc/>

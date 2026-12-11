@@ -240,7 +240,7 @@ namespace OPEN_LRD.Reasoning.Inference
             seq = sequence;
             length = sequence?.Length ?? 0;
             attention = new Attention(cfg);
-            engine = new MatVecEngine(blocks ?? Environment.ProcessorCount);
+            engine = new MatVecEngine(blocks ?? MatVecEngine.DefaultBlocks);
             attnKernel = mode == KvMode.Int8 ? AttnKernel.FusedInt8 : AttnKernel.FusedFp32;
 
             weights.Rope.BuildTables(cfg, out cos, out sin);

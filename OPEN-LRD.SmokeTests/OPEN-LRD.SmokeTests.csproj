@@ -23,6 +23,7 @@
     <Compile Include="../OPEN-LRD/Foundations/NodePresentationCalculator.cs" />
     <Compile Include="../OPEN-LRD/Foundations/NodeLayoutOptions.cs" />
     <Compile Include="../OPEN-LRD/Foundations/NodeLayoutCalculator.cs" />
+    <Compile Include="../OPEN-LRD/Foundations/NodeCollisionSolver.cs" />
     <Compile Include="../OPEN-LRD/Foundations/SenseBox.cs" />
     <Compile Include="../OPEN-LRD/Foundations/SentenceBox.cs" />
     <Compile Include="../OPEN-LRD/Foundations/SourceBox.cs" />

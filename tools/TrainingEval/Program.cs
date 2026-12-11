@@ -63,7 +63,7 @@ namespace TrainingEval
         private static RunResult Evaluate(WeightModel model, ByteLevelTokenizer tokenizer, IReadOnlyList<C9Item> items,
             LoraAdapter? adapter, int maxNew, int context, int lossLimit)
         {
-            var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, Environment.ProcessorCount);
+            var decoder = new LrdDecoder(model.Weights.WithMaxSeq(context), KvMode.Int8, MatVecEngine.DefaultBlocks);
             if (adapter is not null) decoder.AttachAdapter(adapter);
             var results = new List<ItemResult>();
             var stopTokens = BuildStopTokens(model.Vocab, tokenizer);

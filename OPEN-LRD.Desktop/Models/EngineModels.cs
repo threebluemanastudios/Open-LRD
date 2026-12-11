@@ -341,6 +341,68 @@ namespace OPEN_LRD.Desktop.Models
         int UntrustedGraphNodes = 0,
         VisualizerLayoutDto? Layout = null);
 
+    /// <summary>Full-store node count and sub-cluster counts for one primary layout bucket (sphere-first overview index row).</summary>
+    public sealed record VisualizerOverviewBucketDto(
+        string BucketKey,
+        string TargetKind,
+        bool? IsTrusted,
+        double CenterX,
+        double CenterY,
+        double CenterZ,
+        double Radius,
+        int NodeCount,
+        int LinkCount,
+        IReadOnlyList<VisualizerOverviewSubClusterDto> SubClusters);
+
+    /// <summary>Full-store node count for one persisted sub-cluster within a primary layout bucket.</summary>
+    public sealed record VisualizerOverviewSubClusterDto(
+        string ClusterKey,
+        int NodeCount);
+
+    /// <summary>
+    /// Lightweight full-store sphere-first overview: every primary bucket sphere with its full
+    /// node/link counts and persisted sub-cluster counts, built from the cached graph index
+    /// without converting every node to a DTO. Totals match the sum of the bucket rows.
+    /// </summary>
+    public sealed record VisualizerOverviewDto(
+        IReadOnlyList<VisualizerOverviewBucketDto> Buckets,
+        IReadOnlyList<VisualizerAggregatedInterClusterLinkDto> AggregatedLinks,
+        int TotalNodeCount,
+        int TotalLinkCount,
+        VisualizerLayoutDto? Layout = null);
+
+    /// <summary>Request for one on-demand leaf scope (a primary bucket, or one persisted sub-cluster inside it).</summary>
+    /// <param name="BucketKey">Primary layout bucket key, for example <c>Word:trusted</c>.</param>
+    /// <param name="ClusterKey">Persisted sub-cluster key, or null/empty for the whole bucket leaf.</param>
+    /// <param name="MaxNodes">Maximum nodes to return in this page (the leaf safety ceiling page size).</param>
+    /// <param name="MaxLinks">Maximum links to return in this page.</param>
+    /// <param name="Offset">Zero-based node offset for paging beyond the ceiling (Load more).</param>
+    public sealed record VisualizerScopeRequest(
+        string BucketKey,
+        string? ClusterKey,
+        int MaxNodes,
+        int MaxLinks,
+        int Offset = 0);
+
+    /// <summary>
+    /// One loaded leaf page: nodes are drawn only from the requested bucket/sub-cluster,
+    /// links only between page nodes, and totals describe the whole leaf so callers can
+    /// report <c>Showing N of M</c> and load further pages.
+    /// </summary>
+    public sealed record VisualizerScopeDto(
+        IReadOnlyList<VisualizerNodeDto> Nodes,
+        IReadOnlyList<VisualizerLinkDto> Links,
+        int TotalNodeCount,
+        int TotalLinkCount,
+        bool IsTruncated,
+        string BucketKey,
+        string? ClusterKey);
+
+    /// <summary>Bounded on-demand neighbor reveal result: neighbor nodes outside the frontier plus the links that reach them.</summary>
+    public sealed record VisualizerNeighborResultDto(
+        IReadOnlyList<VisualizerNodeDto> Nodes,
+        IReadOnlyList<VisualizerLinkDto> Links);
+
     /// <summary>Read-only browser projection of one staged SentenceBox, WordBox, or SymbolBox.</summary>
     public sealed record StagedItemDto(
         Guid Id,

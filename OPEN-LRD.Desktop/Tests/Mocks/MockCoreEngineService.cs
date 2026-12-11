@@ -49,6 +49,13 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
         public Func<string, RcRunOptionsDto, IProgress<InferenceStreamUpdateDto>?, CancellationToken, Task<QueryAnswerResultDto>>? OnRunRc { get; set; }
         public Func<string, DirectPromptOptionsDto, IProgress<InferenceStreamUpdateDto>?, CancellationToken, Task<QueryAnswerResultDto>>? OnRunDirectPrompt { get; set; }
         public Func<int, int, CancellationToken, Task<VisualizerSnapshotDto>>? OnBuildGraphSnapshot { get; set; }
+        public Func<CancellationToken, Task<VisualizerOverviewDto>>? OnBuildVisualizerOverview { get; set; }
+        public Func<VisualizerScopeRequest, CancellationToken, Task<VisualizerScopeDto>>? OnGetVisualizerScope { get; set; }
+        public Func<IReadOnlyList<Guid>, int, CancellationToken, Task<VisualizerNeighborResultDto>>? OnGetVisualizerNeighbors { get; set; }
+
+        private IReadOnlyList<VisualizerNodeDto>? lastSnapshotNodes;
+        private IReadOnlyList<VisualizerLinkDto>? lastSnapshotLinks;
+        private VisualizerLayoutDto? lastSnapshotLayout;
         public Func<CancellationToken, Task<IReadOnlyList<TensorStatistics>>>? OnGetLoadedModelTensorStatistics { get; set; }
         public Func<int, int, double, CancellationToken, Task<IReadOnlyList<VisualizerTokenSimilarityDto>>>? OnGetLoadedModelTokenSimilarities { get; set; }
         public Func<int, CancellationToken, Task<IReadOnlyList<ProjectionNorm>>>? OnGetLoadedModelTokenProjectionNorms { get; set; }
@@ -543,12 +550,18 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
             if (OnBuildGraphSnapshot is not null)
             {
                 VisualizerSnapshotDto hooked = await OnBuildGraphSnapshot(maxNodes, maxLinks, cancellationToken);
+                lastSnapshotNodes = hooked.Nodes;
+                lastSnapshotLinks = hooked.Links;
+                lastSnapshotLayout = hooked.Layout;
                 progress?.Report(new VisualizerSnapshotProgressDto(100, "Snapshot complete"));
                 return hooked;
             }
 
             progress?.Report(new VisualizerSnapshotProgressDto(15, "Fetched node presentations"));
             progress?.Report(new VisualizerSnapshotProgressDto(100, "Snapshot complete"));
+            lastSnapshotNodes = MockSnapshotNodes.ToArray();
+            lastSnapshotLinks = MockSnapshotLinks.ToArray();
+            lastSnapshotLayout = MockSnapshotLayout;
             return new VisualizerSnapshotDto(
                 MockSnapshotNodes.ToArray(),
                 MockSnapshotLinks.ToArray(),
@@ -556,6 +569,191 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
                 MockSnapshotLinks.Count(link => !link.IsVisualOnly),
                 1,
                 MockSnapshotLayout);
+        }
+
+        private IReadOnlyList<VisualizerNodeDto> SphereSourceNodes => lastSnapshotNodes ?? MockSnapshotNodes;
+        private IReadOnlyList<VisualizerLinkDto> SphereSourceLinks => lastSnapshotLinks ?? MockSnapshotLinks;
+        private VisualizerLayoutDto? SphereSourceLayout => lastSnapshotLayout ?? MockSnapshotLayout;
+
+        public async Task<VisualizerOverviewDto> BuildVisualizerOverviewAsync(
+            CancellationToken cancellationToken = default,
+            IProgress<VisualizerSnapshotProgressDto>? progress = null)
+        {
+            progress?.Report(new VisualizerSnapshotProgressDto(2, "Starting sphere-first overview build"));
+            cancellationToken.ThrowIfCancellationRequested();
+            if (OnBuildVisualizerOverview is not null)
+            {
+                VisualizerOverviewDto hooked = await OnBuildVisualizerOverview(cancellationToken);
+                progress?.Report(new VisualizerSnapshotProgressDto(100, "Overview complete"));
+                return hooked;
+            }
+
+            IReadOnlyList<VisualizerNodeDto> nodes = SphereSourceNodes;
+            IReadOnlyList<VisualizerLinkDto> links = SphereSourceLinks;
+            VisualizerLayoutDto? layout = SphereSourceLayout;
+            var buckets = new List<VisualizerOverviewBucketDto>();
+            if (layout is not null)
+            {
+                foreach (VisualizerLayoutBucketDto bucket in layout.Buckets)
+                {
+                    var bucketNodes = nodes.Where(node =>
+                        string.Equals(node.LayoutBucketKey, bucket.Key, StringComparison.Ordinal)).ToList();
+                    var subClusters = bucketNodes
+                        .Where(node => !string.IsNullOrWhiteSpace(node.ClusterKey))
+                        .GroupBy(node => node.ClusterKey!, StringComparer.Ordinal)
+                        .OrderBy(group => group.Key, StringComparer.Ordinal)
+                        .Select(group => new VisualizerOverviewSubClusterDto(group.Key, group.Count()))
+                        .ToArray();
+                    var bucketNodeIds = new HashSet<Guid>(bucketNodes.Select(node => node.Id));
+                    int linkCount = links.Count(link => !link.IsVisualOnly &&
+                        bucketNodeIds.Contains(link.SourceId) && bucketNodeIds.Contains(link.TargetId));
+                    buckets.Add(new VisualizerOverviewBucketDto(
+                        bucket.Key,
+                        bucket.TargetKind,
+                        bucket.IsTrusted,
+                        bucket.CenterX,
+                        bucket.CenterY,
+                        bucket.CenterZ,
+                        bucket.Radius,
+                        bucketNodes.Count,
+                        linkCount,
+                        subClusters));
+                }
+            }
+
+            var bucketByNodeId = nodes
+                .Where(node => !string.IsNullOrWhiteSpace(node.LayoutBucketKey))
+                .ToDictionary(node => node.Id, node => node.LayoutBucketKey);
+            var aggregates = new Dictionary<(string Source, string Target), (int Count, double Confidence)>();
+            foreach (VisualizerLinkDto link in links.Where(candidate => !candidate.IsVisualOnly))
+            {
+                if (!bucketByNodeId.TryGetValue(link.SourceId, out string? sourceBucket) ||
+                    !bucketByNodeId.TryGetValue(link.TargetId, out string? targetBucket) ||
+                    string.Equals(sourceBucket, targetBucket, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                if (string.CompareOrdinal(sourceBucket, targetBucket) > 0)
+                {
+                    (sourceBucket, targetBucket) = (targetBucket, sourceBucket);
+                }
+                var key = (sourceBucket, targetBucket);
+                aggregates.TryGetValue(key, out (int Count, double Confidence) current);
+                double confidence = double.IsFinite(link.Confidence) ? Math.Max(0.0, link.Confidence) : 0.0;
+                aggregates[key] = (current.Count + 1, current.Confidence + confidence);
+            }
+
+            progress?.Report(new VisualizerSnapshotProgressDto(100, "Overview complete"));
+            return new VisualizerOverviewDto(
+                buckets,
+                aggregates
+                    .Select(pair => new VisualizerAggregatedInterClusterLinkDto(
+                        pair.Key.Source, pair.Key.Target, pair.Value.Count, pair.Value.Confidence))
+                    .OrderBy(link => link.SourceBucketKey, StringComparer.Ordinal)
+                    .ThenBy(link => link.TargetBucketKey, StringComparer.Ordinal)
+                    .ToArray(),
+                nodes.Count,
+                links.Count(link => !link.IsVisualOnly),
+                layout);
+        }
+
+        public Task<VisualizerScopeDto> GetVisualizerScopeAsync(
+            VisualizerScopeRequest request,
+            CancellationToken cancellationToken = default,
+            IProgress<VisualizerSnapshotProgressDto>? progress = null)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (OnGetVisualizerScope is not null)
+            {
+                return OnGetVisualizerScope(request, cancellationToken);
+            }
+
+            string bucketKey = request.BucketKey ?? string.Empty;
+            string? clusterKey = string.IsNullOrWhiteSpace(request.ClusterKey) ? null : request.ClusterKey;
+            IReadOnlyList<VisualizerLinkDto> links = SphereSourceLinks;
+            var scopedAll = SphereSourceNodes
+                .Where(node => string.Equals(node.LayoutBucketKey, bucketKey, StringComparison.Ordinal) &&
+                               (clusterKey is null || string.Equals(node.ClusterKey, clusterKey, StringComparison.Ordinal)))
+                .OrderBy(node => node.Id)
+                .ToList();
+            var scopedSet = new HashSet<Guid>(scopedAll.Select(node => node.Id));
+            var page = scopedAll
+                .Skip(Math.Max(0, request.Offset))
+                .Take(Math.Max(0, request.MaxNodes))
+                .ToList();
+            var pageSet = new HashSet<Guid>(page.Select(node => node.Id));
+            VisualizerLinkDto[] pageLinks = links
+                .Where(link => pageSet.Contains(link.SourceId) && pageSet.Contains(link.TargetId))
+                .OrderBy(link => link.AssertionId)
+                .ThenBy(link => link.SourceId)
+                .ThenBy(link => link.TargetId)
+                .ToArray();
+            int totalLinks = links.Count(link => scopedSet.Contains(link.SourceId) && scopedSet.Contains(link.TargetId));
+            bool truncated = request.Offset + page.Count < scopedAll.Count || pageLinks.Length > Math.Max(0, request.MaxLinks);
+            return Task.FromResult(new VisualizerScopeDto(
+                page,
+                pageLinks.Take(Math.Max(0, request.MaxLinks)).ToArray(),
+                scopedAll.Count,
+                totalLinks,
+                truncated,
+                bucketKey,
+                clusterKey));
+        }
+
+        public Task<VisualizerNeighborResultDto> GetVisualizerNeighborsAsync(
+            IReadOnlyList<Guid> frontierNodeIds,
+            int maxNeighbors,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(frontierNodeIds);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (OnGetVisualizerNeighbors is not null)
+            {
+                return OnGetVisualizerNeighbors(frontierNodeIds, maxNeighbors, cancellationToken);
+            }
+
+            int cap = Math.Clamp(maxNeighbors, 0, 32);
+            var frontierSet = new HashSet<Guid>(frontierNodeIds);
+            IReadOnlyList<VisualizerLinkDto> links = SphereSourceLinks;
+            var candidates = new Dictionary<Guid, (double Confidence, List<VisualizerLinkDto> Links)>();
+            foreach (VisualizerLinkDto link in links)
+            {
+                Guid otherId;
+                if (frontierSet.Contains(link.SourceId)) otherId = link.TargetId;
+                else if (frontierSet.Contains(link.TargetId)) otherId = link.SourceId;
+                else continue;
+                if (otherId == Guid.Empty || frontierSet.Contains(otherId)) continue;
+                if (!candidates.TryGetValue(otherId, out var candidate))
+                {
+                    candidate = (double.NegativeInfinity, new List<VisualizerLinkDto>());
+                }
+                double confidence = double.IsFinite(link.Confidence) ? link.Confidence : double.NegativeInfinity;
+                if (confidence > candidate.Confidence) candidate.Confidence = confidence;
+                candidate.Links.Add(link);
+                candidates[otherId] = candidate;
+            }
+
+            Guid[] selected = candidates
+                .OrderByDescending(pair => pair.Value.Confidence)
+                .ThenBy(pair => pair.Key)
+                .Take(cap)
+                .Select(pair => pair.Key)
+                .ToArray();
+            var selectedSet = new HashSet<Guid>(selected);
+            var nodesById = SphereSourceNodes.ToDictionary(node => node.Id);
+            VisualizerNodeDto[] selectedNodes = selected
+                .Where(nodesById.ContainsKey)
+                .Select(id => nodesById[id])
+                .ToArray();
+            VisualizerLinkDto[] selectedLinks = selected
+                .Where(selectedSet.Contains)
+                .SelectMany(id => candidates[id].Links)
+                .OrderBy(link => link.AssertionId)
+                .ThenBy(link => link.SourceId)
+                .ThenBy(link => link.TargetId)
+                .ToArray();
+            return Task.FromResult(new VisualizerNeighborResultDto(selectedNodes, selectedLinks));
         }
 
         public Task<IReadOnlyList<TensorStatistics>> GetLoadedModelTensorStatisticsAsync(
