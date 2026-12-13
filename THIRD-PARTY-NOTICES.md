@@ -38,6 +38,12 @@ folders, and are never committed or distributed.
 
 The converted A1.2 weight file records the source hash and license in its header.
 
+## Model format reference tables
+
+| Source | License | Notes |
+|---|---|---|
+| llama.cpp (`ggml-org/llama.cpp`, `ggml/src/ggml-common.h` lookup tables) | MIT | Packed IQ-family grid/sign tables in `OPEN-LRD.ModelFormats/Gguf/GgmlLookupTables.cs` are copied verbatim from upstream (SHA-256 of the source header at generation time is recorded in the file header). Block layouts and dequantization semantics follow upstream `ggml-quants.c`. |
+
 ## Dictionary
 
 | Source | License | Notes |

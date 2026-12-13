@@ -25,6 +25,7 @@ try
     Run("Report markdown is deterministic", DeterministicReport);
     Run("Corrupted A12 trailer exits 1", CorruptA12);
     Run("Clean A12 deep scan succeeds", CleanA12);
+    Run("IQ4_NL and MXFP4 tensors deep-scan (not descriptor-only)", IqTypesDeepScan);
     Run("Clean safetensors deep scan succeeds", CleanSafetensors);
     Run("Safetensors outlier row is suspect and exit 4", SafetensorsOutlierRow);
     Run("Safetensors BF16 NaN is non-finite", SafetensorsBf16NonFinite);
@@ -165,6 +166,35 @@ void OutlierRow()
     HardReport report = Scanner.Scan(p, new ScanOptions { Deep = true });
     Assert(report.Findings.Any(f => f.Check == "row-norm-outlier" && f.Severity == Severity.Suspect), "row outlier not found");
     ExpectExit(4, p, "--deep");
+}
+
+void IqTypesDeepScan()
+{
+    // IQ4_NL: 8 identical rows of d=0.01 blocks with a repeating nibble pattern (uniform row norms).
+    byte[] iqData = new byte[8 * 18];
+    for (int r = 0; r < 8; r++)
+    {
+        int o = r * 18;
+        BitConverter.TryWriteBytes(iqData.AsSpan(o, 2), BitConverter.HalfToUInt16Bits((Half)0.01f));
+        for (int j = 0; j < 16; j++) iqData[o + 2 + j] = (byte)(0x21 + j);
+    }
+    // MXFP4: 8 identical rows, E8M0 byte 120, nibble pattern 0x21.
+    byte[] mxData = new byte[8 * 17];
+    for (int r = 0; r < 8; r++)
+    {
+        int o = r * 17;
+        mxData[o] = 120;
+        for (int j = 0; j < 16; j++) mxData[o + 1 + j] = 0x21;
+    }
+    string p = Path_("iqtypes.gguf");
+    WriteGguf(p, new[]
+    {
+        ("blk.0.attn_q.weight", new ulong[] { 32, 8 }, GgmlType.IQ4_NL, 0UL),
+        ("blk.0.attn_k.weight", new ulong[] { 32, 8 }, GgmlType.MXFP4, (ulong)iqData.Length),
+    }, iqData.Concat(mxData).ToArray());
+    HardReport report = Scanner.Scan(p, new ScanOptions { Deep = true });
+    Assert(!report.Findings.Any(f => f.Check == "tensor-type"), "IQ/MXFP4 tensors must not be descriptor-only anymore");
+    ExpectExit(0, p, "--deep");
 }
 
 void DeadRows()

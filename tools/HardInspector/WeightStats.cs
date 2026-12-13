@@ -214,12 +214,19 @@ namespace HardInspector
             GgmlType.Q4_K or GgmlType.Q5_K => 0,
             GgmlType.Q6_K => 208,
             GgmlType.Q8_K => 0,
+            GgmlType.IQ2_XXS or GgmlType.IQ2_XS or GgmlType.IQ2_S or GgmlType.IQ3_XXS or GgmlType.IQ3_S or
+                GgmlType.IQ1_S or GgmlType.IQ4_NL or GgmlType.IQ4_XS or GgmlType.MXFP4 => 0,
+            GgmlType.TQ1_0 => 52,
+            GgmlType.TQ2_0 => 64,
+            // IQ1_M carries its scale coded across four u16 words and NVFP4 has per-sub-block scales;
+            // neither has a single main-scale offset, so quant-scale scanning skips them.
             _ => -1,
         };
 
         private static double ReadScale(uint type, byte[] raw, int offset) => type switch
         {
             GgmlType.Q8_K => BitConverter.Int32BitsToSingle(BitConverter.ToInt32(raw, offset)),
+            GgmlType.MXFP4 => GgmlBlockDecoder.E8M0HalfToFloat(raw[offset]),
             _ => GgmlBlockDecoder.HalfToFloat(BitConverter.ToUInt16(raw, offset)),
         };
     }

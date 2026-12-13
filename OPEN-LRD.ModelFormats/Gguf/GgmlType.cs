@@ -34,6 +34,22 @@ namespace OPEN_LRD.ModelFormats.Gguf
         public const uint Q6_K = 14;
         /// <summary>8-bit K-quant super-block.</summary>
         public const uint Q8_K = 15;
+        /// <summary>2-bit IQ super-block (XXS grid).</summary>
+        public const uint IQ2_XXS = 16;
+        /// <summary>2-bit IQ super-block with per-group scales (XS grid).</summary>
+        public const uint IQ2_XS = 17;
+        /// <summary>3-bit IQ super-block (XXS grid).</summary>
+        public const uint IQ3_XXS = 18;
+        /// <summary>1-bit IQ super-block (signed grid plus delta).</summary>
+        public const uint IQ1_S = 19;
+        /// <summary>4-bit non-linear block quantization.</summary>
+        public const uint IQ4_NL = 20;
+        /// <summary>3-bit IQ super-block with per-group scales (S grid).</summary>
+        public const uint IQ3_S = 21;
+        /// <summary>2-bit IQ super-block with per-group scales (S grid).</summary>
+        public const uint IQ2_S = 22;
+        /// <summary>4-bit IQ super-block with per-group scales and the IQ4_NL grid.</summary>
+        public const uint IQ4_XS = 23;
         /// <summary>8-bit signed integer.</summary>
         public const uint I8 = 24;
         /// <summary>16-bit signed integer.</summary>
@@ -44,8 +60,18 @@ namespace OPEN_LRD.ModelFormats.Gguf
         public const uint I64 = 27;
         /// <summary>64-bit IEEE float.</summary>
         public const uint F64 = 28;
+        /// <summary>1-bit IQ super-block with coded scales (IQ1_S grid).</summary>
+        public const uint IQ1_M = 29;
         /// <summary>16-bit brain float.</summary>
         public const uint BF16 = 30;
+        /// <summary>Ternary quantization, 1.6875 bpw.</summary>
+        public const uint TQ1_0 = 34;
+        /// <summary>Ternary quantization, 2.0625 bpw.</summary>
+        public const uint TQ2_0 = 35;
+        /// <summary>OCP MXFP4: E2M1 values with an E8M0 block scale.</summary>
+        public const uint MXFP4 = 39;
+        /// <summary>NVFP4: E2M1 values with per-16-element UE4M3 scales.</summary>
+        public const uint NVFP4 = 40;
 
         private static readonly Dictionary<uint, (string Name, int Elements, int Bytes)> Types = new()
         {
@@ -63,12 +89,25 @@ namespace OPEN_LRD.ModelFormats.Gguf
             [Q5_K] = ("Q5_K", 256, 176),
             [Q6_K] = ("Q6_K", 256, 210),
             [Q8_K] = ("Q8_K", 256, 292),
+            [IQ2_XXS] = ("IQ2_XXS", 256, 66),
+            [IQ2_XS] = ("IQ2_XS", 256, 74),
+            [IQ3_XXS] = ("IQ3_XXS", 256, 98),
+            [IQ1_S] = ("IQ1_S", 256, 50),
+            [IQ4_NL] = ("IQ4_NL", 32, 18),
+            [IQ3_S] = ("IQ3_S", 256, 110),
+            [IQ2_S] = ("IQ2_S", 256, 82),
+            [IQ4_XS] = ("IQ4_XS", 256, 136),
             [I8] = ("I8", 1, 1),
             [I16] = ("I16", 1, 2),
             [I32] = ("I32", 1, 4),
             [I64] = ("I64", 1, 8),
             [F64] = ("F64", 1, 8),
             [BF16] = ("BF16", 1, 2),
+            [IQ1_M] = ("IQ1_M", 256, 56),
+            [TQ1_0] = ("TQ1_0", 256, 54),
+            [TQ2_0] = ("TQ2_0", 256, 66),
+            [MXFP4] = ("MXFP4", 32, 17),
+            [NVFP4] = ("NVFP4", 64, 36),
         };
 
         /// <summary>Type codes that the shared decoder understands.</summary>

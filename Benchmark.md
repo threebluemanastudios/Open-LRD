@@ -1583,3 +1583,14 @@ Release `--layout-bench` (`OPEN-LRD.SmokeTests`, single-bucket seeded graph with
 Residuals are at double-precision noise level (bounded, not exactly zero); repeated calculations are bit-identical. These are layout-calculation timings on the development machine, not the Step 8/M12 reference-machine visualizer frame targets (overview ≤33 ms, zoom reveal ≤500 ms), which remain open for real-model/full-store acceptance.
 
 Pass 67 (2026-12-11) pooled the solver's spatial hash across passes (clear-and-refill instead of reallocating the dictionary and cell lists per pass): identical diagnostics and iterations, allocation 41.97 → 9.07 MB/call @10k and 1.55 → 0.46 MB/call @500, time 337.95 → 308.82 ms @10k. Table above shows post-pooling values.
+
+## HardInspector deep scan: IQ/TQ/MXFP4 decoders (2026-12-11)
+
+Release `HardInspector --deep` on `Phi-4-mini-reasoning-IQ4_NL.gguf` (2,325,151,648 bytes, SHA-256 `99911890...6825`), i7-11800H (16 logical processors), first pass discarded as warm-up, second pass timed:
+
+| Pass | Elapsed | Exit | Findings |
+|---|---:|---:|---|
+| Warm-up (discarded) | 24.2 s | 4 | 283 (206 suspect, 76 warn, 1 info) |
+| Timed | **23.6 s** | 4 | 283 (206 suspect, 76 warn, 1 info) |
+
+The two reports are byte-identical (H13 determinism). No non-finite findings; suspects are quant-scale/row-norm outliers and cross-layer drift on real weights (natural heavy tails at the default sensitivity), plus tokenizer-merge notes. Before this change every IQ4_NL tensor was descriptor-only and skipped; the IQ/TQ/MXFP4/NVFP4 decoders are now covered by golden vectors in `OPEN-LRD.ModelFormats.Tests` (40 passed) and were cross-validated against the BF16 originals of the same tensors in the local IQ1_M/IQ1_S/IQ2_XXS/IQ3_XXS/IQ4_NL/IQ4_XS GGUF files (Pearson 0.89–0.997 by bitrate). The same cross-check exposed and fixed a pre-existing Q5_K decoder bug (the qh plane was incorrectly offset per 64-element group; Q5_K correlation vs BF16 went from 0.34 to 0.9993).

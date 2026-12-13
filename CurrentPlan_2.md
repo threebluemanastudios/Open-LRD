@@ -2,7 +2,7 @@
 
 This file records **future work only**. Completed work, including the accepted decision checklist and the Step 9 trust path, is in `CurrentPlan.md`.
 
-The implementation and short-running automated verification are complete through Pass 67. What remains is long-running real-model execution, full-scale Visualizer work, one import cleanup, manual UI/transport verification, the HardInspector follow-up enhancements, and an optional fenced-code formatting follow-up. No active item is blocked by an unresolved design decision; the planned and proposed tracks have accepted designs.
+The implementation and short-running automated verification are complete through Pass 67. What remains is long-running real-model execution, full-scale Visualizer work, one import cleanup, manual UI/transport verification, and an optional fenced-code formatting follow-up. (The HardInspector IQ/TQ/MXFP4 decoders, lookup tables, golden fixtures, and deep-scan benchmark were completed 2026-12-11.) No active item is blocked by an unresolved design decision; the planned and proposed tracks have accepted designs.
 
 ## Current verification baseline
 
@@ -23,7 +23,7 @@ The implementation and short-running automated verification are complete through
 | Step 6 / GCIDE residual | Import and verification done | Clean up or explicitly accept the 8,058 recorded legacy webfont entity fallbacks. |
 | Step 8 / Visualizer scale | Four modes done; scale work open | Full-token layer attribution beyond 64 seeds, live similarity beyond eight seeds, broader tensor-to-cluster attribution, landmarks outside the loaded snapshot, and real-model/full-store performance. |
 | Step 9 / trust path | Code and automated tests done | Manual live OpenCode gateway + Windows UI run: read/stage/edit/trust, operator fallback, audit file, and fail-closed behavior when the gateway is unavailable. |
-| HardInspector + shared formats | Shared library, reader migration, initial deep scan (Pass 52), safetensors deep stats (Pass 54) | Add deferred IQ/TQ/MXFP4 decoders and a warm-up-discarded deep-scan benchmark in `Benchmark.md`. See `HardInspector.md` H1-H18. |
+| HardInspector + shared formats | Shared library, reader migration, initial deep scan (Pass 52), safetensors deep stats (Pass 54), IQ/TQ/MXFP4/NVFP4 decoders + golden fixtures (2026-12-11) | Deep-scan benchmark recorded in `Benchmark.md` (IQ4_NL GGUF, 23.6 s warm-up-discarded). Remaining HardInspector follow-ups are the audit-deferred fused-streaming optimization and any future types; see `HardInspector.md` H1-H18. |
 | Sphere-first Visualizer + collision layout | Complete (Pass 66) | S1-S8 implemented: full-store overview spheres, on-demand leaf scopes with 25,000 ceiling and Load more, 64-sphere cap by count/key, deterministic spatial-hash collision solver with diagnostics. Real-model/full-store frame-target acceptance remains under Step 8/M12. |
 | Phi chat/code behavior correction | Comparison done (Pass 59) | No unwanted markers; DPO not triggered. Fenced-code compliance remains a separate residual. See `BehaviorCorrection.md`. |
 | AdditionalTools Part II / coding tools | Done (Passes 56, 58, 59) | Read-only tools including directory/file info, approved EDIT/CREATE, write audit, and Desktop controls are implemented. Policy-file and shell follow-ups are not scheduled. |
@@ -105,8 +105,8 @@ Completed tracks (recorded in `CurrentPlan.md` Pass 52):
 
 Remaining enhancements:
 
-- Decoders for the deferred IQ1/IQ2/IQ3/IQ4, TQ, and MXFP4 types once lookup tables and golden fixtures exist.
-- Record a warm-up-discarded Release deep-scan benchmark in `Benchmark.md`.
+- ~~Decoders for the deferred IQ1/IQ2/IQ3/IQ4, TQ, and MXFP4 types once lookup tables and golden fixtures exist.~~ **[Done 2026-12-11:]** decoders + lookup tables + golden fixtures landed in `OPEN-LRD.ModelFormats` (including NVFP4; interleaved variants excluded as upstream-removed), cross-validated against BF16 originals; the same check fixed a pre-existing Q5_K qh-offset bug.
+- ~~Record a warm-up-discarded Release deep-scan benchmark in `Benchmark.md`.~~ **[Done 2026-12-11:]** IQ4_NL GGUF deep scan 23.6 s (warm-up discarded, byte-identical repeats); see `Benchmark.md`.
 
 Migration order (steps 1-9 complete in Pass 52; kept as the implementation record):
 
@@ -119,7 +119,7 @@ Migration order (steps 1-9 complete in Pass 52; kept as the implementation recor
 7. Switch `ModelConverter` and `LogitCheck` from `<Compile Include>` to the project reference and re-verify their existing paths.
 8. Add the core static-model consumer, then build HardInspector.
 
-HardInspector implementation follows the accepted build order: `WeightStats`, `CrossLayer`, `RegionChecks`, `AnomalyClassifier`, `HardReport`, then the two test runners. Deep statistical coverage includes tensor moments, NaN/Inf, dead/constant rows/columns, row/column norm outliers, quant-scale statistics, per-head spectral probes, embedding trigger-row outliers, and cross-layer drift. Non-weight checks cover GGUF padding/gaps, metadata/tokenizer anomalies, and `.a12` trailer/group-size mismatches. Determinism is a hard requirement: fixed seed/order/culture and byte-identical reports. Deferred decoder types (IQ1/IQ2/IQ3/IQ4, TQ, MXFP4) are descriptor-only until the shared decoder backlog lands.
+HardInspector implementation follows the accepted build order: `WeightStats`, `CrossLayer`, `RegionChecks`, `AnomalyClassifier`, `HardReport`, then the two test runners. Deep statistical coverage includes tensor moments, NaN/Inf, dead/constant rows/columns, row/column norm outliers, quant-scale statistics, per-head spectral probes, embedding trigger-row outliers, and cross-layer drift. Non-weight checks cover GGUF padding/gaps, metadata/tokenizer anomalies, and `.a12` trailer/group-size mismatches. Determinism is a hard requirement: fixed seed/order/culture and byte-identical reports. Deferred decoder types (IQ1/IQ2/IQ3/IQ4, TQ, MXFP4, NVFP4) landed 2026-12-11 with lookup tables and golden fixtures; only the upstream-removed interleaved variants remain descriptor-only.
 
 Verification: builds for `OPEN-LRD.ModelFormats`, the solution, `ModelInspector`, `ModelConverter`, `LogitCheck`, and `HardInspector`; then `OPEN-LRD.ModelFormats.Tests`, `ModelInspector.Tests`, and `HardInspector.Tests`. Record deep-scan timing in `Benchmark.md` after a discarded warm-up pass.
 
@@ -166,7 +166,7 @@ Tests: Phi framing, code template, stop sequences, DPO finite-difference/gradien
 2. Step 8 full-scale Visualizer work.
 3. Step 6 residual entity cleanup.
 4. Step 9 manual live trust-path run when the gateway and Windows UI are available.
-5. HardInspector deferred decoders/benchmark (the shared-format migration, initial HardInspector, safetensors deep stats, and the sphere-first Visualizer/collision layout are complete).
+5. ~~HardInspector deferred decoders/benchmark~~ **[Done 2026-12-11]** (the shared-format migration, initial HardInspector, safetensors deep stats, IQ/TQ/MXFP4/NVFP4 decoders with golden fixtures, deep-scan benchmark, and the sphere-first Visualizer/collision layout are complete).
 6. Optional code-format follow-up for fenced Python blocks; the live comparison is complete and DPO is not triggered.
 
 C9/C10 runs should not overlap with each other or with a store-mutating import. Step 9 must not make remote calls during a C9/RC benchmark.
@@ -226,7 +226,7 @@ Limits: 32 entries/run, 1,000 characters/entry, 4,000-character snapshot, 32 `St
 | M6 | First training run and evaluation | Sampling pilot, sweep, full run, adapter hash, and held-out/C9-A evaluation are recorded |
 | M12 follow-up | Visualizer full-scale acceptance | Full-store/real-model performance and the listed attribution/similarity/landmark limits are measured |
 | M13 follow-up | Manual trust-path verification | The live OpenCode/Windows UI checklist above is completed and recorded |
-| H1-H18 / HardInspector | Shared formats and integrity scanner | Shared library, migration, GGUF/A12/safetensors deep scans, deterministic report/exit-code tests, and ModelFormats/ModelInspector/HardInspector runners are complete; deferred decoders and the deep-scan benchmark remain |
+| H1-H18 / HardInspector | Shared formats and integrity scanner | Shared library, migration, GGUF/A12/safetensors deep scans, deterministic report/exit-code tests, ModelFormats/ModelInspector/HardInspector runners, IQ/TQ/MXFP4/NVFP4 decoders with golden fixtures, and the deep-scan benchmark are complete (2026-12-11) |
 | S1-S8 | Sphere-first Visualizer | Complete in Pass 66: full-store overview/scope loading, leaf reveal with ceiling + Load more, 64-sphere cap, deterministic spatial-hash collision layout with diagnostics, and scoped API/VM tests pass (smoke 579, scale-gate 581, Desktop.Tests 91) |
 | BC Phase 1 | Phi chat/code behavior correction | Phi framing, explicit Chat/Code template, default code stops, and live comparison are complete; no boilerplate markers, fenced-code residual remains |
 | BC Phase 3 (conditional) | DPO behavior correction | Not triggered: the live comparison showed no remaining boilerplate marker leak |
