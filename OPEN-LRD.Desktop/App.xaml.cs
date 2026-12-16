@@ -91,6 +91,12 @@ namespace OPEN_LRD.Desktop
                 return new VisualizerWindow(visualizerVm);
             };
 
+            navigationService.GraphLatticeViewerWindowFactory = () =>
+            {
+                var latticeViewerVm = new ViewModels.Visualizer.GraphLatticeViewerViewModel(dialogService);
+                return new GraphLatticeViewerWindow(latticeViewerVm);
+            };
+
             var mainViewModel = new MainViewModel(
                 engineService,
                 navigationService,

@@ -14,7 +14,9 @@ namespace OPEN_LRD.Skills
     /// <summary>
     /// Simulator entry points for the function dispatcher. The output root is fixed by <c>sim-skills.json</c>,
     /// read once at load, and cannot be chosen by a caller. Run limits are the existing <see cref="SimLimits"/>.
-    /// Arguments and results are strings and numbers, so every method is dispatchable.
+    /// Arguments and results are strings and numbers, so every method is dispatchable. All PhysicsSim modules
+    /// (nbody, graphlattice, and future spacetime/rigidbody/gridwave modules) run through this path; only
+    /// <c>graphDir</c> configs and nbody custom law labels are refused because they need the host graph.
     /// </summary>
     public static class SimSkills
     {
@@ -71,12 +73,14 @@ namespace OPEN_LRD.Skills
 
         /// <summary>
         /// Runs a simulation from a configuration file and returns the result file path, relative to the fixed output root.
-        /// Configurations with a <c>graphDir</c> are refused through the tool path: a model-driven call must never
-        /// mutate or reset the host application's graph. Use the headless <c>--sim</c> entry or the CLI for graph runs.
+        /// Every PhysicsSim module is accepted here: nbody with a built-in pair law, and graphlattice (plus future
+        /// modules such as spacetime/rigidbody/gridwave) with registry-resolved wave/routing-cost laws. Configurations
+        /// with a <c>graphDir</c> are refused through the tool path: a model-driven call must never mutate or reset the
+        /// host application's graph. Use the headless <c>--sim</c> entry or the CLI for graph runs.
         /// </summary>
         /// <param name="configName">File name of a JSON run configuration in <c>sim-configs</c> next to the executable.</param>
         /// <returns>Path of the written result file, relative to the output root.</returns>
-        /// <exception cref="SimConfigException">The configuration has a <c>graphDir</c>, which the tool path refuses.</exception>
+        /// <exception cref="SimConfigException">The configuration has a <c>graphDir</c> or an nbody custom law label, both refused.</exception>
         public static string RunSimulation(string configName)
         {
             (string root, _) = Current();
@@ -93,7 +97,9 @@ namespace OPEN_LRD.Skills
                     "Graph-backed simulations are not permitted through the tool path because they would modify the " +
                     "host application's graph. Run the configuration with the headless --sim entry instead.");
             }
-            if (!IsBuiltInLawLabel(config.PairForceLabel))
+            // R-10: nbody pair laws resolve only built-ins through the skill path; custom labels need a graph store.
+            // Other PhysicsSim modules resolve their laws by registry name and need no graph, so they run here.
+            if (config.Module == "nbody" && !IsBuiltInLawLabel(config.PairForceLabel))
             {
                 throw new SimConfigException(
                     $"SimSkills supports only the built-in pair laws 'Newtonian gravity' and 'Coulomb'. " +

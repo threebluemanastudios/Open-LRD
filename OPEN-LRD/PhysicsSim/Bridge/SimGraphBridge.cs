@@ -144,6 +144,28 @@ namespace OPEN_LRD.PhysicsSim.Bridge
         private static IEnumerable<string> RunLabels(SimConfig config, SimRunResult result)
         {
             CultureInfo inv = CultureInfo.InvariantCulture;
+            if (config.Module == "graphlattice" && config.GraphLattice is GraphLatticeRunConfig lattice)
+            {
+                yield return "param|module|graphlattice";
+                yield return "param|dimensions|" + config.Dimensions.ToString(inv);
+                yield return "param|dt|" + config.Dt.ToString("R", inv);
+                yield return "param|steps|" + config.Steps.ToString(inv);
+                yield return "param|seed|" + config.Seed.ToString(inv);
+                yield return "param|diagnosticsEvery|" + config.DiagnosticsEvery.ToString(inv);
+                yield return "param|format|" + config.Format;
+                yield return "param|topology|" + lattice.TopologyKind + "|" + lattice.Topology.NodeCount.ToString(inv) +
+                              "|" + lattice.Topology.EdgeCount.ToString(inv);
+                yield return "param|waveLaw|" + lattice.WaveLawName;
+                yield return "param|waveParameters|" + LawParameterResolver.CanonicalForm(lattice.WaveParameters);
+                yield return "param|routingCostLaw|" + lattice.RoutingCostLawName;
+                yield return "param|routingCostParameters|" + LawParameterResolver.CanonicalForm(lattice.RoutingCostParameters);
+                yield return "param|configHash|" + lattice.ConfigHash;
+                yield return "summary|rows|" + result.RowCount.ToString(inv);
+                yield return "summary|finalTotalLoad|" + result.FinalTotalLoad.ToString("R", inv);
+                yield return "file|" + result.FilePath;
+                yield break;
+            }
+
             yield return "param|dimensions|" + config.Dimensions.ToString(inv);
             yield return "param|dt|" + config.Dt.ToString("R", inv);
             yield return "param|steps|" + config.Steps.ToString(inv);

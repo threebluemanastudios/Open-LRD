@@ -1594,3 +1594,16 @@ Release `HardInspector --deep` on `Phi-4-mini-reasoning-IQ4_NL.gguf` (2,325,151,
 | Timed | **23.6 s** | 4 | 283 (206 suspect, 76 warn, 1 info) |
 
 The two reports are byte-identical (H13 determinism). No non-finite findings; suspects are quant-scale/row-norm outliers and cross-layer drift on real weights (natural heavy tails at the default sensitivity), plus tokenizer-merge notes. Before this change every IQ4_NL tensor was descriptor-only and skipped; the IQ/TQ/MXFP4/NVFP4 decoders are now covered by golden vectors in `OPEN-LRD.ModelFormats.Tests` (40 passed) and were cross-validated against the BF16 originals of the same tensors in the local IQ1_M/IQ1_S/IQ2_XXS/IQ3_XXS/IQ4_NL/IQ4_XS GGUF files (Pearson 0.89–0.997 by bitrate). The same cross-check exposed and fixed a pre-existing Q5_K decoder bug (the qh plane was incorrectly offset per 64-element group; Q5_K correlation vs BF16 went from 0.34 to 0.9993).
+
+## Graph-lattice canonical presets (2026-12-15, Pass 70)
+
+Release `--graphlattice-bench` on `OPEN-LRD.SmokeTests` (default preset options; one complete warm-up pass discarded, then timed). Output:
+
+```text
+soliton-stability: 1.5 ms | hash=608dcdd4... | outcome=stable | peak=0.225 | stability=0.9864 | spectralPeak=0.1872 | eigenmodeFit=0.6096 | conservationResidual=1.1e-15
+geodesic-bending: 21.4 ms | hash=40a20986... | outcome=impact=4; deflection=-0.9404deg; stability=0.9841 | peak=0.9000 | spectralPeak=0.1483 | eigenmodeFit=0.1214 | conservationResidual=1.2e-13
+interferometer: 1.1 ms | hash=ccabacec... | outcome=blocked=none; shortcut=false; phase=0; detectorA=0.000304; detectorB=0.000304; visibility=0 | peak=0.2 | stability=0.6099 | spectralPeak=0.1488 | eigenmodeFit=0.7173 | conservationResidual=2.2e-16
+two-packet-collision: 102.4 ms | hash=6ffaed13... | outcome=collided=false; splash=false; clusters=2; initialGap=0.4857; minGap=0.4841; peak=0.4969 | stability=0.9951 | spectralPeak=0.0688 | conservationResidual=1.2e-12
+```
+
+At default settings the D = 4 two-packet benchmark starts on a 1,500-node seeded random-geometric cloud with matching-polarity opposing packets. It does not numerically collide or splash in this run: the two high-saturation clusters remain distinct (`collided=false`, `clusters=2`) while total load is conserved modulo reported overflow residuals. The soliton preset stays localized (`outcome=stable`, overlap 0.986), the geodesic run reports a small negative deflection (-0.94 degrees) at impact distance 4, and the balanced interferometer gives equal detector counts (`visibility=0`). These are descriptive recorded outcomes, not pass/fail assertions; full config hashes are returned by `GraphLatticeExperimentResult.ConfigHash`.

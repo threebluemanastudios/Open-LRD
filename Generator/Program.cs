@@ -254,7 +254,9 @@ static (Item Item, string ConfigJson) MakeSimItem(ulong seed, int index, string 
     };
     string json = JsonSerializer.Serialize(dto, new JsonSerializerOptions { WriteIndented = true });
     SimConfig config = SimConfig.Parse(json);
-    if (config.GraphDir is not null || config.PairForceLabel is not ("Newtonian gravity" or "Coulomb"))
+    bool toolRunnable = config.GraphDir is null &&
+        (config.Module != "nbody" || config.PairForceLabel is ("Newtonian gravity" or "Coulomb"));
+    if (!toolRunnable)
         throw new InvalidOperationException("Generated sim config must be runnable through the SimSkills tool path.");
     SimRunResult result = SimRunner.RunConfig(config, workRoot, lawLookup: null);
     SimResultTable table = SimResultFile.ReadCsv(result.FilePath);
@@ -298,7 +300,7 @@ static (Item Item, string ConfigJson) MakeSimItem(ulong seed, int index, string 
         _ => throw new InvalidOperationException("Unknown sim kind " + kind),
     };
     string problem =
-        "Run the n-body simulation configuration provided above using SimSkills.RunSimulation with that " +
+        "Run the physics simulation configuration provided above using SimSkills.RunSimulation with that " +
         "configuration file name, then call SimSkills.ReadResultSummary on the returned result path. " +
         question + " Give the answer as \\boxed{value} with no units.";
 

@@ -34,6 +34,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Assert(!vm.ResetCoreCommand.CanExecute(null), "ResetCoreCommand should be disabled.");
             TestHarness.Assert(!vm.OpenToolsCommand.CanExecute(null), "OpenToolsCommand should be disabled.");
             TestHarness.Assert(!vm.OpenVisualizerCommand.CanExecute(null), "OpenVisualizerCommand should be disabled.");
+            TestHarness.Assert(!vm.OpenGraphLatticeViewerCommand.CanExecute(null), "OpenGraphLatticeViewerCommand should be disabled.");
             TestHarness.Assert(!vm.OpenWorkbenchCommand.CanExecute(null), "OpenWorkbenchCommand should be disabled.");
         }
 
@@ -57,6 +58,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Assert(vm.ResetCoreCommand.CanExecute(null), "ResetCoreCommand should be enabled once initialized.");
             TestHarness.Assert(vm.OpenToolsCommand.CanExecute(null), "OpenToolsCommand should be enabled.");
             TestHarness.Assert(vm.OpenVisualizerCommand.CanExecute(null), "OpenVisualizerCommand should be enabled.");
+            TestHarness.Assert(vm.OpenGraphLatticeViewerCommand.CanExecute(null), "OpenGraphLatticeViewerCommand should be enabled.");
             TestHarness.Assert(vm.OpenWorkbenchCommand.CanExecute(null), "OpenWorkbenchCommand should be enabled.");
         }
 
@@ -88,10 +90,12 @@ namespace OPEN_LRD.Desktop.Tests
 
             vm.OpenToolsCommand.Execute(null);
             vm.OpenVisualizerCommand.Execute(null);
+            vm.OpenGraphLatticeViewerCommand.Execute(null);
             vm.OpenWorkbenchCommand.Execute(null);
 
             TestHarness.AssertEqual(1, nav.ToolsOpenedCount, "OpenToolsCommand should invoke OpenToolsWindow.");
             TestHarness.AssertEqual(1, nav.VisualizerOpenedCount, "OpenVisualizerCommand should invoke OpenVisualizerWindow.");
+            TestHarness.AssertEqual(1, nav.GraphLatticeViewerOpenedCount, "OpenGraphLatticeViewerCommand should invoke OpenGraphLatticeViewerWindow.");
             TestHarness.AssertEqual(1, nav.WorkbenchOpenedCount, "OpenWorkbenchCommand should invoke OpenWorkbenchWindow.");
         }
 

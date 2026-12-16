@@ -14,6 +14,9 @@ namespace OPEN_LRD.Desktop.Services
         /// <summary>Opens or restores the 3D Graph Visualizer window.</summary>
         void OpenVisualizerWindow();
 
+        /// <summary>Opens or restores the decoupled Graph Lattice snapshot viewer window.</summary>
+        void OpenGraphLatticeViewerWindow();
+
         /// <summary>Closes the window identified by key.</summary>
         void CloseWindow(string windowKey);
     }

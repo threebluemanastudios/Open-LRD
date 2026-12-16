@@ -140,6 +140,9 @@ namespace OPEN_LRD.Desktop.ViewModels
         /// <summary>Gets the command to open the 3D Graph Visualizer.</summary>
         public RelayCommand OpenVisualizerCommand { get; }
 
+        /// <summary>Gets the command to open the decoupled Graph Lattice snapshot viewer.</summary>
+        public RelayCommand OpenGraphLatticeViewerCommand { get; }
+
         /// <summary>Gets the command to open the NLP &amp; Reasoning Workbench.</summary>
         public RelayCommand OpenWorkbenchCommand { get; }
 
@@ -171,6 +174,10 @@ namespace OPEN_LRD.Desktop.ViewModels
 
             OpenVisualizerCommand = new RelayCommand(
                 () => this.navigationService.OpenVisualizerWindow(),
+                () => IsInitialized && !IsBusy);
+
+            OpenGraphLatticeViewerCommand = new RelayCommand(
+                () => this.navigationService.OpenGraphLatticeViewerWindow(),
                 () => IsInitialized && !IsBusy);
 
             OpenWorkbenchCommand = new RelayCommand(
@@ -259,6 +266,7 @@ namespace OPEN_LRD.Desktop.ViewModels
             ResetCoreCommand?.RaiseCanExecuteChanged();
             OpenToolsCommand?.RaiseCanExecuteChanged();
             OpenVisualizerCommand?.RaiseCanExecuteChanged();
+            OpenGraphLatticeViewerCommand?.RaiseCanExecuteChanged();
             OpenWorkbenchCommand?.RaiseCanExecuteChanged();
         }
 

@@ -65,6 +65,12 @@ namespace OPEN_LRD.SmokeTests
                 return;
             }
 
+            if (Array.Exists(args, arg => string.Equals(arg, "--graphlattice-bench", StringComparison.OrdinalIgnoreCase)))
+            {
+                GraphLatticeBenchmark.Run();
+                return;
+            }
+
             if (Array.Exists(args, arg => string.Equals(arg, "--behavior-check", StringComparison.OrdinalIgnoreCase)))
             {
                 string? behaviorModel = Environment.GetEnvironmentVariable("REAL_MODEL_A12");
@@ -127,6 +133,14 @@ namespace OPEN_LRD.SmokeTests
             LinkLearningTests.RunAll();
             PhysicsSimTests.RunAll();
             PhysicsSimHeadlessTests.RunAll();
+            PhysicsSimGraphLatticeTests.RunAll();
+            PhysicsSimGraphLatticePhase3Tests.RunAll();
+            PhysicsSimGraphLatticeSnapshotTests.RunAll();
+            PhysicsSimGraphLatticeVisualizationTests.RunAll();
+            PhysicsSimGraphLatticeImportTests.RunAll();
+            PhysicsSimGraphLatticeEmergenceTests.RunAll();
+            PhysicsSimGraphLatticeRefinementTests.RunAll();
+            PhysicsSimQuantumTests.RunAll();
             SimIsolationTests.RunAll();
             SkillsIntegrationTests.RunAll();
             ToolUseTests.RunAll();

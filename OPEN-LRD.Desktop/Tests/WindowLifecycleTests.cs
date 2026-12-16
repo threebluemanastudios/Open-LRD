@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows;
@@ -15,6 +16,8 @@ using OPEN_LRD.Desktop.ViewModels.Visualizer;
 using OPEN_LRD.Desktop.ViewModels.Workbench;
 using OPEN_LRD.Desktop.Views;
 using OPEN_LRD.Desktop.Views.Controls;
+using OPEN_LRD.PhysicsSim;
+using OPEN_LRD.PhysicsSim.Output;
 
 namespace OPEN_LRD.Desktop.Tests
 {
@@ -23,6 +26,87 @@ namespace OPEN_LRD.Desktop.Tests
         internal static void RunAll()
         {
             TestHarness.Run("WPF Windows render macro hub badges and inter-cluster beams, pick spheres, and animate focus on STA thread", StaWindowAnd3DSceneVerificationTest);
+            TestHarness.Run("Graph lattice viewer window renders snapshot sprites and picks nodes on STA thread", StaGraphLatticeViewerWindowTest);
+        }
+
+        private static void StaGraphLatticeViewerWindowTest()
+        {
+            Exception? caught = null;
+            int renderedNodes = 0;
+            int renderedEdges = 0;
+            int pickedNode = -1;
+            int expectedNode = -1;
+            string tempDirectory = Path.Combine(Path.GetTempPath(), "openlrd-gl-win-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDirectory);
+            string replayPath = Path.Combine(tempDirectory, "replay.snapshots.bin");
+            try
+            {
+                GraphLatticeSystem system = new GraphLatticeSystem(GraphLatticeTopology.Chain(4), 2, new LinearWaveLaw(0.5),
+                    new StaticCostLaw(1.0), new GraphLatticeOptions { CMin = 0.1, CMax = 10.0 });
+                system.SetNodeState(0, new VecN(0.6, 0.1));
+                system.SetNodeState(1, new VecN(0.2, 0.3));
+                system.SetNodeState(2, new VecN(-0.1, 0.2));
+                system.SetNodeState(3, new VecN(-0.4, -0.1));
+                List<GraphLatticeSnapshot> snapshots = new List<GraphLatticeSnapshot> { system.CreateSnapshot(3) };
+                system.Step(0.05);
+                snapshots.Add(system.CreateSnapshot(3));
+                GraphLatticeSnapshotFile.Write(replayPath, snapshots);
+
+                var thread = new Thread(() =>
+                {
+                    try
+                    {
+                        if (Application.Current is null)
+                        {
+                            _ = new App();
+                        }
+                        var vm = new GraphLatticeViewerViewModel(new MockDialogService());
+                        if (!vm.TryLoadReplay(replayPath)) throw new InvalidOperationException("Replay failed to load.");
+                        var window = new GraphLatticeViewerWindow(vm);
+                        window.Show();
+                        PumpDispatcher();
+                        var control = FindDescendant<GraphLatticeViewportControl>(window)
+                            ?? throw new InvalidOperationException("GraphLatticeViewerWindow did not contain GraphLatticeViewportControl.");
+                        if (control.SelectNodeCommand is null) throw new InvalidOperationException("SelectNodeCommand was not bound.");
+                        var visual = new DrawingVisual();
+                        using (DrawingContext drawingContext = visual.RenderOpen())
+                        {
+                            control.RenderForTest(drawingContext);
+                        }
+                        renderedNodes = control.LastRenderedNodeCount;
+                        renderedEdges = control.LastRenderedEdgeCount;
+                        for (int node = 0; node < 4; node++)
+                        {
+                            Point? point = control.GetProjectedNodePointForTest(node);
+                            if (point is null) continue;
+                            expectedNode = node;
+                            pickedNode = control.PickNodeForTest(point.Value);
+                            break;
+                        }
+                        window.Close();
+                        vm.Dispose();
+                        PumpDispatcher();
+                    }
+                    catch (Exception ex)
+                    {
+                        caught = ex;
+                    }
+                });
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.Start();
+                thread.Join();
+            }
+            finally
+            {
+                if (Directory.Exists(tempDirectory)) Directory.Delete(tempDirectory, recursive: true);
+            }
+            if (caught is not null)
+            {
+                throw new InvalidOperationException($"STA graph-lattice viewer verification threw: {caught.Message}", caught);
+            }
+            TestHarness.Assert(renderedNodes == 4, $"Viewport should render all 4 active nodes (actual: {renderedNodes}).");
+            TestHarness.Assert(renderedEdges > 0, $"Viewport should render top-flux edge filaments (actual: {renderedEdges}).");
+            TestHarness.Assert(pickedNode == expectedNode, $"Picking a projected node should return that node (expected {expectedNode}, got {pickedNode}).");
         }
 
         private static void StaWindowAnd3DSceneVerificationTest()

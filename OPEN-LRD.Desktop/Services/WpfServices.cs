@@ -111,6 +111,7 @@ namespace OPEN_LRD.Desktop.Services
         private Window? toolsWindow;
         private Window? workbenchWindow;
         private Window? visualizerWindow;
+        private Window? graphLatticeViewerWindow;
 
         /// <summary>Factory delegate for creating the Tools window.</summary>
         public Func<Window>? ToolsWindowFactory { get; set; }
@@ -120,6 +121,9 @@ namespace OPEN_LRD.Desktop.Services
 
         /// <summary>Factory delegate for creating the Visualizer window.</summary>
         public Func<Window>? VisualizerWindowFactory { get; set; }
+
+        /// <summary>Factory delegate for creating the Graph Lattice Viewer window.</summary>
+        public Func<Window>? GraphLatticeViewerWindowFactory { get; set; }
 
         /// <inheritdoc/>
         public void OpenToolsWindow()
@@ -212,6 +216,36 @@ namespace OPEN_LRD.Desktop.Services
         }
 
         /// <inheritdoc/>
+        public void OpenGraphLatticeViewerWindow()
+        {
+            if (graphLatticeViewerWindow is not null && graphLatticeViewerWindow.IsLoaded)
+            {
+                if (graphLatticeViewerWindow.WindowState == WindowState.Minimized)
+                {
+                    graphLatticeViewerWindow.WindowState = WindowState.Normal;
+                }
+                graphLatticeViewerWindow.Activate();
+                return;
+            }
+
+            if (GraphLatticeViewerWindowFactory is not null)
+            {
+                Window window = GraphLatticeViewerWindowFactory();
+                graphLatticeViewerWindow = window;
+                if (Application.Current?.MainWindow is not null && Application.Current.MainWindow != window && Application.Current.MainWindow.IsLoaded)
+                {
+                    window.Owner = Application.Current.MainWindow;
+                }
+                window.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(graphLatticeViewerWindow, window)) graphLatticeViewerWindow = null;
+                    (window.DataContext as IDisposable)?.Dispose();
+                };
+                window.Show();
+            }
+        }
+
+        /// <inheritdoc/>
         public void CloseWindow(string windowKey)
         {
             switch (windowKey.ToUpperInvariant())
@@ -227,6 +261,11 @@ namespace OPEN_LRD.Desktop.Services
                 case "VISUALIZER":
                     visualizerWindow?.Close();
                     visualizerWindow = null;
+                    break;
+                case "GRAPHLATTICE":
+                case "GRAPH_LATTICE":
+                    graphLatticeViewerWindow?.Close();
+                    graphLatticeViewerWindow = null;
                     break;
             }
         }

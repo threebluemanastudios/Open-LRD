@@ -1,0 +1,191 @@
+<Window x:Class="OPEN_LRD.Desktop.Views.GraphLatticeViewerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:OPEN_LRD.Desktop.Views.Controls"
+        xmlns:converters="clr-namespace:OPEN_LRD.Desktop.Converters"
+        Title="OPEN-LRD Graph Lattice Viewer"
+        Height="760" Width="1180"
+        MinHeight="600" MinWidth="900"
+        WindowStartupLocation="CenterScreen"
+        Background="#09090B">
+    <Window.Resources>
+        <converters:BooleanToVisibilityConverter x:Key="BoolToVisibilityConverter" />
+        <converters:BooleanToVisibilityConverter x:Key="InverseBoolToVisibilityConverter" IsInverse="True" />
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0"
+                Background="#18181B"
+                BorderBrush="#3F3F46"
+                BorderThickness="0,0,0,1"
+                Padding="12,8">
+            <DockPanel LastChildFill="False">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                    <TextBlock Text="Graph Lattice Viewer"
+                               FontSize="15"
+                               FontWeight="Bold"
+                               Foreground="#FAFAFA"
+                               VerticalAlignment="Center"
+                               Margin="0,0,16,0" />
+                    <Button Command="{Binding OpenReplayCommand}"
+                            Style="{DynamicResource PrimaryButtonStyle}"
+                            Content="Open Replay"
+                            Padding="11,5"
+                            Margin="0,0,7,0" />
+                    <Button Command="{Binding PlayPauseCommand}"
+                            Content="{Binding PlayPauseLabel}"
+                            Padding="11,5"
+                            Margin="0,0,5,0" />
+                    <Button Command="{Binding StepBackwardCommand}"
+                            Content="Step -"
+                            Padding="10,5"
+                            Margin="0,0,5,0" />
+                    <Button Command="{Binding StepForwardCommand}"
+                            Content="Step +"
+                            Padding="10,5"
+                            Margin="0,0,5,0" />
+                    <Button Command="{Binding FirstFrameCommand}"
+                            Content="First"
+                            Padding="10,5"
+                            Margin="0,0,5,0" />
+                    <Button Command="{Binding LastFrameCommand}"
+                            Content="Last"
+                            Padding="10,5"
+                            Margin="0,0,5,0" />
+                    <Button Command="{Binding ResetEmbeddingCommand}"
+                            Content="Reset Embedding"
+                            Padding="10,5"
+                            Margin="0,0,7,0" />
+                    <ComboBox ItemsSource="{Binding EmbeddingModeOptions}"
+                              SelectedItem="{Binding SelectedEmbeddingMode}"
+                              Width="180"
+                              VerticalAlignment="Center" />
+                </StackPanel>
+
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Border Background="#27272A" CornerRadius="4" Padding="10,4" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding FrameStatusText}" Foreground="#38BDF8" FontWeight="SemiBold" />
+                    </Border>
+                    <Border Background="#27272A" CornerRadius="4" Padding="10,4" VerticalAlignment="Center" Margin="7,0,0,0">
+                        <TextBlock Text="{Binding EmergenceStatusText}" Foreground="#FBBF24" FontWeight="SemiBold" />
+                    </Border>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="340" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Background="#09090B" ClipToBounds="True">
+                <controls:GraphLatticeViewportControl Snapshot="{Binding CurrentSnapshot}"
+                                                     Embedding="{Binding Embedding}"
+                                                     MinSaturation="{Binding MinSaturation}"
+                                                     TopFluxFraction="{Binding TopFluxFraction}"
+                                                     SelectedNodeIndex="{Binding SelectedNodeIndex}"
+                                                     SelectNodeCommand="{Binding SelectNodeCommand}"
+                                                     ComponentMask="{Binding ComponentMask}"
+                                                     IsSliceView2D="{Binding IsSliceView2D}"
+                                                     MaxVisibleNodes="{Binding ActiveNodeBudget}" />
+            </Border>
+
+            <Border Grid.Column="1"
+                    Background="#18181B"
+                    BorderBrush="#3F3F46"
+                    BorderThickness="1,0,0,0"
+                    Padding="14">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <TextBlock Text="PLAYBACK" FontSize="11" Foreground="#71717A" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <TextBlock Text="Frame scrub (replay snapshots)" Foreground="#A1A1AA" FontSize="12" Margin="0,0,0,4" />
+                        <Slider Minimum="0"
+                                Maximum="{Binding MaxIndex}"
+                                Value="{Binding ScrubPosition, Mode=TwoWay}"
+                                IsEnabled="{Binding HasSnapshots}"
+                                TickFrequency="1"
+                                IsSnapToTickEnabled="True"
+                                Margin="0,0,0,10" />
+                        <TextBlock Text="Playback rate (frames/sec)" Foreground="#A1A1AA" FontSize="12" Margin="0,0,0,4" />
+                        <TextBlock Text="{Binding FramesPerSecond, StringFormat=F1}" Foreground="#38BDF8" FontSize="12" />
+                        <Slider Minimum="1" Maximum="60"
+                                Value="{Binding FramesPerSecond, Mode=TwoWay}"
+                                Margin="0,2,0,16" />
+
+                        <TextBlock Text="LEVEL OF DETAIL" FontSize="11" Foreground="#71717A" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <TextBlock Text="Minimum saturation threshold S_min" Foreground="#A1A1AA" FontSize="12" Margin="0,0,0,4" />
+                        <TextBlock Text="{Binding MinSaturation, StringFormat=F3}" Foreground="#38BDF8" FontSize="12" />
+                        <Slider Minimum="0" Maximum="1"
+                                SmallChange="0.01" LargeChange="0.05"
+                                Value="{Binding MinSaturation, Mode=TwoWay}"
+                                Margin="0,2,0,14" />
+                        <TextBlock Text="Top-flux edge fraction" Foreground="#A1A1AA" FontSize="12" Margin="0,0,0,4" />
+                        <TextBlock Text="{Binding TopFluxFraction, StringFormat=P0}" Foreground="#38BDF8" FontSize="12" />
+                        <Slider Minimum="0" Maximum="0.05"
+                                SmallChange="0.005" LargeChange="0.01"
+                                Value="{Binding TopFluxFraction, Mode=TwoWay}"
+                                Margin="0,2,0,12" />
+                        <TextBlock Text="Active-node budget" Foreground="#A1A1AA" FontSize="12" Margin="0,0,0,4" />
+                        <TextBlock Text="{Binding ActiveNodeBudget}" Foreground="#38BDF8" FontSize="12" />
+                        <Slider Minimum="1" Maximum="10000"
+                                SmallChange="100" LargeChange="500"
+                                Value="{Binding ActiveNodeBudget, Mode=TwoWay}"
+                                Margin="0,2,0,16" />
+
+                        <TextBlock Text="VIEW MODE" FontSize="11" Foreground="#71717A" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <CheckBox IsChecked="{Binding IsSliceView2D, Mode=TwoWay}"
+                                  Content="2D slice (orthographic XY over projected embedding)"
+                                  Margin="0,0,0,12" />
+
+                        <TextBlock Text="DIMENSIONAL SOLO / MUTE" FontSize="11" Foreground="#71717A" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <ItemsControl ItemsSource="{Binding ComponentFilters}" Margin="0,0,0,6">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal" Margin="0,2">
+                                        <CheckBox Content="{Binding Label}"
+                                                  IsChecked="{Binding IsEnabled, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                  Width="60" />
+                                        <Button Content="Solo"
+                                                Command="{Binding DataContext.SoloComponentCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding Index}"
+                                                Padding="8,2"
+                                                Margin="4,0,0,0" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Button Content="Show All Components"
+                                Command="{Binding ShowAllComponentsCommand}"
+                                Padding="10,4"
+                                Margin="0,0,0,16" />
+
+                        <TextBlock Text="NODE PROBE" FontSize="11" Foreground="#71717A" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <Border Background="#27272A"
+                                BorderBrush="#3F3F46"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="8">
+                            <TextBlock Text="{Binding SelectedNodeDetails}"
+                                       Foreground="#E4E4E7"
+                                       FontFamily="Consolas"
+                                       FontSize="11"
+                                       TextWrapping="Wrap" />
+                        </Border>
+
+                        <TextBlock Text="STATUS" FontSize="11" Foreground="#71717A" FontWeight="SemiBold" Margin="0,16,0,8" />
+                        <TextBlock Text="{Binding StatusMessage}"
+                                   Foreground="#A1A1AA"
+                                   FontSize="12"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

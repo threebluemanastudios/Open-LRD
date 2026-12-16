@@ -123,8 +123,8 @@ namespace OPEN_LRD.SmokeTests
                         Assert(File.Exists(configPath), $"{item.Id}: tracked sim config missing: {configPath}");
                         SimConfig config = SimConfig.Parse(File.ReadAllText(configPath));
                         Assert(config.GraphDir is null, $"{item.Id}: sim configs must not use graphDir (tool path refuses it).");
-                        Assert(config.PairForceLabel is "Newtonian gravity" or "Coulomb",
-                            $"{item.Id}: sim configs must use a built-in law (SimSkills path).");
+                        Assert(config.Module != "nbody" || config.PairForceLabel is "Newtonian gravity" or "Coulomb",
+                            $"{item.Id}: nbody sim configs must use a built-in law (SimSkills path); other PhysicsSim modules use registry laws.");
                         SimRunResult result = SimRunner.RunConfig(config, workRoot, lawLookup: null);
                         SimResultTable table = SimResultFile.ReadCsv(result.FilePath);
                         string kind = item.Generator!.Substring("physics_sim_".Length);

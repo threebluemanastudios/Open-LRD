@@ -148,6 +148,15 @@
                         Content="Visualizer"
                         ToolTip="Open the interactive 3D Graph Visualizer." />
 
+                <!-- Graph Lattice Viewer Button -->
+                <Button Command="{Binding OpenGraphLatticeViewerCommand}"
+                        Style="{DynamicResource ModernButtonStyle}"
+                        Width="130" Height="60"
+                        Margin="8,0"
+                        FontSize="14"
+                        Content="Lattice"
+                        ToolTip="Open the decoupled Graph Lattice snapshot replay viewer." />
+
                 <!-- NLP Workbench Button -->
                 <Button Command="{Binding OpenWorkbenchCommand}"
                         Style="{DynamicResource ModernButtonStyle}"

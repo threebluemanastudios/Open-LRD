@@ -40,8 +40,17 @@ namespace OPEN_LRD.PhysicsSim.Headless
                 SimRunResult result = config.GraphDir is null
                     ? SimRunner.RunConfig(config, outputRoot, lawLookup)
                     : Bridge.SimGraphBridge.RunWithGraph(config, outputRoot);
-                stdout.WriteLine($"Run '{result.RunName}' wrote {result.RowCount} rows to {result.FilePath} " +
-                                 $"(steps {result.Steps}, seed {result.Seed}, final total energy {result.FinalTotalEnergy:R}).");
+                if (result.Module == "graphlattice")
+                {
+                    stdout.WriteLine($"Run '{result.RunName}' wrote {result.RowCount} rows to {result.FilePath} " +
+                                     $"(steps {result.Steps}, seed {result.Seed}, final total load {result.FinalTotalLoad:R}, " +
+                                     $"config hash {result.ConfigHash}).");
+                }
+                else
+                {
+                    stdout.WriteLine($"Run '{result.RunName}' wrote {result.RowCount} rows to {result.FilePath} " +
+                                     $"(steps {result.Steps}, seed {result.Seed}, final total energy {result.FinalTotalEnergy:R}).");
+                }
                 return 0;
             }
             catch (SimConfigException ex)

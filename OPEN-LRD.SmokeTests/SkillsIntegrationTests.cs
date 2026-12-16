@@ -24,6 +24,7 @@ namespace OPEN_LRD.SmokeTests
             Run("Sim skills: run and summary inside the fixed output root", TestSimRunAndSummary);
             Run("Sim skills: graph configs are refused through the tool path", TestSimSkillsGraphLaw);
             Run("Sim skills: custom law labels are refused with a clear error", TestSimCustomLawRejected);
+            Run("Sim skills: all PhysicsSim modules run through the tool path (graphlattice with noise, emergence, rewiring)", TestSimGraphLatticeThroughToolPath);
             Run("Sim skills: result paths cannot escape the output root", TestSimPathContainment);
             Run("Sim skills: sim-skills.json validation fails closed", TestSimConfigValidation);
         }
@@ -229,6 +230,65 @@ namespace OPEN_LRD.SmokeTests
                 string relative = SimSkills.RunSimulation(configName);
                 Program.Assert(File.Exists(Path.Combine(b, "out", relative)),
                     "A built-in law should still run through the skill path.");
+            }
+            finally
+            {
+                SimSkills.Reset();
+                if (File.Exists(configPath)) File.Delete(configPath);
+                Directory.Delete(b, true);
+            }
+        }
+
+        private static void TestSimGraphLatticeThroughToolPath()
+        {
+            string b = TempRoot();
+            string configDirectory = Path.Combine(AppContext.BaseDirectory, "sim-configs");
+            Directory.CreateDirectory(configDirectory);
+            string configName = "graphlattice-" + Guid.NewGuid().ToString("N") + ".json";
+            string configPath = Path.Combine(configDirectory, configName);
+            const string template = """
+                {
+                  "module": "graphlattice",
+                  "dimensions": 2,
+                  "dt": 0.05,
+                  "steps": 6,
+                  "seed": 91,
+                  "outputDir": "results",
+                  "runName": "glskill",
+                  "format": "csv",
+                  "diagnosticsEvery": 1,
+                  "laws": { "wave": "linear", "routingCost": "load-compressed" },
+                  "topology": { "kind": "square", "rows": 3, "columns": 3 },
+                  "lattice": { "initialAmplitude": 0.04, "rewiring": { "every": 2, "addPerPass": 1, "maxAddedEdges": 2 } },
+                  "noise": { "nodeState": { "mode": "initial+perStep", "amplitude": 0.05 } },
+                  "emergence": { "profile": "noise-mesh-emergence" }
+                }
+                """;
+            try
+            {
+                WriteSimSkillsConfig(b, "out");
+                SimSkills.Load(b);
+                File.WriteAllText(configPath, template);
+
+                string relative = SimSkills.RunSimulation(configName);
+                Assert(!string.IsNullOrEmpty(relative) && !Path.IsPathRooted(relative), "Tool path returns a relative result path.");
+                string resultFile = Path.Combine(b, "out", relative.Replace('/', Path.DirectorySeparatorChar));
+                Assert(File.Exists(resultFile), "Graphlattice result file written through the tool path.");
+                string metaPath = Path.Combine(Path.GetDirectoryName(resultFile)!, "glskill.meta.json");
+                Assert(File.Exists(metaPath), "Graphlattice metadata sidecar written.");
+                string meta = File.ReadAllText(metaPath);
+                Assert(meta.Contains("\"emergence\"", StringComparison.Ordinal), "Metadata carries emergence section.");
+                Assert(meta.Contains("\"rewiring\"", StringComparison.Ordinal), "Metadata carries rewiring section.");
+                Assert(meta.Contains("\"noise\"", StringComparison.Ordinal), "Metadata carries noise section.");
+                string summary = SimSkills.ReadResultSummary(relative);
+                Assert(summary.Contains("rows: 7", StringComparison.Ordinal), $"Summary reports 7 diagnostics rows: {summary}");
+                Assert(summary.Contains("totalLoad", StringComparison.Ordinal), "Summary lists graphlattice columns.");
+
+                // A graphlattice config that writes to the host graph is still refused (R-17 unchanged).
+                File.WriteAllText(configPath, template.Replace("\"outputDir\": \"results\",", "\"outputDir\": \"results\", \"graphDir\": \"graph\",", StringComparison.Ordinal));
+                AssertThrows<OPEN_LRD.PhysicsSim.Headless.SimConfigException>(
+                    () => SimSkills.RunSimulation(configName),
+                    "A graphDir graphlattice config must still be refused through the tool path.");
             }
             finally
             {
