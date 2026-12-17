@@ -37,6 +37,14 @@ namespace OPEN_LRD.Reasoning
             return false;
         }
 
+        /// <summary>Copies the observed token history so a forked decode branch can continue independently.</summary>
+        internal RepetitionGuard Clone()
+        {
+            var copy = new RepetitionGuard();
+            copy.history.AddRange(history);
+            return copy;
+        }
+
         // True if history[start..n) has period `period`, i.e. history[i] == history[i + period] for every valid i.
         private bool IsPeriodic(int start, int period)
         {

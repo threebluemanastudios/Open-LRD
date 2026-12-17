@@ -324,6 +324,7 @@
                                             <TextBlock Text="{Binding Size, StringFormat=Stored Size: {0:F2}}" Margin="0,0,0,3" />
                                             <TextBlock Text="{Binding TrustRating, StringFormat=Trust Rating: {0:P1}}" Foreground="{Binding TrustRating, Converter={StaticResource TrustToColorConverter}}" FontWeight="Bold" Margin="0,0,0,3" />
                                             <TextBlock Text="{Binding ReferencesText}" FontSize="11" Foreground="#A1A1AA" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                            <TextBlock Text="{Binding Summary}" FontSize="11" Foreground="#E4E4E7" TextWrapping="Wrap" Margin="0,6,0,0" />
                                         </StackPanel>
 
                                         <!-- Link Details View -->
@@ -573,6 +574,255 @@
                                         <CheckBox IsChecked="{Binding InvertMouseY}" Content="Invert Vertical Axis (Pitch)" Margin="0,0,0,14" />
 
                                         <Button Command="{Binding ResetViewSettingsCommand}" Content="Reset View Settings" HorizontalAlignment="Left" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+
+                    <!-- Tab 3: Live Reasoning & token stepping -->
+                    <TabItem Header="Live Reasoning">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="10">
+                                <Border Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="LIVE TOKEN STEPPING" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                        <TextBlock Text="Steps the loaded model one token at a time without loading the graph snapshot. Select Mode 4 — Live Reasoning in View Mode to display tokens in 3D."
+                                                   Foreground="#A1A1AA" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                        <TextBlock Text="{Binding LiveModelSummary}" Foreground="#4ADE80" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                        <TextBlock Text="Prompt:" FontSize="12" Foreground="#A1A1AA" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding LivePromptText, UpdateSourceTrigger=PropertyChanged}"
+                                                 AcceptsReturn="True"
+                                                 TextWrapping="Wrap"
+                                                 MinHeight="72"
+                                                 Margin="0,0,0,8" />
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,6,6">
+                                                <TextBlock Text="Temperature" FontSize="11" Foreground="#A1A1AA" Margin="0,0,0,2" />
+                                                <TextBox Text="{Binding LiveTemperatureText, UpdateSourceTrigger=PropertyChanged}" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Row="0" Grid.Column="1" Margin="6,0,0,6">
+                                                <TextBlock Text="Top-P" FontSize="11" Foreground="#A1A1AA" Margin="0,0,0,2" />
+                                                <TextBox Text="{Binding LiveTopPText, UpdateSourceTrigger=PropertyChanged}" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,6,0">
+                                                <TextBlock Text="Top-K (1-64)" FontSize="11" Foreground="#A1A1AA" Margin="0,0,0,2" />
+                                                <TextBox Text="{Binding LiveTopKText, UpdateSourceTrigger=PropertyChanged}" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Row="1" Grid.Column="1" Margin="6,0,0,0">
+                                                <TextBlock Text="Seed" FontSize="11" Foreground="#A1A1AA" Margin="0,0,0,2" />
+                                                <TextBox Text="{Binding LiveSeedText, UpdateSourceTrigger=PropertyChanged}" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <CheckBox Content="Apply model chat framing" IsChecked="{Binding LiveUseChatTemplate}" Margin="0,0,0,4" />
+                                        <TextBlock Text="Sampling settings are read when you start or reset the session."
+                                                   Foreground="#71717A" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,8" />
+                                        <WrapPanel Margin="0,0,0,8">
+                                            <Button Command="{Binding StartLiveReasoningCommand}"
+                                                    Content="Start / Reset Live Session"
+                                                    Style="{DynamicResource PrimaryButtonStyle}"
+                                                    Padding="10,5"
+                                                    Margin="0,0,6,6" />
+                                            <Button Command="{Binding StepLiveReasoningCommand}"
+                                                    Content="Sample &amp; Step"
+                                                    Padding="10,5"
+                                                    Margin="0,0,6,6" />
+                                            <Button Command="{Binding CloseLiveReasoningSessionCommand}"
+                                                    Content="Close Session"
+                                                    Padding="10,5"
+                                                    Margin="0,0,6,6" />
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding LiveSessionSummary}" Foreground="#A1A1AA" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                        <TextBlock Text="{Binding LiveReasoningStatus}" Foreground="#38BDF8" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="#121214" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="CURRENT CONTINUATION" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                        <TextBlock Text="{Binding LiveContinuationText}"
+                                                   Foreground="#E4E4E7"
+                                                   FontFamily="Consolas"
+                                                   FontSize="12"
+                                                   TextWrapping="Wrap"
+                                                   MinHeight="22" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock Text="NEXT-TOKEN CANDIDATES" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                        <ListBox ItemsSource="{Binding LiveCandidates}"
+                                                 SelectedItem="{Binding SelectedLiveCandidate}"
+                                                 DisplayMemberPath="RowText"
+                                                 Background="#121214"
+                                                 Foreground="#E4E4E7"
+                                                 BorderBrush="#3F3F46"
+                                                 MaxHeight="260"
+                                                 Margin="0,0,0,8" />
+                                        <WrapPanel Margin="0,0,0,2">
+                                            <Button Command="{Binding CommitSelectedLiveCandidateCommand}"
+                                                    Content="Force Selected Candidate"
+                                                    Padding="10,5"
+                                                    Margin="0,0,6,6" />
+                                            <Button Command="{Binding PreviewSelectedCandidateCommand}"
+                                                    Content="Preview Selected as Branch"
+                                                    Padding="10,5"
+                                                    Margin="0,0,6,6" />
+                                        </WrapPanel>
+                                        <Border Background="#121214" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="4" Padding="8" Margin="0,8,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="NEXT-TOKEN PROBABILITY CONTROLS" FontSize="10" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                                    <TextBlock Text="Bias delta:" VerticalAlignment="Center" Foreground="#A1A1AA" FontSize="11" Margin="0,0,6,0" />
+                                                    <TextBox Text="{Binding LiveTokenBiasDeltaText, UpdateSourceTrigger=PropertyChanged}" Width="64" />
+                                                </StackPanel>
+                                                <WrapPanel Margin="0,0,0,6">
+                                                    <Button Command="{Binding BiasSelectedCandidateUpCommand}" Content="Bias +" Padding="8,4" Margin="0,0,6,6" />
+                                                    <Button Command="{Binding BiasSelectedCandidateDownCommand}" Content="Bias -" Padding="8,4" Margin="0,0,6,6" />
+                                                    <Button Command="{Binding SuppressSelectedCandidateCommand}" Content="Suppress" Padding="8,4" Margin="0,0,6,6" />
+                                                    <Button Command="{Binding ClearLiveTokenControlsCommand}" Content="Clear Token Controls" Padding="8,4" Margin="0,0,6,6" />
+                                                </WrapPanel>
+                                                <CheckBox Content="Keep candidate controls active on following steps (persistent)"
+                                                          IsChecked="{Binding LiveTokenControlsPersistent}"
+                                                          Margin="0,0,0,6" />
+                                                <TextBlock Text="{Binding LiveTokenControlsStatus}" Foreground="#38BDF8" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                                <TextBlock Text="Candidate probability is the filtered sampling weight; raw probability is softmax at temperature 1."
+                                                           Foreground="#71717A" FontSize="11" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,12,0,0">
+                                    <StackPanel>
+                                        <TextBlock Text="BRANCHES &amp; PREVIEW" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                        <ComboBox ItemsSource="{Binding LiveBranches}"
+                                                  SelectedItem="{Binding SelectedLiveBranch}"
+                                                  DisplayMemberPath="DisplayName"
+                                                  Background="#121214"
+                                                  Foreground="#E4E4E7"
+                                                  BorderBrush="#3F3F46"
+                                                  Margin="0,0,0,8" />
+                                        <WrapPanel Margin="0,0,0,6">
+                                            <Button Command="{Binding ForkActiveBranchCommand}" Content="Fork Active Branch" Padding="8,4" Margin="0,0,6,6" />
+                                            <Button Command="{Binding ActivateSelectedLiveBranchCommand}" Content="Activate Selected" Padding="8,4" Margin="0,0,6,6" />
+                                            <Button Command="{Binding DiscardSelectedLiveBranchCommand}" Content="Discard Selected" Padding="8,4" Margin="0,0,6,6" />
+                                            <Button Command="{Binding AdoptPreviewBranchCommand}" Content="Adopt Preview" Padding="8,4" Margin="0,0,6,6" />
+                                            <Button Command="{Binding DiscardPreviewBranchCommand}" Content="Discard Preview" Padding="8,4" Margin="0,0,6,6" />
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding LivePreviewSummary}" Foreground="#A1A1AA" FontSize="11" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,12,0,0">
+                                    <StackPanel>
+                                        <TextBlock Text="SINGLE-STEP INTERVENTION" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                        <TextBlock Text="Interventions apply only to the forward pass of the next committed token. Layer scales, head gates, and residual steering target the selected layer."
+                                                   Foreground="#71717A" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                        <DockPanel Margin="0,0,0,6">
+                                            <TextBlock Text="Layer:" VerticalAlignment="Center" Foreground="#A1A1AA" Margin="0,0,8,0" />
+                                            <ComboBox ItemsSource="{Binding LiveLayerOptions}" SelectedItem="{Binding SelectedLiveLayer}" HorizontalAlignment="Left" MinWidth="90" />
+                                        </DockPanel>
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                                                <TextBlock Text="Attention scale" FontSize="11" Foreground="#A1A1AA" Margin="0,0,0,2" />
+                                                <TextBox Text="{Binding LiveAttentionScaleText, UpdateSourceTrigger=PropertyChanged}" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                                <TextBlock Text="MLP scale" FontSize="11" Foreground="#A1A1AA" Margin="0,0,0,2" />
+                                                <TextBox Text="{Binding LiveMlpScaleText, UpdateSourceTrigger=PropertyChanged}" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <TextBlock Text="Head gates (selected layer, 1 = identity, 0 = suppress)" FontSize="11" Foreground="#A1A1AA" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                        <ScrollViewer MaxHeight="130" VerticalScrollBarVisibility="Auto" Margin="0,0,0,6">
+                                            <ItemsControl ItemsSource="{Binding LiveHeadGateRows}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid Margin="0,0,0,3">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="68" />
+                                                                <ColumnDefinition Width="*" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="{Binding HeadLabel}" VerticalAlignment="Center" Foreground="#A1A1AA" FontSize="11" />
+                                                            <TextBox Grid.Column="1" Text="{Binding GateText, UpdateSourceTrigger=PropertyChanged}" />
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ScrollViewer>
+                                        <Button Command="{Binding ResetLiveHeadGatesCommand}"
+                                                Content="Reset Head Gates"
+                                                Padding="8,4"
+                                                HorizontalAlignment="Left"
+                                                Margin="0,0,0,8" />
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                                                <TextBlock Text="Residual site" FontSize="11" Foreground="#A1A1AA" Margin="0,0,0,2" />
+                                                <ComboBox ItemsSource="{Binding LiveResidualSiteOptions}" SelectedItem="{Binding SelectedLiveResidualSite}" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                                <TextBlock Text="Residual token id" FontSize="11" Foreground="#A1A1AA" Margin="0,0,0,2" />
+                                                <TextBox Text="{Binding LiveResidualTokenText, UpdateSourceTrigger=PropertyChanged}" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <StackPanel Margin="0,0,0,8">
+                                            <TextBlock Text="Residual strength (0 = off)" FontSize="11" Foreground="#A1A1AA" Margin="0,0,0,2" />
+                                            <TextBox Text="{Binding LiveResidualStrengthText, UpdateSourceTrigger=PropertyChanged}" />
+                                        </StackPanel>
+                                        <CheckBox Content="Keep intervention active on following steps (persistent)"
+                                                  IsChecked="{Binding LiveInterventionPersistent}"
+                                                  Margin="0,0,0,8" />
+                                        <WrapPanel Margin="0,0,0,6">
+                                            <Button Command="{Binding StageLiveInterventionCommand}"
+                                                    Content="Stage Intervention"
+                                                    Style="{DynamicResource PrimaryButtonStyle}"
+                                                    Padding="10,5"
+                                                    Margin="0,0,6,6" />
+                                            <Button Command="{Binding ClearLiveInterventionCommand}"
+                                                    Content="Clear Intervention"
+                                                    Padding="10,5"
+                                                    Margin="0,0,6,6" />
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding LiveInterventionStatus}" Foreground="#38BDF8" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Background="#121214" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,12,0,0">
+                                    <StackPanel>
+                                        <TextBlock Text="STEP TRACE (LAST FORWARD)" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                        <TextBlock Text="{Binding LiveTraceStatus}" Foreground="#A1A1AA" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                        <ListBox ItemsSource="{Binding LiveLayerTraceRows}"
+                                                 DisplayMemberPath="Summary"
+                                                 Background="#18181B"
+                                                 Foreground="#E4E4E7"
+                                                 BorderBrush="#3F3F46"
+                                                 MaxHeight="110"
+                                                 Margin="0,0,0,8" />
+                                        <TextBlock Text="Head norms, gate effect, and attention (selected layer)"
+                                                   Foreground="#A1A1AA" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,4" />
+                                        <ListBox ItemsSource="{Binding LiveHeadTraceRows}"
+                                                 DisplayMemberPath="Summary"
+                                                 Background="#18181B"
+                                                 Foreground="#E4E4E7"
+                                                 BorderBrush="#3F3F46"
+                                                 MaxHeight="180" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>

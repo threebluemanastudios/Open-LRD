@@ -18,6 +18,12 @@ namespace OPEN_LRD.Desktop
         /// </summary>
         public App()
         {
+            // The 3D visualizer hosts a WPF Viewport3D. On this hybrid-GPU machine the hardware WPF
+            // composition path has triggered Windows bugcheck 0x10E (VIDEO_MEMORY_MANAGEMENT_INTERNAL,
+            // DdiMapCpuHostAperture failure). Keep WPF on the software renderer for process stability;
+            // the visualizer's scenes are batched and remain usable without GPU composition.
+            System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+
             Mvvm.CommandRequeryHook.Subscribe = handler => System.Windows.Input.CommandManager.RequerySuggested += handler;
             Mvvm.CommandRequeryHook.Unsubscribe = handler => System.Windows.Input.CommandManager.RequerySuggested -= handler;
             Mvvm.CommandRequeryHook.Invalidate = System.Windows.Input.CommandManager.InvalidateRequerySuggested;
@@ -87,7 +93,6 @@ namespace OPEN_LRD.Desktop
             navigationService.VisualizerWindowFactory = () =>
             {
                 var visualizerVm = new ViewModels.Visualizer.VisualizerViewModel(engineService, dialogService, dispatcherService, navigationService);
-                _ = visualizerVm.RefreshSnapshotCommand.ExecuteAsync();
                 return new VisualizerWindow(visualizerVm);
             };
 

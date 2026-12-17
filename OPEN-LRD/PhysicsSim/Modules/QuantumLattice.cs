@@ -10,8 +10,8 @@ namespace OPEN_LRD.PhysicsSim
     /// <c>H = coupling * L + diag(onsite)</c> where <c>L</c> is the weighted graph Laplacian
     /// <c>(L psi)_i = sum_j w_ij (psi_i - psi_j)</c>. Time evolution uses a second-order Strang split:
     /// exact onsite phase rotation for half a step, unitary Crank-Nicolson for the kinetic hopping term,
-    /// then exact onsite phase rotation for the other half. Crank-Nicolson solves the equivalent real
-    /// positive-definite normal equations with <see cref="ConjugateGradient"/>.
+    /// then exact onsite phase rotation for the other half. Crank-Nicolson solves the real 2N block system
+    /// directly with <see cref="BiConjugateGradientStabilized"/> instead of the squared normal equations.
     /// </summary>
     public sealed class QuantumLatticeSystem
     {
@@ -307,7 +307,6 @@ namespace OPEN_LRD.PhysicsSim
             if (Coupling == 0.0 || edgeCount == 0) return;
             double a = dt / (2.0 * Hbar);
             if (a == 0.0) return;
-            double aSquared = a * a;
 
             double[] real = new double[nodeCount];
             double[] imag = new double[nodeCount];
@@ -325,17 +324,9 @@ namespace OPEN_LRD.PhysicsSim
                 bReal[i] = real[i] + a * hImag[i];
                 bImag[i] = imag[i] - a * hReal[i];
             }
-            double[] hbImag = ApplyKineticHamiltonian(bImag);
-            double[] hbReal = ApplyKineticHamiltonian(bReal);
-            double[] rhsReal = new double[nodeCount];
-            double[] rhsImag = new double[nodeCount];
-            for (int i = 0; i < nodeCount; i++)
-            {
-                rhsReal[i] = bReal[i] + a * hbImag[i];
-                rhsImag[i] = bImag[i] - a * hbReal[i];
-            }
-            double[] solvedReal = SolveNormalEquation(rhsReal, aSquared);
-            double[] solvedImag = SolveNormalEquation(rhsImag, aSquared);
+            double[] solvedReal = new double[nodeCount];
+            double[] solvedImag = new double[nodeCount];
+            SolveCrankNicolson(bReal, bImag, a, solvedReal, solvedImag);
             for (int i = 0; i < nodeCount; i++)
             {
                 double re = solvedReal[i], im = solvedImag[i];
@@ -345,20 +336,36 @@ namespace OPEN_LRD.PhysicsSim
             }
         }
 
-        private double[] SolveNormalEquation(double[] rhs, double aSquared)
+        private void SolveCrankNicolson(double[] rhsReal, double[] rhsImag, double a, double[] solutionReal, double[] solutionImag)
         {
+            int n = nodeCount;
             double[] Apply(double[] vector)
             {
-                double[] h = ApplyKineticHamiltonian(vector);
-                double[] h2 = ApplyKineticHamiltonian(h);
-                double[] result = new double[nodeCount];
-                for (int i = 0; i < nodeCount; i++) result[i] = vector[i] + aSquared * h2[i];
+                double[] x = new double[n];
+                double[] y = new double[n];
+                Array.Copy(vector, 0, x, 0, n);
+                Array.Copy(vector, n, y, 0, n);
+                double[] hx = ApplyKineticHamiltonian(x);
+                double[] hy = ApplyKineticHamiltonian(y);
+                double[] result = new double[2 * n];
+                // Direct real 2N block form of (I + i a H)(x' + i y') = b:
+                // x' - a H y' = bReal, y' + a H x' = bImag.
+                for (int i = 0; i < n; i++)
+                {
+                    result[i] = x[i] - a * hy[i];
+                    result[n + i] = y[i] + a * hx[i];
+                }
                 return result;
             }
-            CgResult result = ConjugateGradient.Solve(Apply, rhs, 1e-13, Math.Max(64, nodeCount * 16));
+
+            double[] rhs = new double[2 * n];
+            Array.Copy(rhsReal, 0, rhs, 0, n);
+            Array.Copy(rhsImag, 0, rhs, n, n);
+            CgResult result = BiConjugateGradientStabilized.Solve(Apply, rhs, 1e-13, Math.Max(64, nodeCount * 16));
             if (!result.Converged)
-                throw new SimulationException("Quantum Crank-Nicolson conjugate-gradient solve did not converge.");
-            return result.Solution;
+                throw new SimulationException("Quantum Crank-Nicolson linear solve did not converge.");
+            Array.Copy(result.Solution, 0, solutionReal, 0, n);
+            Array.Copy(result.Solution, n, solutionImag, 0, n);
         }
 
         private double[] ApplyKineticHamiltonian(double[] values)

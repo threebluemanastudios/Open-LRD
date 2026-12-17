@@ -414,6 +414,13 @@ namespace OPEN_LRD.PhysicsSim
                     double pdy = row - packetY;
                     double gaussian = Math.Exp(-0.5 * (pdx * pdx + pdy * pdy) / (options.PacketWidth * options.PacketWidth));
                     state[packetComponent] += options.PacketAmplitude * gaussian;
+                    if (wave is SecondOrderWaveLaw secondOrder && packetComponent % 2 == 0 && packetComponent + 1 < options.Dimension)
+                    {
+                        // Seed the velocity partner with the right-moving wave-equation velocity -c du/dx.
+                        double speed = Math.Sqrt(secondOrder.Rate);
+                        state[packetComponent + 1] += speed * (pdx / (options.PacketWidth * options.PacketWidth)) *
+                                                      options.PacketAmplitude * gaussian;
+                    }
                     ClampSignedLoad(state);
                     states[node] = state;
                     system.SetNodeState(node, state);

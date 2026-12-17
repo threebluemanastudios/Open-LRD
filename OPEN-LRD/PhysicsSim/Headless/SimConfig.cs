@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using OPEN_LRD.Foundations;
 
 namespace OPEN_LRD.PhysicsSim.Headless
 {
@@ -366,6 +367,21 @@ namespace OPEN_LRD.PhysicsSim.Headless
 
         /// <summary>Positive base weight for each shortcut edge. Defaults to 1.</summary>
         public double? ShortcutWeight { get; set; }
+
+        /// <summary>Optional shortcut-selection mode: "uniform", "cluster", or "spread". Omit to use law affinities.</summary>
+        public string? Correlation { get; set; }
+
+        /// <summary>Weight of the local net force magnitude in endpoint selection. Defaults to 1.</summary>
+        public double? ForceWeight { get; set; }
+
+        /// <summary>Weight of the local energy density in endpoint selection. Defaults to 1.</summary>
+        public double? EnergyWeight { get; set; }
+
+        /// <summary>Flux activity threshold below which a shortcut is pruned. Zero disables flux pruning.</summary>
+        public double? PruneThreshold { get; set; }
+
+        /// <summary>Maximum shortcut age in ticks before pruning. Zero disables age pruning.</summary>
+        public int? MaxAgeTicks { get; set; }
     }
 
     /// <summary>A validated, immutable run configuration.</summary>
@@ -683,8 +699,40 @@ namespace OPEN_LRD.PhysicsSim.Headless
                 snapshotEvery = every;
             }
 
+            // Validate the configured time step against the active wave law's CFL bound using the same initial
+            // state the headless runner will use.
+            try
+            {
+                GraphLatticeSystem stabilityProbe = new GraphLatticeSystem(topology, dimensions, wave, cost, options);
+                if (initialState is not null)
+                {
+                    for (int node = 0; node < initialState.Count; node++)
+                        stabilityProbe.SetNodeState(node, new VecN(initialState[node]));
+                }
+                else
+                {
+                    SeededRandom random = new SeededRandom(seed);
+                    for (int node = 0; node < topology.NodeCount; node++)
+                    {
+                        VecN state = new VecN(dimensions);
+                        for (int c = 0; c < dimensions; c++)
+                            state[c] = (2.0 * random.NextDouble() - 1.0) * initialAmplitude;
+                        stabilityProbe.SetNodeState(node, state);
+                    }
+                }
+                stabilityProbe.ValidateStability(dt);
+            }
+            catch (SimulationException ex)
+            {
+                throw new SimConfigException("'dt' violates the wave stability bound: " + ex.Message);
+            }
+            catch (Exception ex) when (ex is ArgumentException or ArgumentOutOfRangeException)
+            {
+                throw new SimConfigException(ex.Message);
+            }
+
             long rows = steps / diagnosticsEvery + 2;
-            const long columns = 10;
+            const long columns = 13;
             long estimate = rows * columns * SimLimits.CsvBytesPerValue;
             if (estimate > SimLimits.MaxOutputBytes)
                 throw new SimConfigException("Estimated output exceeds the 1 GiB limit. Increase 'diagnosticsEvery' or reduce 'steps'.");
@@ -921,6 +969,18 @@ namespace OPEN_LRD.PhysicsSim.Headless
             int addPerPass = dto.AddPerPass ?? 1;
             int maxAddedEdges = dto.MaxAddedEdges ?? 64;
             double shortcutWeight = dto.ShortcutWeight ?? 1.0;
+            GraphLatticeShortcutMode? mode = null;
+            if (dto.Correlation is not null)
+            {
+                string text = dto.Correlation.Trim().ToLowerInvariant();
+                mode = text switch
+                {
+                    "uniform" => GraphLatticeShortcutMode.Uniform,
+                    "cluster" or "clustering" => GraphLatticeShortcutMode.Clustering,
+                    "spread" or "spreading" => GraphLatticeShortcutMode.Spreading,
+                    _ => throw new SimConfigException("'lattice.rewiring.correlation' must be 'uniform', 'cluster', or 'spread'."),
+                };
+            }
             GraphLatticeRewiringOptions options = new GraphLatticeRewiringOptions
             {
                 Seed = seed,
@@ -928,6 +988,11 @@ namespace OPEN_LRD.PhysicsSim.Headless
                 AddPerPass = addPerPass,
                 MaxAddedEdges = maxAddedEdges,
                 ShortcutWeight = shortcutWeight,
+                Mode = mode,
+                ForceWeight = dto.ForceWeight ?? 1.0,
+                EnergyWeight = dto.EnergyWeight ?? 1.0,
+                PruneThreshold = dto.PruneThreshold ?? 0.0,
+                MaxAgeTicks = dto.MaxAgeTicks ?? 0,
             };
             try
             {

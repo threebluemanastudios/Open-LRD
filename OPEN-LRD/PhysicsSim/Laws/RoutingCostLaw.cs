@@ -92,6 +92,12 @@ namespace OPEN_LRD.PhysicsSim
         /// <summary>Resolved named parameter values.</summary>
         IReadOnlyDictionary<string, double> Parameters { get; }
 
+        /// <summary>
+        /// Optional shortcut-selection affinity declared by this acting cost law. The default is neutral
+        /// (<see cref="ShortcutAffinity.Uniform"/>), which preserves uniform random shortcut selection.
+        /// </summary>
+        ShortcutAffinity ShortcutAffinity => new ShortcutAffinity(GraphLatticeShortcutMode.Uniform, 0.0);
+
         /// <summary>Updates every entry of <see cref="RoutingCostContext.OutputCosts"/> for the current tick.</summary>
         /// <param name="context">Tick context with node loads, state, and current costs.</param>
         /// <param name="dt">Current time step, or zero during initialization.</param>

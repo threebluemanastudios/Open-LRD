@@ -142,7 +142,7 @@ namespace OPEN_LRD.SmokeTests
             {
                 double time = step * 0.1;
                 double overflow = step == 3 ? 0.25 : 0.0;
-                double conservationError = -overflow + 1e-13;
+                double conservationError = 1e-13;
                 diagnostics.Add(new GraphLatticeDiagnostics(step, time, 1.0, 2.0 + step, conservationError, step == 0 ? 0.8 : 0.5, 4,
                     overflow, step == 3 ? 0.25 : 0.0, overflow));
             }
@@ -213,6 +213,27 @@ namespace OPEN_LRD.SmokeTests
             GraphLatticeExperimentResult shiftedResult = GraphLatticeExperiments.RunGeodesicBending(shifted);
             Assert(a.ConfigHash != shiftedResult.ConfigHash, "Geodesic hash includes impact distance.");
             Assert(a.Metrics.Outcome != shiftedResult.Metrics.Outcome, "Geodesic outcome records impact distance.");
+
+            // Inverse-impact scaling: with a propagating second-order packet bent by the high-load cluster,
+            // the small deflection angle times impact distance stays within tolerance between two impacts.
+            GeodesicBendingOptions LensOptions(double impact) => new GeodesicBendingOptions
+            {
+                Rows = 51, Columns = 25, Steps = 800, Dt = 0.02, DiagnosticsEvery = 800,
+                ImpactDistance = impact, ClusterRadius = 2.0, ClusterLoad = 0.03, PacketAmplitude = 0.03,
+                PacketWidth = 1.0, Seed = 7, WaveLaw = new SecondOrderWaveLaw(1.0),
+                RoutingCostLaw = new LoadCompressedCostLaw(1.0, 8.0, 2.0, 0.0),
+            };
+            GraphLatticeExperimentResult lens6 = GraphLatticeExperiments.RunGeodesicBending(LensOptions(6.0));
+            GraphLatticeExperimentResult lens8 = GraphLatticeExperiments.RunGeodesicBending(LensOptions(8.0));
+            double deflection6 = lens6.Metrics.DeflectionAngleDegrees;
+            double deflection8 = lens8.Metrics.DeflectionAngleDegrees;
+            Assert(deflection6 != 0.0 && deflection8 != 0.0, "Lens run produces a nonzero deflection angle.");
+            Assert(Math.Abs(deflection6) > Math.Abs(deflection8), "Larger impact bends the packet less.");
+            double scaled6 = deflection6 * 6.0;
+            double scaled8 = deflection8 * 8.0;
+            double relativeDifference = Math.Abs(scaled6 - scaled8) / Math.Max(Math.Abs(scaled6), Math.Abs(scaled8));
+            Assert(relativeDifference <= 0.10,
+                $"Deflection scales inversely with impact within tolerance (scaled {scaled6:F4} vs {scaled8:F4}, diff {relativeDifference:F3}).");
         }
 
         private static void TestInterferometerExperiment()

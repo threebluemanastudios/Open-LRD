@@ -41,56 +41,14 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <returns>The sampled token index.</returns>
         public int Sample(ReadOnlySpan<float> logits, double temperature = DefaultTemperature, double topP = DefaultTopP)
         {
-            if (logits.IsEmpty) throw new ArgumentException("Logits must not be empty.", nameof(logits));
-            if (!(temperature >= 0) || !double.IsFinite(temperature)) throw new ArgumentOutOfRangeException(nameof(temperature));
-            if (!(topP > 0) || topP > 1) throw new ArgumentOutOfRangeException(nameof(topP));
-
-            int n = logits.Length;
-            int best = 0;
-            for (int i = 0; i < n; i++)
-            {
-                if (!float.IsFinite(logits[i])) throw new ArgumentException("Logits must be finite.", nameof(logits));
-                if (logits[i] > logits[best]) best = i;
-            }
+            int best = TokenSamplingMath.ValidateAndFindBest(logits, temperature, topP);
             if (temperature == 0)
             {
                 return best;
             }
-            double max = logits[best];
-            double[] prob = new double[n];
-            double total = 0;
-            for (int i = 0; i < n; i++)
-            {
-                prob[i] = Math.Exp((logits[i] - max) / temperature);
-                total += prob[i];
-            }
-            for (int i = 0; i < n; i++) prob[i] /= total;
-
-            int[] order = new int[n];
-            for (int i = 0; i < n; i++) order[i] = i;
-            Array.Sort(order, (a, b) =>
-            {
-                int c = prob[b].CompareTo(prob[a]);
-                return c != 0 ? c : a.CompareTo(b);
-            });
-
-            double cumulative = 0;
-            int keep = 0;
-            while (keep < n)
-            {
-                cumulative += prob[order[keep]];
-                keep++;
-                if (cumulative >= topP) break;
-            }
-
-            double r = NextDouble() * cumulative;
-            double acc = 0;
-            for (int i = 0; i < keep; i++)
-            {
-                acc += prob[order[i]];
-                if (r < acc) return order[i];
-            }
-            return order[keep - 1];
+            TokenSamplingMath.ComputeFiltered(logits, temperature, topP, best,
+                out double[] prob, out int[] order, out int keep, out double cumulative);
+            return TokenSamplingMath.DrawFromFiltered(order, prob, keep, cumulative, NextDouble());
         }
 
     }

@@ -53,6 +53,7 @@ namespace OPEN_LRD.SmokeTests
             Run("Linear conservative wave matches the analytic ring mode", TestLinearWaveAnalytic);
             Run("Every built-in wave law conserves each component sum", TestAllWaveLawsConservative);
             Run("Complex NLS ring mode rotates with the analytic dispersion", TestComplexNlsRingDispersion);
+            Run("Second-order wave oscillates with the analytic dispersion and conserved energy", TestSecondOrderWaveAnalytic);
             Run("Directional saturation blocks positive and negative excess at the bounds", TestDirectionalBlocking);
             Run("Opposite-sign flux is accepted at the bounds", TestOppositeSignAcceptance);
             Run("Capacity-aware overflow splits by 1/C and re-splits after a neighbor fills", TestCapacityAwareSplitting);
@@ -186,7 +187,8 @@ namespace OPEN_LRD.SmokeTests
         private static void TestWaveRegistry()
         {
             WaveLawRegistry registry = WaveLawRegistry.Default;
-            Assert(registry.Names.Contains("linear") && registry.Names.Contains("complex-nls"), "Built-in wave laws registered.");
+            Assert(registry.Names.Contains("linear") && registry.Names.Contains("complex-nls")
+                && registry.Names.Contains("second-order"), "Built-in wave laws registered.");
             IWaveLaw linear = registry.Create("linear", new Dictionary<string, double> { ["rate"] = 2.5 });
             AssertEqual(linear.Parameters["rate"], 2.5, "Wave override applies");
             AssertEqual(((LinearWaveLaw)linear).Rate, 2.5, "Wave rate property");
@@ -249,6 +251,7 @@ namespace OPEN_LRD.SmokeTests
                 ("nonlinear-local-potential", new NonlinearLocalPotentialWaveLaw(1.0, 2.0), 3),
                 ("first-order-edge-flux", new FirstOrderEdgeFluxWaveLaw(1.0), 3),
                 ("complex-nls", new ComplexNlsWaveLaw(1.0, 1.5), 4),
+                ("second-order", new SecondOrderWaveLaw(1.0), 4),
             };
             foreach ((string name, IWaveLaw law, int dimension) in laws)
             {
@@ -370,6 +373,110 @@ namespace OPEN_LRD.SmokeTests
             Assert(coarseError > 0.0, "Coarse NLS frequency error is measurable.");
             double ratio = coarseError / fineError;
             Assert(ratio > 3.5 && ratio < 4.5, $"NLS phase error is second order (ratio {ratio:F3}).");
+        }
+
+        private static void TestSecondOrderWaveAnalytic()
+        {
+            const int nodes = 16;
+            GraphLatticeTopology ring = GraphLatticeTopology.Ring(nodes);
+            double k = 2.0 * Math.PI / nodes;
+            // Regular ring with unit base weight and static unit cost: every normalized edge weight is 1/2,
+            // so the Laplacian eigenvalue of plane-wave mode k is 1 - cos k.
+            double lambda = 1.0 - Math.Cos(k);
+            double omega = Math.Sqrt(lambda);
+            const double amplitude = 0.02;
+
+            GraphLatticeSystem Make()
+            {
+                GraphLatticeSystem system = NewSystem(ring, 2, new SecondOrderWaveLaw(rate: 1.0), new StaticCostLaw(1.0));
+                for (int node = 0; node < nodes; node++)
+                {
+                    VecN state = new VecN(2);
+                    state[0] = amplitude * Math.Cos(k * node);
+                    state[1] = 0.0;
+                    system.SetNodeState(node, state);
+                }
+                return system;
+            }
+
+            // Position-Verlet on the mode: v = -dt * lambda * (u + dt v / 2) by edge transfer, then
+            // u = u + dt (v + v) / 2 by local update. The ring mode has zero mean velocity, so the gauge is inert.
+            double dt = 0.1;
+            double a = dt * dt * lambda;
+            double theta = Math.Acos(1.0 - 0.5 * a);
+            double omegaD = Math.Sqrt(lambda) / Math.Sqrt(1.0 - 0.25 * a);
+            GraphLatticeSystem one = Make();
+            one.Step(dt);
+            for (int node = 0; node < nodes; node++)
+            {
+                VecN state = one.GetNodeState(node);
+                double u0 = amplitude * Math.Cos(k * node);
+                AssertEqual(state[1], -omegaD * Math.Sin(theta) * u0, $"second-order one-step v at node {node}", 1e-14);
+                AssertEqual(state[0], Math.Cos(theta) * u0, $"second-order one-step u at node {node}", 1e-14);
+            }
+
+            // Multi-step: the mode is (u_m, v_m) = (cos(m theta), -omegaD sin(m theta)) times the mode shape.
+            const int steps = 20;
+            GraphLatticeSystem many = Make();
+            for (int step = 0; step < steps; step++) many.Step(dt);
+            double expectedU = Math.Cos(steps * theta);
+            double expectedV = -omegaD * Math.Sin(steps * theta);
+            for (int node = 0; node < nodes; node++)
+            {
+                VecN state = many.GetNodeState(node);
+                double mode = amplitude * Math.Cos(k * node);
+                AssertEqual(state[0], mode * expectedU, $"second-order rotation u at node {node}", 1e-13);
+                AssertEqual(state[1], mode * expectedV, $"second-order rotation v at node {node}", 1e-13);
+            }
+
+            // The exactly conserved quadratic invariant is V^2 + omegaD^2 U^2, so the mode neither decays nor grows.
+            double invariant = expectedV * expectedV + omegaD * omegaD * expectedU * expectedU;
+            AssertEqual(invariant, omegaD * omegaD, "second-order wave preserves its discrete energy", 1e-12);
+
+            // Second-order global error: halving dt must cut the error against the exact
+            // u = A cos(omega t), v = -A omega sin(omega t) solution by about four.
+            double SolutionError(double step)
+            {
+                GraphLatticeSystem system = Make();
+                int count = (int)Math.Round(2.0 / step);
+                for (int i = 0; i < count; i++) system.Step(step);
+                double time = count * step;
+                double total = 0.0;
+                for (int node = 0; node < nodes; node++)
+                {
+                    VecN state = system.GetNodeState(node);
+                    double mode = Math.Cos(k * node);
+                    double exactU = amplitude * mode * Math.Cos(omega * time);
+                    double exactV = -amplitude * mode * omega * Math.Sin(omega * time);
+                    double du = state[0] - exactU;
+                    double dv = (state[1] - exactV) / omega;
+                    total += du * du + dv * dv;
+                }
+                return Math.Sqrt(total);
+            }
+            double coarse = SolutionError(0.2);
+            double fine = SolutionError(0.1);
+            Assert(coarse > 0.0, "Second-order coarse error is measurable.");
+            double ratio = coarse / fine;
+            Assert(ratio > 3.5 && ratio < 4.5, $"Second-order wave error is second order (ratio {ratio:F3}).");
+
+            // Headless path: dimension 2 with the velocity channel as the canonical load channel.
+            string dir = TempDir();
+            try
+            {
+                string json = GraphConfig
+                    .Replace("\"dimensions\": 3", "\"dimensions\": 2", StringComparison.Ordinal)
+                    .Replace("\"wave\": \"linear\"", "\"wave\": \"second-order\"", StringComparison.Ordinal)
+                    .Replace("\"rate\": 0.5", "\"rate\": 1.0", StringComparison.Ordinal)
+                    .Replace("\"canonicalLoadChannel\": 2", "\"canonicalLoadChannel\": 1", StringComparison.Ordinal);
+                SimRunResult result = SimRunner.Run(WriteConfig(dir, json), dir);
+                Assert(result.WaveLaw == "second-order" && result.RowCount == 3,
+                    "Second-order wave runs through the headless runner.");
+            }
+            finally
+            {
+                Cleanup(dir);
+            }
         }
 
         private static void TestDirectionalBlocking()
@@ -598,6 +705,15 @@ namespace OPEN_LRD.SmokeTests
             AssertEqual(inert.GetNodeState(0)[1], 0.8, "inert ballast freezes canonical load", 1e-15);
             AssertEqual(inert.GetNodeState(1)[1], -0.2, "inert ballast freezes receiver canonical load", 1e-15);
             AssertEqual(splash.GetNodeState(0)[1] + splash.GetNodeState(1)[1], 0.6, "splash conserves canonical total", 1e-12);
+
+            // A local-update law must also respect inert ballast when the canonical channel is a position component.
+            GraphLatticeSystem localInert = NewSystem(topology, 2, new SecondOrderWaveLaw(1.0), new StaticCostLaw(1.0),
+                new GraphLatticeOptions { CanonicalLoadChannel = 0, SplashPropagation = false, CMin = 0.1, CMax = 10.0 });
+            localInert.SetNodeState(0, new VecN(0.3, 0.1));
+            localInert.SetNodeState(1, new VecN(-0.1, 0.2));
+            localInert.Step(0.1);
+            AssertEqual(localInert.GetNodeState(0)[0], 0.3, "inert ballast freezes a local-update canonical channel", 1e-15);
+            Assert(Math.Abs(localInert.GetNodeState(0)[1] - 0.1) > 1e-6, "local-update velocity still moves under inert ballast.");
         }
 
         private static GraphLatticeSystem BuildReplaySystem()
@@ -663,6 +779,7 @@ namespace OPEN_LRD.SmokeTests
             AssertThrows<SimConfigException>(() => SimConfig.Parse(Replace(", \"routingCost\": \"load-compressed\"", "")), "Missing routingCost law.");
             AssertThrows<SimConfigException>(() => SimConfig.Parse(Replace("\"routingCost\": \"load-compressed\"", "\"routingCost\": \"load-compressed\", \"other\": \"static\"")), "Unknown law role.");
             AssertThrows<SimConfigException>(() => SimConfig.Parse(Replace("\"wave\": \"linear\"", "\"wave\": \"complex-nls\"")), "Complex NLS needs even dimension.");
+            AssertThrows<SimConfigException>(() => SimConfig.Parse(Replace("\"wave\": \"linear\"", "\"wave\": \"second-order\"")), "Second-order wave needs even dimension.");
             AssertThrows<SimConfigException>(() => SimConfig.Parse(Replace("\"cMin\": 0.2", "\"cMin\": 0.0")), "CMin must be positive.");
             AssertThrows<SimConfigException>(() => SimConfig.Parse(Replace("\"cMax\": 5.0", "\"cMax\": 0.1")), "CMax must be at least CMin.");
             AssertThrows<SimConfigException>(() => SimConfig.Parse(Replace("\"maxCascadeHops\": 4", "\"maxCascadeHops\": 0")), "Cascade hop cap must be positive.");
@@ -697,11 +814,12 @@ namespace OPEN_LRD.SmokeTests
                 Assert(result.ConfigHash == parsed.GraphLattice!.ConfigHash, "Result hash matches parsed config hash.");
 
                 SimResultTable table = SimResultFile.ReadCsv(result.FilePath);
-                Assert(table.Columns.Count == 10, "Diagnostics table has 10 columns.");
+                Assert(table.Columns.Count == 13, "Diagnostics table has 13 columns.");
                 Assert(table.Columns.SequenceEqual(new[]
                 {
                     "step", "time", "totalLoad", "totalAbsoluteLoad", "conservationError", "peakSaturation",
                     "activeCount", "overflowVolume", "overflowRedistributed", "overflowResidual",
+                    "normSquared", "waveEnergy", "pendingResidual",
                 }), "Diagnostics column names.");
                 Assert(table.Rows.Count == 3, "CSV row count matches result.");
                 Assert(table.Rows[0][0] == 0.0 && table.Rows[1][0] == 5.0 && table.Rows[2][0] == 10.0, "Diagnostics recorded at 0, 5, 10.");

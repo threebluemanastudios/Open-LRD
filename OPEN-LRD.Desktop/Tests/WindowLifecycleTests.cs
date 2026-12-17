@@ -130,6 +130,9 @@ namespace OPEN_LRD.Desktop.Tests
             int renderedMacroLandmarkCount = 0;
             int defaultOverlayBatchCount = -1;
             int enabledOverlayBatchCount = 0;
+            bool hasLiveReasoningTab = false;
+            bool hasLiveReasoningStartButton = false;
+            bool hasLiveReasoningSampleButton = false;
 
             var thread = new Thread(() =>
             {
@@ -286,6 +289,20 @@ namespace OPEN_LRD.Desktop.Tests
                         hasLeafNodeCeilingSlider = sliders.Any(slider => slider.Minimum == 1000 && slider.Maximum == 100000);
                         hasWeightThresholdSlider = sliders.Any(slider => slider.Minimum == 0.0 && slider.Maximum == 1.0);
                         hasTopKNeighborsSlider = sliders.Any(slider => slider.Minimum == 1 && slider.Maximum == 32);
+
+                        if (tabCtrl is not null && tabCtrl.Items.Count > 2)
+                        {
+                            tabCtrl.SelectedIndex = 2;
+                            PumpDispatcher();
+                            hasLiveReasoningTab = tabCtrl.Items.OfType<TabItem>().Any(item =>
+                                string.Equals(item.Header as string, "Live Reasoning", StringComparison.Ordinal));
+                            var buttons = new HashSet<Button>();
+                            CollectLogicalDescendants(createdVisWindow, buttons);
+                            hasLiveReasoningStartButton = buttons.Any(button =>
+                                string.Equals(button.Content as string, "Start / Reset Live Session", StringComparison.Ordinal));
+                            hasLiveReasoningSampleButton = buttons.Any(button =>
+                                string.Equals(button.Content as string, "Sample & Step", StringComparison.Ordinal));
+                        }
                     }
 
                     nav.CloseWindow("VISUALIZER");
@@ -311,6 +328,9 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Assert(hasLeafNodeCeilingSlider, "LeafNodeCeiling should use the sphere-first range [1,000, 100,000].");
             TestHarness.Assert(hasWeightThresholdSlider, "MinWeightThreshold should use the planned range [0, 1].");
             TestHarness.Assert(hasTopKNeighborsSlider, "TopKNeighbors should use the planned range [1, 32].");
+            TestHarness.Assert(hasLiveReasoningTab, "VisualizerWindow should expose the Live Reasoning tab.");
+            TestHarness.Assert(hasLiveReasoningStartButton, "Live Reasoning tab should expose Start / Reset Live Session.");
+            TestHarness.Assert(hasLiveReasoningSampleButton, "Live Reasoning tab should expose Sample & Step.");
             TestHarness.Assert(primaryLayoutSphereFocused,
                 "Picking the visible primary layout sphere should invoke the cluster-focus ViewModel command.");
             TestHarness.AssertEqual(1, renderedSubClusterSphereCount,

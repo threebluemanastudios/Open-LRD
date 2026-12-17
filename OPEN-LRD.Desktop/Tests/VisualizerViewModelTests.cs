@@ -155,7 +155,9 @@ namespace OPEN_LRD.Desktop.Tests
                 null, "Structural", "Core"));
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            TestHarness.AssertEqual(4, vm.AvailableViewModes.Count, "Standard, semantic, tensor, and token-focused views should be selectable.");
+            TestHarness.AssertEqual(5, vm.AvailableViewModes.Count, "Standard, semantic, tensor, token-focused, and live reasoning views should be selectable.");
+            TestHarness.Assert(vm.AvailableViewModes[4].StartsWith("Mode 4", StringComparison.Ordinal),
+                "Mode 4 — Live Reasoning should be appended as the fifth view mode.");
             TestHarness.AssertEqual(vm.AvailableViewModes[0], vm.ViewMode, "Standard graph view should remain the default.");
             vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
             TestHarness.AssertEqual(5, vm.VisibleNodes.Count, "Standard view should preserve existing visibility behavior.");

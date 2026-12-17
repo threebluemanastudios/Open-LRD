@@ -16,7 +16,13 @@ namespace OPEN_LRD.PhysicsSim
         /// <summary>Total absolute load sum_i |S_i| at the last recorded step.</summary>
         public double FinalTotalAbsoluteLoad { get; set; }
 
-        /// <summary>Largest |ConservationError + OverflowResidual| across recorded steps.</summary>
+        /// <summary>Minimal Euclidean state norm squared at the last recorded step.</summary>
+        public double FinalNormSquared { get; set; }
+
+        /// <summary>Full wave energy at the last recorded step, or NaN when the wave law defines none.</summary>
+        public double FinalWaveEnergy { get; set; } = double.NaN;
+
+        /// <summary>Largest absolute total conservation error (state plus pending residual) across recorded steps.</summary>
         public double MaxConservationResidual { get; set; }
 
         /// <summary>Largest signed-load magnitude peak saturation |S_i| across recorded steps.</summary>
@@ -25,8 +31,11 @@ namespace OPEN_LRD.PhysicsSim
         /// <summary>Sum of overflow volume across recorded diagnostics steps.</summary>
         public double CumulativeOverflowVolume { get; set; }
 
-        /// <summary>Largest absolute reported overflow residual across recorded steps.</summary>
+        /// <summary>Largest absolute reported overflow residual generated in one pass across recorded steps.</summary>
         public double MaxAbsoluteOverflowResidual { get; set; }
+
+        /// <summary>Largest absolute pending carried residual across recorded steps.</summary>
+        public double MaxAbsolutePendingResidual { get; set; }
 
         /// <summary>Last simulated time when peak saturation stayed at or above half its initial value.</summary>
         public double ClusterLifetime { get; set; } = double.NaN;
@@ -158,13 +167,15 @@ namespace OPEN_LRD.PhysicsSim
             double peak = 0.0;
             double overflowVolume = 0.0;
             double maxResidual = 0.0;
+            double maxPending = 0.0;
             for (int i = 0; i < diagnostics.Count; i++)
             {
                 GraphLatticeDiagnostics diag = diagnostics[i];
-                maxConservation = Math.Max(maxConservation, Math.Abs(diag.ConservationError + diag.OverflowResidual));
+                maxConservation = Math.Max(maxConservation, Math.Abs(diag.ConservationError));
                 peak = Math.Max(peak, diag.PeakSaturation);
                 overflowVolume += diag.OverflowVolume;
                 maxResidual = Math.Max(maxResidual, Math.Abs(diag.OverflowResidual));
+                maxPending = Math.Max(maxPending, Math.Abs(diag.PendingResidual));
             }
             GraphLatticeDiagnostics last = diagnostics[diagnostics.Count - 1];
             (double frequency, double peakFraction) = ComputeTemporalSpectrum(diagnostics, dt);
@@ -173,10 +184,13 @@ namespace OPEN_LRD.PhysicsSim
             {
                 FinalTotalLoad = last.TotalLoad,
                 FinalTotalAbsoluteLoad = last.TotalAbsoluteLoad,
+                FinalNormSquared = last.NormSquared,
+                FinalWaveEnergy = last.WaveEnergy,
                 MaxConservationResidual = maxConservation,
                 PeakSaturation = peak,
                 CumulativeOverflowVolume = overflowVolume,
                 MaxAbsoluteOverflowResidual = maxResidual,
+                MaxAbsolutePendingResidual = maxPending,
                 ClusterLifetime = ComputeClusterLifetime(diagnostics, initialPeak, 0.5),
                 SpectralDominantFrequency = frequency,
                 SpectralPeakFraction = peakFraction,

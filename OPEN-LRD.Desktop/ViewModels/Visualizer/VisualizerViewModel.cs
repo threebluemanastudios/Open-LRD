@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -78,6 +79,75 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         VisualizerNodeDto? Node,
         VisualizerLinkDto? Link);
 
+    /// <summary>One selectable next-token candidate row in the Live Reasoning panel.</summary>
+    public sealed record LiveReasoningCandidateRow(
+        int TokenId,
+        int Rank,
+        string DecodedText,
+        string DisplayText,
+        double Logit,
+        double RawProbability,
+        double SamplingProbability,
+        bool IncludedInSampling)
+    {
+        /// <summary>Formatted one-line summary for the candidate list.</summary>
+        public string RowText =>
+            $"#{Rank + 1}  {DisplayText}  sample {SamplingProbability:P2}  raw {RawProbability:P2}  logit {Logit:F3}" +
+            (IncludedInSampling ? string.Empty : "  (outside top-p)");
+    }
+
+    /// <summary>One live reasoning branch selectable in the branch controls.</summary>
+    public sealed record LiveReasoningBranchItem(
+        int Id,
+        int? ParentBranchId,
+        int GeneratedTokenCount,
+        bool IsActive,
+        bool IsCompleted,
+        string Text,
+        string DisplayName);
+
+    /// <summary>Editable per-head gate row for the selected intervention layer.</summary>
+    public sealed class LiveHeadGateRow : ObservableObject
+    {
+        private string gateText = "1";
+
+        /// <summary>Creates a gate row for a query head.</summary>
+        public LiveHeadGateRow(int head)
+        {
+            Head = head;
+        }
+
+        /// <summary>Query head index.</summary>
+        public int Head { get; }
+
+        /// <summary>Display label for the head.</summary>
+        public string HeadLabel => $"Head {Head}";
+
+        /// <summary>Gets or sets the gate value text.</summary>
+        public string GateText
+        {
+            get => gateText;
+            set => SetProperty(ref gateText, value);
+        }
+    }
+
+    /// <summary>Per-layer residual norm row shown in the step trace panel.</summary>
+    public sealed record LiveLayerTraceRow(int Layer, double ResidualAfterAttention, double ResidualAfterMlp)
+    {
+        /// <summary>Formatted summary line.</summary>
+        public string Summary =>
+            $"Layer {Layer}: attention residual {ResidualAfterAttention:F3}, MLP residual {ResidualAfterMlp:F3}";
+    }
+
+    /// <summary>Per-head norm and attention row shown for the selected layer in the trace panel.</summary>
+    public sealed record LiveHeadTraceRow(int Head, double NormBefore, double NormAfter, double Entropy, string TopAttended)
+    {
+        /// <summary>Formatted summary line.</summary>
+        public string Summary => TopAttended.Length > 0
+            ? $"Head {Head}: ctx norm {NormBefore:F3} -> {NormAfter:F3} | attention entropy {Entropy:F3} | top {TopAttended}"
+            : $"Head {Head}: ctx norm {NormBefore:F3} -> {NormAfter:F3}";
+    }
+
     /// <summary>
     /// Master ViewModel for the interactive 3D Graph Visualizer, supporting parameterized Node &amp; Link search
     /// with explicit not-found feedback, unified Node/Link inspection, and navigation, mesh, cluster-budget, and weight controls.
@@ -88,6 +158,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         private const string SemanticViewMode = "Mode 1 — Projected Semantic & Layer Links";
         private const string TensorViewMode = "Mode 2 — Tensor & Layer Architecture + Vocab";
         private const string TokenViewMode = "Mode 3 — Token-to-Token Links & Weights Only";
+        private const string LiveReasoningViewMode = "Mode 4 — Live Reasoning";
         private const int MaximumRenderedClusterSpheres = 64;
         private const int MaximumMacroHubBadges = 64;
         private const int MaximumAggregatedInterClusterLinks = 256;
@@ -97,6 +168,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         private const int MaximumClusterAttributionSeeds = 64;
         private const int MaximumInspectedCrossClusterNeighbors = 32;
         private const int MaximumVocabularyClusterHubs = 64;
+        private const int MaximumLiveBranchLanes = 8;
 
         private readonly ICoreEngineService engineService;
         private readonly IDialogService dialogService;
@@ -124,6 +196,41 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         private IReadOnlyList<TensorStatistics> layerProjectionStatistics = Array.Empty<TensorStatistics>();
         private readonly List<VisualizerNodeDto> similarityNodes = new();
         private readonly List<VisualizerLinkDto> similarityLinks = new();
+        private readonly List<VisualizerNodeDto> liveNodes = new();
+        private readonly List<VisualizerLinkDto> liveLinks = new();
+        private LiveReasoningSnapshotDto? liveSnapshot;
+        private bool isLiveReasoningBusy;
+        private bool hasLiveReasoningSession;
+        private bool isLiveSessionCompleted;
+        private string liveReasoningStatus = "Enter a prompt and start a live session to step through token generation.";
+        private string liveModelSummary = "No .a12 model loaded";
+        private string livePromptText = "What is 17 * 23? Think step by step.";
+        private string liveTemperatureText = "0.7";
+        private string liveTopPText = "0.8";
+        private string liveTopKText = "8";
+        private string liveSeedText = "1";
+        private bool liveUseChatTemplate = true;
+        private string liveContinuationText = string.Empty;
+        private string liveSessionSummary = "No live session active.";
+        private LiveReasoningCandidateRow? selectedLiveCandidate;
+        private int selectedLiveLayer;
+        private string liveAttentionScaleText = "1.0";
+        private string liveMlpScaleText = "1.0";
+        private string liveResidualTokenText = string.Empty;
+        private string liveResidualStrengthText = "0";
+        private string selectedLiveResidualSite = "PostAttention";
+        private bool liveInterventionPersistent;
+        private string liveInterventionStatus = "No intervention staged.";
+        private string liveTraceStatus = "No step trace captured yet.";
+        private string liveTokenBiasDeltaText = "0.5";
+        private bool liveTokenControlsPersistent;
+        private string liveTokenControlsStatus = "No candidate token controls staged.";
+        private readonly Dictionary<int, double> liveLogitBiases = new();
+        private readonly HashSet<int> liveSuppressedTokens = new();
+        private LiveReasoningBranchItem? selectedLiveBranch;
+        private int? previewBranchId;
+        private int? previewParentBranchId;
+        private string livePreviewSummary = "No unadopted preview branch.";
 
         // Sphere-first scoped leaf state (S1-S6): nodes/links loaded on demand for the
         // focused leaf, plus neighbors appended by explicit per-hop reveal.
@@ -229,7 +336,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Gets the virtual spoke and sphere geometry from the latest snapshot.</summary>
         public VisualizerLayoutDto? Layout
         {
-            get => layout;
+            get => IsLiveViewMode ? null : layout;
             private set => SetProperty(ref layout, value);
         }
 
@@ -245,7 +352,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             StandardViewMode,
             SemanticViewMode,
             TensorViewMode,
-            TokenViewMode
+            TokenViewMode,
+            LiveReasoningViewMode
         };
 
         /// <summary>Gets primary layout buckets that can be focused from the current snapshot.</summary>
@@ -291,7 +399,10 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         public bool IsClusterFocused => !selectedClusterFocus.IsOverview && IsClusterNavigationAvailable;
 
         /// <summary>Gets whether the current view can navigate primary layout buckets.</summary>
-        public bool IsClusterNavigationAvailable => Layout is not null && ViewMode != TensorViewMode;
+        public bool IsClusterNavigationAvailable => Layout is not null && ViewMode != TensorViewMode && !IsLiveViewMode;
+
+        /// <summary>Gets whether the live reasoning view mode is selected.</summary>
+        public bool IsLiveViewMode => ViewMode == LiveReasoningViewMode;
 
         /// <summary>Gets or sets the maximum number of loaded-snapshot nodes revealed in a focused bucket [500, 15,000].</summary>
         public int ClusterNodeBudget
@@ -536,6 +647,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 {
                     OnPropertyChanged(nameof(IsSphereFirstOverview));
                     OnPropertyChanged(nameof(FocusedSphereKey));
+                    OnPropertyChanged(nameof(IsLiveViewMode));
+                    OnPropertyChanged(nameof(Layout));
                     BeginScopeLoad();
                     RebuildVisibleSubClusterSpheres();
                     RebuildMacroOverview();
@@ -545,6 +658,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                         SemanticViewMode => "Semantic view hides structural and BPE edges; select a Model token for top-K neighbors or load virtual layer hubs.",
                         TensorViewMode => "Tensor view requires loading tensor statistics from the currently loaded model.",
                         TokenViewMode => "Token mode shows Model-part-of-speech words and bpe_merge links; select a Model token to project top-K cosine neighbors.",
+                        LiveReasoningViewMode => "Live Reasoning steps the loaded model one token at a time without loading the graph snapshot. Use the Live Reasoning tab to start or control a session.",
                         _ => "Standard knowledge graph view."
                     };
                     OnPropertyChanged(nameof(IsTensorViewMode));
@@ -1025,6 +1139,326 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Gets the command to close the Visualizer window.</summary>
         public RelayCommand CloseVisualizerCommand { get; }
 
+        /// <summary>Gets the command to start or reset a live token-step reasoning session.</summary>
+        public AsyncRelayCommand StartLiveReasoningCommand { get; }
+
+        /// <summary>Gets the command to sample and commit the next token in the active live session.</summary>
+        public AsyncRelayCommand StepLiveReasoningCommand { get; }
+
+        /// <summary>Gets the command to force the selected next-token candidate in the active live session.</summary>
+        public AsyncRelayCommand CommitSelectedLiveCandidateCommand { get; }
+
+        /// <summary>Gets the command to close the active live reasoning session.</summary>
+        public RelayCommand CloseLiveReasoningSessionCommand { get; }
+
+        /// <summary>Gets whether a live reasoning request is running.</summary>
+        public bool IsLiveReasoningBusy
+        {
+            get => isLiveReasoningBusy;
+            private set
+            {
+                if (SetProperty(ref isLiveReasoningBusy, value))
+                {
+                    RaiseLiveCommandStates();
+                }
+            }
+        }
+
+        /// <summary>Gets whether a live reasoning session is active in the service.</summary>
+        public bool HasLiveReasoningSession
+        {
+            get => hasLiveReasoningSession;
+            private set
+            {
+                if (SetProperty(ref hasLiveReasoningSession, value))
+                {
+                    RaiseLiveCommandStates();
+                }
+            }
+        }
+
+        /// <summary>Gets whether the active live reasoning branch is completed.</summary>
+        public bool IsLiveSessionCompleted
+        {
+            get => isLiveSessionCompleted;
+            private set
+            {
+                if (SetProperty(ref isLiveSessionCompleted, value))
+                {
+                    RaiseLiveCommandStates();
+                }
+            }
+        }
+
+        /// <summary>Gets the live reasoning status line.</summary>
+        public string LiveReasoningStatus
+        {
+            get => liveReasoningStatus;
+            private set => SetProperty(ref liveReasoningStatus, value);
+        }
+
+        /// <summary>Gets the loaded-model summary shown in the Live Reasoning panel.</summary>
+        public string LiveModelSummary
+        {
+            get => liveModelSummary;
+            private set => SetProperty(ref liveModelSummary, value);
+        }
+
+        /// <summary>Gets or sets the live reasoning prompt text.</summary>
+        public string LivePromptText
+        {
+            get => livePromptText;
+            set => SetProperty(ref livePromptText, value);
+        }
+
+        /// <summary>Gets or sets the live sampling temperature text.</summary>
+        public string LiveTemperatureText
+        {
+            get => liveTemperatureText;
+            set => SetProperty(ref liveTemperatureText, value);
+        }
+
+        /// <summary>Gets or sets the live nucleus top-p text.</summary>
+        public string LiveTopPText
+        {
+            get => liveTopPText;
+            set => SetProperty(ref liveTopPText, value);
+        }
+
+        /// <summary>Gets or sets the live top-K candidate count text.</summary>
+        public string LiveTopKText
+        {
+            get => liveTopKText;
+            set => SetProperty(ref liveTopKText, value);
+        }
+
+        /// <summary>Gets or sets the live deterministic seed text.</summary>
+        public string LiveSeedText
+        {
+            get => liveSeedText;
+            set => SetProperty(ref liveSeedText, value);
+        }
+
+        /// <summary>Gets or sets whether live prompt formatting applies the model chat template.</summary>
+        public bool LiveUseChatTemplate
+        {
+            get => liveUseChatTemplate;
+            set => SetProperty(ref liveUseChatTemplate, value);
+        }
+
+        /// <summary>Gets the active branch's continuation text.</summary>
+        public string LiveContinuationText
+        {
+            get => liveContinuationText;
+            private set => SetProperty(ref liveContinuationText, value);
+        }
+
+        /// <summary>Gets the live session summary line.</summary>
+        public string LiveSessionSummary
+        {
+            get => liveSessionSummary;
+            private set => SetProperty(ref liveSessionSummary, value);
+        }
+
+        /// <summary>Gets the ranked next-token candidate rows for the active step.</summary>
+        public ObservableCollection<LiveReasoningCandidateRow> LiveCandidates { get; } = new();
+
+        /// <summary>Gets or sets the candidate selected for forced commit.</summary>
+        public LiveReasoningCandidateRow? SelectedLiveCandidate
+        {
+            get => selectedLiveCandidate;
+            set
+            {
+                if (SetProperty(ref selectedLiveCandidate, value))
+                {
+                    RaiseLiveCommandStates();
+                }
+            }
+        }
+
+        /// <summary>Gets the latest live reasoning snapshot, or null when no session has produced one.</summary>
+        public LiveReasoningSnapshotDto? LiveSnapshot => liveSnapshot;
+
+        /// <summary>Gets the command to stage the configured intervention on the active live session.</summary>
+        public AsyncRelayCommand StageLiveInterventionCommand { get; }
+
+        /// <summary>Gets the command to clear the pending live intervention.</summary>
+        public AsyncRelayCommand ClearLiveInterventionCommand { get; }
+
+        /// <summary>Gets the command to reset all head gates to identity.</summary>
+        public RelayCommand ResetLiveHeadGatesCommand { get; }
+
+        /// <summary>Gets the command to preview the selected candidate on a new branch.</summary>
+        public AsyncRelayCommand PreviewSelectedCandidateCommand { get; }
+
+        /// <summary>Gets the command to adopt the active unadopted preview branch.</summary>
+        public RelayCommand AdoptPreviewBranchCommand { get; }
+
+        /// <summary>Gets the command to discard the preview branch and return to its parent branch.</summary>
+        public AsyncRelayCommand DiscardPreviewBranchCommand { get; }
+
+        /// <summary>Gets the command to fork the active branch into a new active branch.</summary>
+        public AsyncRelayCommand ForkActiveBranchCommand { get; }
+
+        /// <summary>Gets the command to activate the selected live branch.</summary>
+        public AsyncRelayCommand ActivateSelectedLiveBranchCommand { get; }
+
+        /// <summary>Gets the command to discard the selected non-active live branch.</summary>
+        public AsyncRelayCommand DiscardSelectedLiveBranchCommand { get; }
+
+        /// <summary>Gets the command to add the bias delta to the selected next-token candidate.</summary>
+        public AsyncRelayCommand BiasSelectedCandidateUpCommand { get; }
+
+        /// <summary>Gets the command to subtract the bias delta from the selected next-token candidate.</summary>
+        public AsyncRelayCommand BiasSelectedCandidateDownCommand { get; }
+
+        /// <summary>Gets the command to suppress the selected next-token candidate.</summary>
+        public AsyncRelayCommand SuppressSelectedCandidateCommand { get; }
+
+        /// <summary>Gets the command to clear all candidate logit biases and suppressions.</summary>
+        public AsyncRelayCommand ClearLiveTokenControlsCommand { get; }
+
+        /// <summary>Gets selectable live branches for the active session.</summary>
+        public ObservableCollection<LiveReasoningBranchItem> LiveBranches { get; } = new();
+
+        /// <summary>Gets or sets the branch selected in the branch controls.</summary>
+        public LiveReasoningBranchItem? SelectedLiveBranch
+        {
+            get => selectedLiveBranch;
+            set
+            {
+                if (SetProperty(ref selectedLiveBranch, value))
+                {
+                    RaiseLiveCommandStates();
+                }
+            }
+        }
+
+        /// <summary>Gets selectable transformer layer indices for intervention and trace controls.</summary>
+        public ObservableCollection<int> LiveLayerOptions { get; } = new() { 0 };
+
+        /// <summary>Gets or sets the layer targeted by the intervention controls and head trace rows.</summary>
+        public int SelectedLiveLayer
+        {
+            get => selectedLiveLayer;
+            set
+            {
+                int clamped = LiveLayerOptions.Count > 0
+                    ? Math.Clamp(value, 0, LiveLayerOptions.Count - 1)
+                    : Math.Max(0, value);
+                if (SetProperty(ref selectedLiveLayer, clamped))
+                {
+                    RebuildLiveHeadTraceRows();
+                    UpdateLiveTraceStatus();
+                }
+            }
+        }
+
+        /// <summary>Gets editable per-head gate rows for the selected intervention layer.</summary>
+        public ObservableCollection<LiveHeadGateRow> LiveHeadGateRows { get; } = new();
+
+        /// <summary>Gets residual norm rows for every layer from the last forward trace.</summary>
+        public ObservableCollection<LiveLayerTraceRow> LiveLayerTraceRows { get; } = new();
+
+        /// <summary>Gets head norm and attention rows for the selected layer from the last forward trace.</summary>
+        public ObservableCollection<LiveHeadTraceRow> LiveHeadTraceRows { get; } = new();
+
+        /// <summary>Gets the selectable residual steering sites.</summary>
+        public IReadOnlyList<string> LiveResidualSiteOptions { get; } = new[] { "PostAttention", "PostMlp" };
+
+        /// <summary>Gets or sets the attention residual scale text for the selected layer.</summary>
+        public string LiveAttentionScaleText
+        {
+            get => liveAttentionScaleText;
+            set => SetProperty(ref liveAttentionScaleText, value);
+        }
+
+        /// <summary>Gets or sets the MLP residual scale text for the selected layer.</summary>
+        public string LiveMlpScaleText
+        {
+            get => liveMlpScaleText;
+            set => SetProperty(ref liveMlpScaleText, value);
+        }
+
+        /// <summary>Gets or sets the residual steering direction token id text.</summary>
+        public string LiveResidualTokenText
+        {
+            get => liveResidualTokenText;
+            set => SetProperty(ref liveResidualTokenText, value);
+        }
+
+        /// <summary>Gets or sets the residual steering strength text.</summary>
+        public string LiveResidualStrengthText
+        {
+            get => liveResidualStrengthText;
+            set => SetProperty(ref liveResidualStrengthText, value);
+        }
+
+        /// <summary>Gets or sets the selected residual steering site ("PostAttention" or "PostMlp").</summary>
+        public string SelectedLiveResidualSite
+        {
+            get => selectedLiveResidualSite;
+            set => SetProperty(ref selectedLiveResidualSite, value);
+        }
+
+        /// <summary>Gets or sets whether staged interventions remain active across commits until cleared.</summary>
+        public bool LiveInterventionPersistent
+        {
+            get => liveInterventionPersistent;
+            set => SetProperty(ref liveInterventionPersistent, value);
+        }
+
+        /// <summary>Gets the status of the pending single-step intervention.</summary>
+        public string LiveInterventionStatus
+        {
+            get => liveInterventionStatus;
+            private set => SetProperty(ref liveInterventionStatus, value);
+        }
+
+        /// <summary>Gets the status line for the last forward trace.</summary>
+        public string LiveTraceStatus
+        {
+            get => liveTraceStatus;
+            private set => SetProperty(ref liveTraceStatus, value);
+        }
+
+        /// <summary>Gets or sets the logit bias delta text applied by the bias candidate commands.</summary>
+        public string LiveTokenBiasDeltaText
+        {
+            get => liveTokenBiasDeltaText;
+            set => SetProperty(ref liveTokenBiasDeltaText, value);
+        }
+
+        /// <summary>Gets or sets whether candidate bias/suppression controls persist across commits until cleared.</summary>
+        public bool LiveTokenControlsPersistent
+        {
+            get => liveTokenControlsPersistent;
+            set => SetProperty(ref liveTokenControlsPersistent, value);
+        }
+
+        /// <summary>Gets the status of active candidate logit biases and suppressions.</summary>
+        public string LiveTokenControlsStatus
+        {
+            get => liveTokenControlsStatus;
+            private set => SetProperty(ref liveTokenControlsStatus, value);
+        }
+
+        /// <summary>Gets the preview-branch status description.</summary>
+        public string LivePreviewSummary
+        {
+            get => livePreviewSummary;
+            private set => SetProperty(ref livePreviewSummary, value);
+        }
+
+        /// <summary>Gets whether an unadopted preview branch is active.</summary>
+        public bool HasPreviewBranch => previewBranchId.HasValue;
+
+        /// <summary>Gets the active unadopted preview branch id, or null.</summary>
+        public int? PreviewBranchId => previewBranchId;
+
+        /// <summary>Gets the parent branch id of the active unadopted preview branch, or null.</summary>
+        public int? PreviewParentBranchId => previewParentBranchId;
+
         /// <summary>Creates a new instance of <see cref="VisualizerViewModel"/>.</summary>
         public VisualizerViewModel(
             ICoreEngineService engineService,
@@ -1036,8 +1470,66 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             this.dialogService = dialogService ?? throw new ArgumentNullException(nameof(dialogService));
             this.dispatcherService = dispatcherService ?? throw new ArgumentNullException(nameof(dispatcherService));
             this.navigationService = navigationService;
+            liveModelSummary = engineService.LoadedModelSummary;
 
             RefreshSnapshotCommand = new AsyncRelayCommand(RefreshSnapshotAsync, () => !IsBusy);
+            StartLiveReasoningCommand = new AsyncRelayCommand(
+                StartLiveReasoningAsync,
+                () => !IsLiveReasoningBusy && engineService.IsModelLoaded);
+            StepLiveReasoningCommand = new AsyncRelayCommand(
+                StepLiveReasoningAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && !IsLiveSessionCompleted &&
+                      liveSnapshot?.Distribution is not null);
+            CommitSelectedLiveCandidateCommand = new AsyncRelayCommand(
+                CommitSelectedLiveCandidateAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && !IsLiveSessionCompleted &&
+                      liveSnapshot?.Distribution is not null && SelectedLiveCandidate is not null);
+            CloseLiveReasoningSessionCommand = new RelayCommand(
+                CloseLiveReasoningSession,
+                () => !IsLiveReasoningBusy && HasLiveReasoningSession);
+            StageLiveInterventionCommand = new AsyncRelayCommand(
+                StageLiveInterventionAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && !IsLiveSessionCompleted);
+            ClearLiveInterventionCommand = new AsyncRelayCommand(
+                ClearLiveInterventionAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && liveSnapshot?.HasPendingIntervention == true);
+            ResetLiveHeadGatesCommand = new RelayCommand(ResetLiveHeadGates);
+            PreviewSelectedCandidateCommand = new AsyncRelayCommand(
+                PreviewSelectedCandidateAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && !IsLiveSessionCompleted &&
+                      SelectedLiveCandidate is not null && liveSnapshot?.Distribution is not null && !HasPreviewBranch);
+            AdoptPreviewBranchCommand = new RelayCommand(
+                AdoptPreviewBranch,
+                () => HasPreviewBranch && !IsLiveReasoningBusy);
+            DiscardPreviewBranchCommand = new AsyncRelayCommand(
+                DiscardPreviewBranchAsync,
+                () => HasPreviewBranch && !IsLiveReasoningBusy);
+            ForkActiveBranchCommand = new AsyncRelayCommand(
+                ForkActiveBranchAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && !IsLiveSessionCompleted && !HasPreviewBranch);
+            ActivateSelectedLiveBranchCommand = new AsyncRelayCommand(
+                ActivateSelectedLiveBranchAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && SelectedLiveBranch is { IsActive: false });
+            DiscardSelectedLiveBranchCommand = new AsyncRelayCommand(
+                DiscardSelectedLiveBranchAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && SelectedLiveBranch is { IsActive: false } &&
+                      !(HasPreviewBranch && SelectedLiveBranch.Id == previewParentBranchId));
+            BiasSelectedCandidateUpCommand = new AsyncRelayCommand(
+                BiasSelectedCandidateUpAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && !IsLiveSessionCompleted &&
+                      SelectedLiveCandidate is not null && liveSnapshot?.Distribution is not null);
+            BiasSelectedCandidateDownCommand = new AsyncRelayCommand(
+                BiasSelectedCandidateDownAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && !IsLiveSessionCompleted &&
+                      SelectedLiveCandidate is not null && liveSnapshot?.Distribution is not null);
+            SuppressSelectedCandidateCommand = new AsyncRelayCommand(
+                SuppressSelectedCandidateAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && !IsLiveSessionCompleted &&
+                      SelectedLiveCandidate is not null && liveSnapshot?.Distribution is not null);
+            ClearLiveTokenControlsCommand = new AsyncRelayCommand(
+                ClearLiveTokenControlsAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy &&
+                      (liveSnapshot?.HasTokenControls == true || liveLogitBiases.Count > 0 || liveSuppressedTokens.Count > 0));
             LoadTensorProjectionCommand = new AsyncRelayCommand(
                 LoadTensorProjectionAsync,
                 () => engineService.IsModelLoaded && !IsTensorProjectionBusy);
@@ -1068,6 +1560,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                     ProjectClusterLayerAttributionCommand.RaiseCanExecuteChanged();
                     ProjectTokenSimilaritiesCommand.RaiseCanExecuteChanged();
                     ProjectClusterSimilaritiesCommand.RaiseCanExecuteChanged();
+                    LiveModelSummary = this.engineService.LoadedModelSummary;
+                    RaiseLiveCommandStates();
                 });
             this.engineService.StateChanged += engineStateChangedHandler;
             inspectorPropertyChangedHandler = (_, eventArgs) =>
@@ -1134,6 +1628,19 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Detaches service and inspector handlers when the Visualizer window closes.</summary>
         public void Dispose()
         {
+            try
+            {
+                if (engineService.HasActiveLiveReasoningSession)
+                {
+                    engineService.CloseLiveReasoningSession();
+                }
+            }
+            catch
+            {
+                // Window teardown should not throw if the live session cannot be disposed.
+            }
+            liveNodes.Clear();
+            liveLinks.Clear();
             CancelScopeLoad();
             engineService.StateChanged -= engineStateChangedHandler;
             Inspector.PropertyChanged -= inspectorPropertyChangedHandler;
@@ -1377,6 +1884,19 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         private void ApplyFiltersCore()
         {
             VisibleNodes.Clear();
+            if (IsLiveViewMode)
+            {
+                VisibleLinks.Clear();
+                foreach (VisualizerNodeDto node in liveNodes) VisibleNodes.Add(node);
+                foreach (VisualizerLinkDto link in liveLinks) VisibleLinks.Add(link);
+                bool staleNode = Inspector.SelectedNode is not null &&
+                                 !liveNodes.Any(node => node.Id == Inspector.SelectedNode.Id);
+                bool staleLink = Inspector.SelectedLink is not null &&
+                                 !liveLinks.Any(link => link.AssertionId == Inspector.SelectedLink.AssertionId);
+                if (staleNode || staleLink) Inspector.Clear();
+                SnapshotVersion++;
+                return;
+            }
             if (IsSphereFirstOverview)
             {
                 // S1: overview and sub-clustered primary spheres hide all nodes/links.
@@ -3261,6 +3781,1402 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         {
             _ = TryGetLayerIndex(tensorName, out int layerIndex);
             return layerIndex;
+        }
+
+        private async Task StartLiveReasoningAsync(CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(LivePromptText))
+            {
+                LiveReasoningStatus = "Enter a non-empty prompt first.";
+                StatusMessage = LiveReasoningStatus;
+                return;
+            }
+            if (!engineService.IsModelLoaded)
+            {
+                LiveReasoningStatus = "Load a .a12 model in the Workbench before starting live reasoning.";
+                StatusMessage = LiveReasoningStatus;
+                return;
+            }
+            if (!TryParseLiveSettings(out double temperature, out double topP, out int topK, out ulong seed))
+            {
+                return;
+            }
+
+            IsLiveReasoningBusy = true;
+            try
+            {
+                if (engineService.HasActiveLiveReasoningSession || hasLiveReasoningSession)
+                {
+                    engineService.CloseLiveReasoningSession();
+                }
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    ClearLiveSessionView("Prefilling prompt and building the first token distribution...");
+                });
+                var options = new LiveReasoningOptionsDto(
+                    temperature, topP, topK, seed, MaxBranches: 16, UseChatTemplate: LiveUseChatTemplate);
+                LiveReasoningSnapshotDto snapshot = await engineService.CreateLiveReasoningSessionAsync(
+                    LivePromptText, options, cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    if (!IsLiveViewMode) ViewMode = LiveReasoningViewMode;
+                    ApplyLiveSnapshot(snapshot);
+                    LiveReasoningStatus = snapshot.Distribution is null
+                        ? $"Live session ready: {snapshot.PromptTokenCount:N0} prompt token(s), branch {snapshot.ActiveBranch.Id}, no candidates available."
+                        : $"Live session ready: {snapshot.PromptTokenCount:N0} prompt token(s), branch {snapshot.ActiveBranch.Id}, {snapshot.Distribution.TopCandidates.Count:N0} top candidate(s).";
+                    StatusMessage = LiveReasoningStatus;
+                    FrameAllRequestId++;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveReasoningStatus = "Live session start cancelled.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    HasLiveReasoningSession = false;
+                    IsLiveSessionCompleted = false;
+                    LiveReasoningStatus = $"Live session failed: {ex.Message}";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private async Task StepLiveReasoningAsync(CancellationToken cancellationToken)
+        {
+            if (!hasLiveReasoningSession)
+            {
+                LiveReasoningStatus = "Start a live session first.";
+                StatusMessage = LiveReasoningStatus;
+                return;
+            }
+
+            IsLiveReasoningBusy = true;
+            try
+            {
+                await EnsureLiveTraceLayerAsync(cancellationToken);
+                LiveStepResultDto result = await engineService.SampleLiveReasoningTokenAsync(cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    ApplyLiveStepResult(result, $"Sampled {result.ChosenDisplayText}.");
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveReasoningStatus = "Live step cancelled.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveReasoningStatus = $"Live step failed: {ex.Message}";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private async Task CommitSelectedLiveCandidateAsync(CancellationToken cancellationToken)
+        {
+            LiveReasoningCandidateRow? candidate = SelectedLiveCandidate;
+            if (candidate is null)
+            {
+                LiveReasoningStatus = "Select a next-token candidate first.";
+                StatusMessage = LiveReasoningStatus;
+                return;
+            }
+            if (!hasLiveReasoningSession)
+            {
+                LiveReasoningStatus = "Start a live session first.";
+                StatusMessage = LiveReasoningStatus;
+                return;
+            }
+
+            IsLiveReasoningBusy = true;
+            try
+            {
+                await EnsureLiveTraceLayerAsync(cancellationToken);
+                LiveStepResultDto result = await engineService.CommitLiveReasoningTokenAsync(candidate.TokenId, cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    ApplyLiveStepResult(result, $"Forced {result.ChosenDisplayText} (id {result.ChosenTokenId}).");
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveReasoningStatus = "Live commit cancelled.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveReasoningStatus = $"Live commit failed: {ex.Message}";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private void CloseLiveReasoningSession()
+        {
+            try
+            {
+                if (engineService.HasActiveLiveReasoningSession || hasLiveReasoningSession)
+                {
+                    engineService.CloseLiveReasoningSession();
+                }
+            }
+            catch (Exception ex)
+            {
+                LiveReasoningStatus = $"Closing the live session failed: {ex.Message}";
+                StatusMessage = LiveReasoningStatus;
+                return;
+            }
+            ClearLiveSessionView("Live reasoning session closed. The loaded model is available for other inference.");
+        }
+
+        private void ClearLiveSessionView(string status)
+        {
+            liveSnapshot = null;
+            OnPropertyChanged(nameof(LiveSnapshot));
+            HasLiveReasoningSession = false;
+            IsLiveSessionCompleted = false;
+            LiveCandidates.Clear();
+            SelectedLiveCandidate = null;
+            LiveContinuationText = string.Empty;
+            LiveSessionSummary = "No live session active.";
+            LiveBranches.Clear();
+            SelectedLiveBranch = null;
+            LiveLayerOptions.Clear();
+            LiveLayerOptions.Add(0);
+            selectedLiveLayer = 0;
+            OnPropertyChanged(nameof(SelectedLiveLayer));
+            LiveHeadGateRows.Clear();
+            LiveLayerTraceRows.Clear();
+            LiveHeadTraceRows.Clear();
+            liveLogitBiases.Clear();
+            liveSuppressedTokens.Clear();
+            LiveInterventionStatus = "No intervention staged.";
+            LiveTraceStatus = "No step trace captured yet.";
+            LiveTokenControlsStatus = "No candidate token controls staged.";
+            SetPreviewTracking(null, null);
+            liveNodes.Clear();
+            liveLinks.Clear();
+            if (IsLiveViewMode) ApplyFilters();
+            LiveReasoningStatus = status;
+            StatusMessage = status;
+            RaiseLiveCommandStates();
+        }
+
+        private void RaiseLiveCommandStates()
+        {
+            StartLiveReasoningCommand?.RaiseCanExecuteChanged();
+            StepLiveReasoningCommand?.RaiseCanExecuteChanged();
+            CommitSelectedLiveCandidateCommand?.RaiseCanExecuteChanged();
+            CloseLiveReasoningSessionCommand?.RaiseCanExecuteChanged();
+            StageLiveInterventionCommand?.RaiseCanExecuteChanged();
+            ClearLiveInterventionCommand?.RaiseCanExecuteChanged();
+            PreviewSelectedCandidateCommand?.RaiseCanExecuteChanged();
+            AdoptPreviewBranchCommand?.RaiseCanExecuteChanged();
+            DiscardPreviewBranchCommand?.RaiseCanExecuteChanged();
+            ForkActiveBranchCommand?.RaiseCanExecuteChanged();
+            ActivateSelectedLiveBranchCommand?.RaiseCanExecuteChanged();
+            DiscardSelectedLiveBranchCommand?.RaiseCanExecuteChanged();
+            BiasSelectedCandidateUpCommand?.RaiseCanExecuteChanged();
+            BiasSelectedCandidateDownCommand?.RaiseCanExecuteChanged();
+            SuppressSelectedCandidateCommand?.RaiseCanExecuteChanged();
+            ClearLiveTokenControlsCommand?.RaiseCanExecuteChanged();
+        }
+
+        private async Task EnsureLiveTraceLayerAsync(CancellationToken cancellationToken)
+        {
+            if (liveSnapshot?.TraceCaptureLayer is int currentLayer && currentLayer != SelectedLiveLayer)
+            {
+                await engineService.ConfigureLiveReasoningTraceLayerAsync(SelectedLiveLayer, cancellationToken);
+                liveSnapshot = liveSnapshot with { TraceCaptureLayer = SelectedLiveLayer };
+                OnPropertyChanged(nameof(LiveSnapshot));
+            }
+        }
+
+        private bool TryParseLiveSettings(out double temperature, out double topP, out int topK, out ulong seed)
+        {
+            temperature = 0.0;
+            topP = 0.8;
+            topK = 8;
+            seed = 1;
+            if (!double.TryParse(LiveTemperatureText, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedTemperature) ||
+                !double.IsFinite(parsedTemperature) || parsedTemperature < 0.0)
+            {
+                return FailLiveSetting("Temperature must be a finite number >= 0.");
+            }
+            if (!double.TryParse(LiveTopPText, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedTopP) ||
+                !double.IsFinite(parsedTopP) || parsedTopP <= 0.0 || parsedTopP > 1.0)
+            {
+                return FailLiveSetting("Top-P must be a finite number in (0, 1].");
+            }
+            if (!int.TryParse(LiveTopKText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedTopK) ||
+                parsedTopK < 1 || parsedTopK > 64)
+            {
+                return FailLiveSetting("Top-K must be an integer between 1 and 64.");
+            }
+            if (!ulong.TryParse(LiveSeedText, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsedSeed))
+            {
+                return FailLiveSetting("Seed must be a non-negative integer.");
+            }
+            temperature = parsedTemperature;
+            topP = parsedTopP;
+            topK = parsedTopK;
+            seed = parsedSeed;
+            return true;
+        }
+
+        private bool FailLiveSetting(string message)
+        {
+            LiveReasoningStatus = message;
+            StatusMessage = message;
+            return false;
+        }
+
+        private void ApplyLiveSnapshot(LiveReasoningSnapshotDto snapshot, bool preserveCandidateSelection = false)
+        {
+            int? previousSelectedTokenId = preserveCandidateSelection ? SelectedLiveCandidate?.TokenId : null;
+            bool hadPendingIntervention = liveSnapshot?.HasPendingIntervention == true;
+            bool hadPersistentIntervention = liveSnapshot?.IsInterventionPersistent == true;
+            bool hadTokenControls = liveSnapshot?.HasTokenControls == true;
+            bool hadPersistentTokenControls = liveSnapshot?.IsTokenControlsPersistent == true;
+            liveSnapshot = snapshot;
+            OnPropertyChanged(nameof(LiveSnapshot));
+            HasLiveReasoningSession = true;
+            IsLiveSessionCompleted = snapshot.ActiveBranch.IsCompleted;
+            LiveContinuationText = snapshot.ActiveBranch.Text;
+            LiveSessionSummary = snapshot.ActiveBranch.IsCompleted
+                ? $"Branch {snapshot.ActiveBranch.Id}: {snapshot.ActiveBranch.GeneratedTokens.Count:N0} generated token(s), completed ({snapshot.ActiveBranch.StopReason ?? "completed"})."
+                : $"Branch {snapshot.ActiveBranch.Id} of {snapshot.Branches.Count:N0}: {snapshot.ActiveBranch.GeneratedTokens.Count:N0} generated token(s), {snapshot.PromptTokenCount:N0} prompt token(s).";
+
+            int layerCount = snapshot.LayerCount;
+            if (layerCount > 0)
+            {
+                if (LiveLayerOptions.Count != layerCount)
+                {
+                    LiveLayerOptions.Clear();
+                    for (int layer = 0; layer < layerCount; layer++) LiveLayerOptions.Add(layer);
+                }
+                if (selectedLiveLayer >= layerCount)
+                {
+                    selectedLiveLayer = layerCount - 1;
+                    OnPropertyChanged(nameof(SelectedLiveLayer));
+                }
+            }
+            else if (LiveLayerOptions.Count == 0)
+            {
+                LiveLayerOptions.Add(0);
+            }
+            int headCount = snapshot.HeadCount;
+            if (headCount > 0 && LiveHeadGateRows.Count != headCount)
+            {
+                LiveHeadGateRows.Clear();
+                for (int head = 0; head < headCount; head++) LiveHeadGateRows.Add(new LiveHeadGateRow(head));
+            }
+
+            LiveBranches.Clear();
+            foreach (LiveReasoningBranchDto branch in snapshot.Branches)
+            {
+                LiveBranches.Add(new LiveReasoningBranchItem(
+                    branch.Id,
+                    branch.ParentBranchId,
+                    branch.GeneratedTokens.Count,
+                    branch.IsActive,
+                    branch.IsCompleted,
+                    branch.Text,
+                    DescribeLiveBranch(branch)));
+            }
+            SelectedLiveBranch = LiveBranches.FirstOrDefault(branch => branch.IsActive);
+            if (previewBranchId is int previewId && snapshot.Branches.All(branch => branch.Id != previewId))
+            {
+                SetPreviewTracking(null, null);
+            }
+
+            LiveCandidates.Clear();
+            if (snapshot.Distribution is { } distribution)
+            {
+                foreach (LiveTokenCandidateDto candidate in distribution.TopCandidates)
+                {
+                    LiveCandidates.Add(new LiveReasoningCandidateRow(
+                        candidate.TokenId,
+                        candidate.Rank,
+                        candidate.DecodedText,
+                        candidate.DisplayText,
+                        candidate.Logit,
+                        candidate.RawProbability,
+                        candidate.SamplingProbability,
+                        candidate.IncludedInSampling));
+                }
+            }
+            SelectedLiveCandidate = previousSelectedTokenId is int selectedTokenId
+                ? LiveCandidates.FirstOrDefault(row => row.TokenId == selectedTokenId)
+                : null;
+
+            if (snapshot.HasPendingIntervention)
+            {
+                LiveInterventionStatus = snapshot.IsInterventionPersistent
+                    ? $"Intervention active persistently at layer {selectedLiveLayer} (cleared only when you clear it)."
+                    : $"Intervention staged for the next forward at layer {selectedLiveLayer} (consumed after that step).";
+            }
+            else if (hadPendingIntervention && !hadPersistentIntervention)
+            {
+                LiveInterventionStatus = "Intervention applied and cleared after the last forward.";
+            }
+            else
+            {
+                LiveInterventionStatus = "No intervention staged.";
+            }
+
+            if (snapshot.HasTokenControls)
+            {
+                LiveTokenControlsStatus = snapshot.IsTokenControlsPersistent
+                    ? $"Candidate controls active: {liveLogitBiases.Count} bias(es), {liveSuppressedTokens.Count} suppressed (persistent until cleared)."
+                    : $"Candidate controls staged: {liveLogitBiases.Count} bias(es), {liveSuppressedTokens.Count} suppressed for the next committed token.";
+            }
+            else
+            {
+                LiveTokenControlsStatus = hadTokenControls && !hadPersistentTokenControls
+                    ? "Candidate controls applied and cleared after the last commit."
+                    : "No candidate token controls staged.";
+                liveLogitBiases.Clear();
+                liveSuppressedTokens.Clear();
+            }
+
+            LiveLayerTraceRows.Clear();
+            if (snapshot.LastTrace is { } trace)
+            {
+                int traceLayers = Math.Min(trace.ResidualAfterAttention.Count, trace.ResidualAfterMlp.Count);
+                for (int layer = 0; layer < traceLayers; layer++)
+                {
+                    LiveLayerTraceRows.Add(new LiveLayerTraceRow(
+                        layer,
+                        trace.ResidualAfterAttention[layer],
+                        trace.ResidualAfterMlp[layer]));
+                }
+            }
+            RebuildLiveHeadTraceRows();
+            UpdateLiveTraceStatus();
+            RebuildLiveReasoningProjection(snapshot);
+            ApplyFilters();
+            RaiseLiveCommandStates();
+        }
+
+        private static string DescribeLiveBranch(LiveReasoningBranchDto branch)
+        {
+            var builder = new StringBuilder();
+            builder.Append("Branch ").Append(branch.Id);
+            if (branch.ParentBranchId is int parentId)
+            {
+                builder.Append(" (fork of ").Append(parentId).Append(')');
+            }
+            if (branch.IsActive) builder.Append(" [active]");
+            builder.Append(" — ").Append(branch.GeneratedTokens.Count).Append(" tok");
+            if (branch.IsCompleted) builder.Append(", completed: ").Append(branch.StopReason ?? "done");
+            return builder.ToString();
+        }
+
+        private void RebuildLiveHeadTraceRows()
+        {
+            LiveHeadTraceRows.Clear();
+            if (liveSnapshot is not { } snapshot || snapshot.LastTrace is not { } trace) return;
+            int heads = snapshot.HeadCount;
+            if (heads <= 0) return;
+            int layer = Math.Clamp(selectedLiveLayer, 0, Math.Max(0, snapshot.LayerCount - 1));
+            int baseIndex = layer * heads;
+            for (int head = 0; head < heads; head++)
+            {
+                int index = baseIndex + head;
+                double before = index < trace.HeadNormsBeforeGates.Count ? trace.HeadNormsBeforeGates[index] : 0.0;
+                double after = index < trace.HeadNormsAfterGates.Count ? trace.HeadNormsAfterGates[index] : 0.0;
+                double entropy = 0.0;
+                string attended = string.Empty;
+                if (trace.AttentionCapture is { } capture && capture.Layer == layer && head < capture.Heads.Count)
+                {
+                    LiveHeadAttentionDto headCapture = capture.Heads[head];
+                    entropy = headCapture.Entropy;
+                    attended = DescribeAttendedTokens(snapshot, headCapture);
+                }
+                LiveHeadTraceRows.Add(new LiveHeadTraceRow(head, before, after, entropy, attended));
+            }
+        }
+
+        private void UpdateLiveTraceStatus()
+        {
+            if (liveSnapshot is not { } snapshot || snapshot.LastTrace is not { } trace)
+            {
+                LiveTraceStatus = "No step trace captured yet.";
+                return;
+            }
+            string captureText = trace.AttentionCapture is { } capture
+                ? $"attention weights captured at layer {capture.Layer}"
+                : "norms only (no attention capture)";
+            LiveTraceStatus =
+                $"Last forward on branch {snapshot.ActiveBranch.Id}: {captureText}. Head rows show layer {selectedLiveLayer}.";
+        }
+
+        private static string DescribeAttendedTokens(LiveReasoningSnapshotDto snapshot, LiveHeadAttentionDto headCapture)
+        {
+            if (headCapture.TopPositions.Count == 0) return string.Empty;
+            var parts = new List<string>(headCapture.TopPositions.Count);
+            foreach (LiveAttentionHitDto hit in headCapture.TopPositions)
+            {
+                string tokenText = string.Empty;
+                if (hit.Position >= 0 && hit.Position < snapshot.PromptTokenCount)
+                {
+                    if (hit.Position < snapshot.PromptTokenPieces.Count)
+                    {
+                        tokenText = snapshot.PromptTokenPieces[hit.Position].DisplayText;
+                    }
+                }
+                else
+                {
+                    int generatedIndex = hit.Position - snapshot.PromptTokenCount;
+                    if (generatedIndex >= 0 && generatedIndex < snapshot.ActiveBranch.GeneratedTokens.Count)
+                    {
+                        tokenText = snapshot.ActiveBranch.GeneratedTokens[generatedIndex].DisplayText;
+                    }
+                }
+                if (tokenText.Length == 0) tokenText = $"pos {hit.Position}";
+                parts.Add($"{tokenText}:{hit.Weight:F2}");
+            }
+            return string.Join(", ", parts);
+        }
+
+        private void ApplyLiveStepResult(LiveStepResultDto result, string actionText)
+        {
+            ApplyLiveSnapshot(result.Snapshot);
+            if (result.IsCompleted)
+            {
+                LiveReasoningStatus =
+                    $"{actionText} Branch completed ({result.StopReason ?? "completed"}) after {result.Snapshot.ActiveBranch.GeneratedTokens.Count:N0} generated token(s).";
+            }
+            else
+            {
+                int candidateCount = result.Snapshot.Distribution?.TopCandidates.Count ?? 0;
+                LiveReasoningStatus =
+                    $"{actionText} {result.Snapshot.ActiveBranch.GeneratedTokens.Count:N0} generated token(s); {candidateCount:N0} next candidate(s) shown.";
+            }
+            StatusMessage = LiveReasoningStatus;
+        }
+
+        private static bool TryParseFiniteDouble(string? text, out double value)
+        {
+            value = 0.0;
+            return double.TryParse(text?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+                   double.IsFinite(value);
+        }
+
+        private async Task StageLiveInterventionAsync(CancellationToken cancellationToken)
+        {
+            if (!HasLiveReasoningSession)
+            {
+                LiveInterventionStatus = "Start a live session first.";
+                StatusMessage = LiveInterventionStatus;
+                return;
+            }
+            if (!TryBuildLiveIntervention(out LiveReasoningInterventionDto? intervention, out string error))
+            {
+                LiveInterventionStatus = error;
+                StatusMessage = error;
+                return;
+            }
+            IsLiveReasoningBusy = true;
+            try
+            {
+                LiveReasoningSnapshotDto snapshot = await engineService.ConfigureLiveReasoningInterventionAsync(
+                    intervention, LiveInterventionPersistent, cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    ApplyLiveSnapshot(snapshot, preserveCandidateSelection: true);
+                    LiveInterventionStatus = snapshot.IsInterventionPersistent
+                        ? $"Intervention staged persistently for layer {SelectedLiveLayer}; it remains active until cleared."
+                        : $"Intervention staged for the next forward at layer {SelectedLiveLayer}; it is consumed after that step.";
+                    StatusMessage = LiveInterventionStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveInterventionStatus = "Staging intervention cancelled.";
+                StatusMessage = LiveInterventionStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveInterventionStatus = $"Staging intervention failed: {ex.Message}";
+                    StatusMessage = LiveInterventionStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private bool TryBuildLiveIntervention(out LiveReasoningInterventionDto? intervention, out string error)
+        {
+            intervention = null;
+            error = string.Empty;
+            int layer = SelectedLiveLayer;
+            if (layer < 0 || (liveSnapshot is { LayerCount: > 0 } snapshot && layer >= snapshot.LayerCount))
+            {
+                error = "Selected intervention layer is outside the loaded model.";
+                return false;
+            }
+            if (!TryParseFiniteDouble(LiveAttentionScaleText, out double attentionScale) || attentionScale < 0.0)
+            {
+                error = "Attention scale must be a finite number >= 0.";
+                return false;
+            }
+            if (!TryParseFiniteDouble(LiveMlpScaleText, out double mlpScale) || mlpScale < 0.0)
+            {
+                error = "MLP scale must be a finite number >= 0.";
+                return false;
+            }
+            var headGates = new List<double>(LiveHeadGateRows.Count);
+            foreach (LiveHeadGateRow row in LiveHeadGateRows)
+            {
+                if (!TryParseFiniteDouble(row.GateText, out double gate) || gate < 0.0)
+                {
+                    error = $"Head {row.Head} gate must be a finite number >= 0.";
+                    return false;
+                }
+                headGates.Add(gate);
+            }
+            if (!TryParseFiniteDouble(LiveResidualStrengthText, out double residualStrength))
+            {
+                error = "Residual strength must be a finite number.";
+                return false;
+            }
+            int? residualTokenId = null;
+            if (residualStrength != 0.0)
+            {
+                if (!int.TryParse(LiveResidualTokenText?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture,
+                        out int parsedTokenId) || parsedTokenId < 0)
+                {
+                    error = "Residual token id must be a non-negative integer when residual strength is non-zero.";
+                    return false;
+                }
+                if (liveSnapshot is { VocabSize: > 0 } vocabulary && parsedTokenId >= vocabulary.VocabSize)
+                {
+                    error = $"Residual token id {parsedTokenId} is outside the loaded vocabulary.";
+                    return false;
+                }
+                residualTokenId = parsedTokenId;
+            }
+            string site = string.Equals(SelectedLiveResidualSite, "PostMlp", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(SelectedLiveResidualSite, "Post-MLP", StringComparison.OrdinalIgnoreCase)
+                ? "PostMlp"
+                : "PostAttention";
+            intervention = new LiveReasoningInterventionDto(
+                layer,
+                attentionScale,
+                mlpScale,
+                headGates,
+                residualStrength,
+                site,
+                residualTokenId);
+            return true;
+        }
+
+        private async Task ClearLiveInterventionAsync(CancellationToken cancellationToken)
+        {
+            if (!HasLiveReasoningSession) return;
+            IsLiveReasoningBusy = true;
+            try
+            {
+                LiveReasoningSnapshotDto snapshot = await engineService.ConfigureLiveReasoningInterventionAsync(
+                    null, false, cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    ApplyLiveSnapshot(snapshot, preserveCandidateSelection: true);
+                    LiveInterventionStatus = "Intervention cleared.";
+                    StatusMessage = LiveInterventionStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveInterventionStatus = "Clearing intervention cancelled.";
+                StatusMessage = LiveInterventionStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveInterventionStatus = $"Clearing intervention failed: {ex.Message}";
+                    StatusMessage = LiveInterventionStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private void ResetLiveHeadGates()
+        {
+            foreach (LiveHeadGateRow row in LiveHeadGateRows)
+            {
+                row.GateText = "1";
+            }
+        }
+
+        private async Task BiasSelectedCandidateUpAsync(CancellationToken cancellationToken) =>
+            await ApplySelectedCandidateBiasAsync(positive: true, cancellationToken);
+
+        private async Task BiasSelectedCandidateDownAsync(CancellationToken cancellationToken) =>
+            await ApplySelectedCandidateBiasAsync(positive: false, cancellationToken);
+
+        private async Task ApplySelectedCandidateBiasAsync(bool positive, CancellationToken cancellationToken)
+        {
+            LiveReasoningCandidateRow? candidate = SelectedLiveCandidate;
+            if (candidate is null)
+            {
+                LiveTokenControlsStatus = "Select a next-token candidate first.";
+                StatusMessage = LiveTokenControlsStatus;
+                return;
+            }
+            if (!TryParseFiniteDouble(LiveTokenBiasDeltaText, out double delta) || delta < 0.0)
+            {
+                LiveTokenControlsStatus = "Bias delta must be a finite number >= 0.";
+                StatusMessage = LiveTokenControlsStatus;
+                return;
+            }
+            Dictionary<int, double> previousBiases = new(liveLogitBiases);
+            HashSet<int> previousSuppressed = new(liveSuppressedTokens);
+            double signedDelta = positive ? delta : -delta;
+            liveLogitBiases.TryGetValue(candidate.TokenId, out double currentBias);
+            liveLogitBiases[candidate.TokenId] = currentBias + signedDelta;
+            bool succeeded = await PushLiveTokenControlsAsync(
+                $"Bias {(positive ? "+" : "-")}{delta:G} on token {candidate.TokenId} ({candidate.DisplayText}).",
+                preserveSelection: true,
+                cancellationToken);
+            if (!succeeded) RestoreTokenControlMaps(previousBiases, previousSuppressed);
+        }
+
+        private async Task SuppressSelectedCandidateAsync(CancellationToken cancellationToken)
+        {
+            LiveReasoningCandidateRow? candidate = SelectedLiveCandidate;
+            if (candidate is null)
+            {
+                LiveTokenControlsStatus = "Select a next-token candidate first.";
+                StatusMessage = LiveTokenControlsStatus;
+                return;
+            }
+            Dictionary<int, double> previousBiases = new(liveLogitBiases);
+            HashSet<int> previousSuppressed = new(liveSuppressedTokens);
+            liveSuppressedTokens.Add(candidate.TokenId);
+            liveLogitBiases.Remove(candidate.TokenId);
+            bool succeeded = await PushLiveTokenControlsAsync(
+                $"Suppressed token {candidate.TokenId} ({candidate.DisplayText}).",
+                preserveSelection: true,
+                cancellationToken);
+            if (!succeeded) RestoreTokenControlMaps(previousBiases, previousSuppressed);
+        }
+
+        private async Task ClearLiveTokenControlsAsync(CancellationToken cancellationToken)
+        {
+            if (!HasLiveReasoningSession) return;
+            IsLiveReasoningBusy = true;
+            try
+            {
+                LiveReasoningSnapshotDto snapshot = await engineService.ConfigureLiveReasoningTokenControlsAsync(
+                    null, false, cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    liveLogitBiases.Clear();
+                    liveSuppressedTokens.Clear();
+                    ApplyLiveSnapshot(snapshot, preserveCandidateSelection: true);
+                    LiveTokenControlsStatus = "Candidate token controls cleared.";
+                    StatusMessage = LiveTokenControlsStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveTokenControlsStatus = "Clearing candidate controls cancelled.";
+                StatusMessage = LiveTokenControlsStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveTokenControlsStatus = $"Clearing candidate controls failed: {ex.Message}";
+                    StatusMessage = LiveTokenControlsStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private async Task<bool> PushLiveTokenControlsAsync(
+            string actionText,
+            bool preserveSelection,
+            CancellationToken cancellationToken)
+        {
+            IsLiveReasoningBusy = true;
+            try
+            {
+                var controls = liveLogitBiases.Count == 0 && liveSuppressedTokens.Count == 0
+                    ? null
+                    : new LiveReasoningTokenControlsDto(
+                        liveLogitBiases.Count == 0 ? null : new Dictionary<int, double>(liveLogitBiases),
+                        liveSuppressedTokens.Count == 0 ? null : liveSuppressedTokens.ToArray());
+                LiveReasoningSnapshotDto snapshot = await engineService.ConfigureLiveReasoningTokenControlsAsync(
+                    controls, LiveTokenControlsPersistent, cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    ApplyLiveSnapshot(snapshot, preserveSelection);
+                    LiveTokenControlsStatus = snapshot.HasTokenControls
+                        ? $"{actionText} {(snapshot.IsTokenControlsPersistent ? "Controls are persistent until cleared." : "Controls apply to the next committed token.")} " +
+                          $"{liveLogitBiases.Count} bias(es), {liveSuppressedTokens.Count} suppressed."
+                        : "No candidate token controls staged.";
+                    StatusMessage = LiveTokenControlsStatus;
+                });
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                LiveTokenControlsStatus = "Candidate control update cancelled.";
+                StatusMessage = LiveTokenControlsStatus;
+                return false;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveTokenControlsStatus = $"Candidate control update failed: {ex.Message}";
+                    StatusMessage = LiveTokenControlsStatus;
+                });
+                return false;
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private void RestoreTokenControlMaps(Dictionary<int, double> biases, HashSet<int> suppressed)
+        {
+            liveLogitBiases.Clear();
+            foreach (KeyValuePair<int, double> pair in biases) liveLogitBiases[pair.Key] = pair.Value;
+            liveSuppressedTokens.Clear();
+            foreach (int tokenId in suppressed) liveSuppressedTokens.Add(tokenId);
+        }
+
+        private async Task PreviewSelectedCandidateAsync(CancellationToken cancellationToken)
+        {
+            LiveReasoningCandidateRow? candidate = SelectedLiveCandidate;
+            if (candidate is null || liveSnapshot is null)
+            {
+                LiveReasoningStatus = "Select a next-token candidate first.";
+                StatusMessage = LiveReasoningStatus;
+                return;
+            }
+            if (HasPreviewBranch)
+            {
+                LiveReasoningStatus = "Adopt or discard the current preview branch before starting another preview.";
+                StatusMessage = LiveReasoningStatus;
+                return;
+            }
+            IsLiveReasoningBusy = true;
+            try
+            {
+                await EnsureLiveTraceLayerAsync(cancellationToken);
+                int parentId = liveSnapshot.ActiveBranch.Id;
+                LiveReasoningSnapshotDto forkSnapshot = await engineService.ForkLiveReasoningBranchAsync(
+                    activate: true, cancellationToken);
+                int previewId = forkSnapshot.ActiveBranch.Id;
+                try
+                {
+                    LiveStepResultDto result = await engineService.CommitLiveReasoningTokenAsync(
+                        candidate.TokenId, cancellationToken);
+                    await dispatcherService.InvokeAsync(() =>
+                    {
+                        SetPreviewTracking(previewId, parentId);
+                        ApplyLiveStepResult(
+                            result,
+                            $"Previewing {result.ChosenDisplayText} (id {result.ChosenTokenId}) on branch {previewId}.");
+                        LiveReasoningStatus =
+                            $"Preview branch {previewId} (parent branch {parentId}): {LiveReasoningStatus}";
+                        StatusMessage = LiveReasoningStatus;
+                    });
+                }
+                catch
+                {
+                    try
+                    {
+                        LiveReasoningSnapshotDto restored = await engineService.ActivateLiveReasoningBranchAsync(
+                            parentId, CancellationToken.None);
+                        if (restored.Branches.Any(branch => branch.Id == previewId && !branch.IsActive))
+                        {
+                            restored = await engineService.DiscardLiveReasoningBranchAsync(previewId, CancellationToken.None);
+                        }
+                        await dispatcherService.InvokeAsync(() => ApplyLiveSnapshot(restored));
+                    }
+                    catch
+                    {
+                        // Rollback is best-effort; the original error is reported below.
+                    }
+                    throw;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                LiveReasoningStatus = "Preview cancelled.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveReasoningStatus = $"Preview failed: {ex.Message}";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private void AdoptPreviewBranch()
+        {
+            if (!HasPreviewBranch) return;
+            int adoptedId = previewBranchId!.Value;
+            SetPreviewTracking(null, null);
+            LiveReasoningStatus = $"Adopted preview branch {adoptedId}. Other live branches remain selectable.";
+            StatusMessage = LiveReasoningStatus;
+            if (liveSnapshot is not null)
+            {
+                RebuildLiveReasoningProjection(liveSnapshot);
+                ApplyFilters();
+            }
+            RaiseLiveCommandStates();
+        }
+
+        private async Task DiscardPreviewBranchAsync(CancellationToken cancellationToken)
+        {
+            if (!HasPreviewBranch || liveSnapshot is null) return;
+            int previewId = previewBranchId!.Value;
+            int? parentId = previewParentBranchId;
+            IsLiveReasoningBusy = true;
+            try
+            {
+                LiveReasoningSnapshotDto snapshot = liveSnapshot;
+                bool parentAvailable = parentId is int pid && snapshot.Branches.Any(branch => branch.Id == pid);
+                if (parentAvailable)
+                {
+                    snapshot = await engineService.ActivateLiveReasoningBranchAsync(parentId!.Value, cancellationToken);
+                }
+                bool previewIsActive = snapshot.Branches.Any(branch => branch.Id == previewId && branch.IsActive);
+                if (!previewIsActive && snapshot.Branches.Any(branch => branch.Id == previewId))
+                {
+                    snapshot = await engineService.DiscardLiveReasoningBranchAsync(previewId, cancellationToken);
+                }
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    SetPreviewTracking(null, null);
+                    ApplyLiveSnapshot(snapshot);
+                    int activeId = snapshot.ActiveBranch.Id;
+                    LiveReasoningStatus = parentAvailable
+                        ? $"Discarded preview branch {previewId}; returned to branch {activeId}."
+                        : $"Parent branch is gone; preview branch {previewId} remains active and is no longer marked as a preview.";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveReasoningStatus = "Discarding preview cancelled.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveReasoningStatus = $"Discarding preview failed: {ex.Message}";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private async Task ForkActiveBranchAsync(CancellationToken cancellationToken)
+        {
+            if (!HasLiveReasoningSession) return;
+            IsLiveReasoningBusy = true;
+            try
+            {
+                await EnsureLiveTraceLayerAsync(cancellationToken);
+                int parentId = liveSnapshot?.ActiveBranch.Id ?? -1;
+                LiveReasoningSnapshotDto snapshot = await engineService.ForkLiveReasoningBranchAsync(
+                    activate: true, cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    SetPreviewTracking(null, null);
+                    ApplyLiveSnapshot(snapshot);
+                    LiveReasoningStatus =
+                        $"Forked branch {parentId} into new active branch {snapshot.ActiveBranch.Id}.";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveReasoningStatus = "Fork cancelled.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveReasoningStatus = $"Fork failed: {ex.Message}";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private async Task ActivateSelectedLiveBranchAsync(CancellationToken cancellationToken)
+        {
+            LiveReasoningBranchItem? branch = SelectedLiveBranch;
+            if (branch is null || branch.IsActive) return;
+            IsLiveReasoningBusy = true;
+            try
+            {
+                await EnsureLiveTraceLayerAsync(cancellationToken);
+                LiveReasoningSnapshotDto snapshot = await engineService.ActivateLiveReasoningBranchAsync(
+                    branch.Id, cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    if (previewBranchId != branch.Id) SetPreviewTracking(null, null);
+                    ApplyLiveSnapshot(snapshot);
+                    LiveReasoningStatus = $"Activated live branch {snapshot.ActiveBranch.Id}.";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveReasoningStatus = "Branch activation cancelled.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveReasoningStatus = $"Activating branch failed: {ex.Message}";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private async Task DiscardSelectedLiveBranchAsync(CancellationToken cancellationToken)
+        {
+            LiveReasoningBranchItem? branch = SelectedLiveBranch;
+            if (branch is null || branch.IsActive) return;
+            IsLiveReasoningBusy = true;
+            try
+            {
+                LiveReasoningSnapshotDto snapshot = await engineService.DiscardLiveReasoningBranchAsync(
+                    branch.Id, cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    ApplyLiveSnapshot(snapshot);
+                    LiveReasoningStatus =
+                        $"Discarded live branch {branch.Id}. Active branch is {snapshot.ActiveBranch.Id}.";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveReasoningStatus = "Discarding branch cancelled.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveReasoningStatus = $"Discarding branch failed: {ex.Message}";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private void SetPreviewTracking(int? previewId, int? parentId)
+        {
+            previewBranchId = previewId;
+            previewParentBranchId = parentId;
+            OnPropertyChanged(nameof(HasPreviewBranch));
+            OnPropertyChanged(nameof(PreviewBranchId));
+            OnPropertyChanged(nameof(PreviewParentBranchId));
+            LivePreviewSummary = previewId is int pid
+                ? $"Preview branch {pid} (parent branch {parentId}) is active. Adopt to keep it or discard to return to branch {parentId}."
+                : "No unadopted preview branch.";
+            RaiseLiveCommandStates();
+        }
+
+        private void RebuildLiveReasoningProjection(LiveReasoningSnapshotDto snapshot)
+        {
+            liveNodes.Clear();
+            liveLinks.Clear();
+            LiveReasoningBranchDto branch = snapshot.ActiveBranch;
+            int branchId = branch.Id;
+            int historyCount = branch.GeneratedTokens.Count;
+            bool isPreviewActive = previewBranchId == branchId;
+            const double HistorySpacing = 2.4;
+            Guid? currentId = null;
+            string currentLabel = string.Empty;
+            for (int index = 0; index < historyCount; index++)
+            {
+                LiveTokenPieceDto piece = branch.GeneratedTokens[index];
+                bool isCurrent = index == historyCount - 1;
+                double x = -(historyCount - 1 - index) * HistorySpacing;
+                double y = index % 2 == 0 ? 0.0 : 0.35 * ((index % 3) - 1);
+                Guid nodeId = VirtualId($"live:{branchId}:history:{index}:{piece.TokenId}");
+                string summary = isCurrent
+                    ? $"{(isPreviewActive ? "Preview branch" : "Active branch")} {branchId} | current token | id {piece.TokenId} | decoded '{EscapeForSummary(piece.DecodedText)}' | continuation position {index + 1} | {historyCount} generated token(s)."
+                    : $"Branch {branchId} | committed token {index + 1} | id {piece.TokenId} | decoded '{EscapeForSummary(piece.DecodedText)}' | {historyCount} generated token(s).";
+                byte currentRed = isPreviewActive ? (byte)90 : (byte)255;
+                byte currentGreen = isPreviewActive ? (byte)220 : (byte)210;
+                byte currentBlue = isPreviewActive ? (byte)255 : (byte)90;
+                byte historyRed = isPreviewActive ? (byte)95 : (byte)130;
+                byte historyGreen = isPreviewActive ? (byte)170 : (byte)160;
+                byte historyBlue = isPreviewActive ? (byte)195 : (byte)215;
+                liveNodes.Add(CreateLiveTokenNode(
+                    nodeId,
+                    piece.DisplayText,
+                    isCurrent ? "LiveCurrentToken" : "LiveHistoryToken",
+                    x,
+                    y,
+                    0.0,
+                    isCurrent ? 2.4 : 1.25,
+                    isCurrent ? currentRed : historyRed,
+                    isCurrent ? currentGreen : historyGreen,
+                    isCurrent ? currentBlue : historyBlue,
+                    isCurrent ? 1.0 : 0.45,
+                    summary,
+                    piece.TokenId));
+                if (index > 0)
+                {
+                    LiveTokenPieceDto previous = branch.GeneratedTokens[index - 1];
+                    Guid previousId = VirtualId($"live:{branchId}:history:{index - 1}:{previous.TokenId}");
+                    liveLinks.Add(CreateLiveLink(
+                        previousId,
+                        nodeId,
+                        "LiveHistory",
+                        1.0,
+                        $"live-link:{branchId}:history:{index}",
+                        previous.DisplayText,
+                        piece.DisplayText,
+                        "committed"));
+                }
+                if (isCurrent)
+                {
+                    currentId = nodeId;
+                    currentLabel = piece.DisplayText;
+                }
+            }
+
+            if (currentId is null)
+            {
+                LiveTokenPieceDto? promptTail = snapshot.PromptTailToken;
+                Guid promptNodeId = VirtualId($"live:{branchId}:prompt:{promptTail?.TokenId ?? -1}");
+                string label = promptTail is not null ? $"prompt {promptTail.DisplayText}" : "prompt";
+                string summary = promptTail is not null
+                    ? $"Branch {branchId} prompt anchor | last prompt token id {promptTail.TokenId} | decoded '{EscapeForSummary(promptTail.DecodedText)}' | {snapshot.PromptTokenCount:N0} prompt token(s)."
+                    : $"Branch {branchId} prompt anchor | {snapshot.PromptTokenCount:N0} prompt token(s).";
+                liveNodes.Add(CreateLiveTokenNode(
+                    promptNodeId,
+                    label,
+                    "LivePromptToken",
+                    0.0,
+                    0.0,
+                    0.0,
+                    2.0,
+                    170,
+                    185,
+                    220,
+                    0.55,
+                    summary,
+                    promptTail?.TokenId));
+                currentId = promptNodeId;
+                currentLabel = label;
+            }
+
+            LiveDistributionDto? distribution = snapshot.Distribution;
+            if (distribution is not null)
+            {
+                IReadOnlyList<LiveTokenCandidateDto> candidates = distribution.TopCandidates;
+                double maxProbability = candidates.Count == 0 ? 0.0 : candidates.Max(candidate => candidate.SamplingProbability);
+                if (maxProbability <= 0.0) maxProbability = 1.0;
+                int count = candidates.Count;
+                double ringRadius = 3.0 + 0.35 * Math.Min(4, Math.Max(0, count - 4));
+                for (int index = 0; index < count; index++)
+                {
+                    LiveTokenCandidateDto candidate = candidates[index];
+                    double normalized = Math.Clamp(candidate.SamplingProbability / maxProbability, 0.0, 1.0);
+                    double angle = count == 1 ? 0.0 : (2.0 * Math.PI * index) / count;
+                    double x = 3.8 + 0.35 * Math.Cos(angle * 2.0);
+                    double y = Math.Sin(angle) * ringRadius;
+                    double z = Math.Cos(angle) * ringRadius;
+                    Guid candidateId = VirtualId(
+                        $"live:{branchId}:{branch.GeneratedTokens.Count}:candidate:{candidate.Rank}:{candidate.TokenId}");
+                    byte red = (byte)Math.Clamp(70 + (int)(100.0 * (1.0 - normalized)), 0, 255);
+                    byte green = (byte)Math.Clamp(150 + (int)(105.0 * normalized), 0, 255);
+                    byte blue = (byte)Math.Clamp(230 - (int)(50.0 * normalized), 0, 255);
+                    string summary =
+                        $"Next-token candidate rank {candidate.Rank + 1} | branch {branchId} step {branch.GeneratedTokens.Count} | token id {candidate.TokenId} | decoded '{EscapeForSummary(candidate.DecodedText)}' | " +
+                        $"logit {candidate.Logit:F4} | raw p {candidate.RawProbability:P3} | sampling p {candidate.SamplingProbability:P3}" +
+                        (candidate.IncludedInSampling ? " | inside top-p" : " | outside top-p");
+                    liveNodes.Add(CreateLiveTokenNode(
+                        candidateId,
+                        candidate.DisplayText,
+                        "LiveNextToken",
+                        x,
+                        y,
+                        z,
+                        0.75 + 2.0 * normalized,
+                        red,
+                        green,
+                        blue,
+                        candidate.SamplingProbability,
+                        summary,
+                        candidate.TokenId));
+                    liveLinks.Add(CreateLiveLink(
+                        currentId.Value,
+                        candidateId,
+                        "LiveNextToken",
+                        Math.Clamp(candidate.SamplingProbability, 0.0, 1.0),
+                        $"live-link:{branchId}:{branch.GeneratedTokens.Count}:candidate:{candidate.Rank}:{candidate.TokenId}",
+                        currentLabel,
+                        candidate.DisplayText,
+                        $"p={candidate.SamplingProbability:P2}"));
+                }
+                if (distribution.TailSamplingProbability > 1e-6)
+                {
+                    Guid tailId = VirtualId($"live:{branchId}:{branch.GeneratedTokens.Count}:tail");
+                    string tailLabel = $"tail {distribution.TailSamplingProbability:P1}";
+                    string summary =
+                        $"Remaining sampling mass across {Math.Max(0, distribution.VocabSize - candidates.Count):N0} tokens outside the top-{candidates.Count:N0} | " +
+                        $"tail sampling p {distribution.TailSamplingProbability:P3}.";
+                    liveNodes.Add(CreateLiveTokenNode(
+                        tailId,
+                        tailLabel,
+                        "LiveTailMass",
+                        6.2,
+                        0.0,
+                        0.0,
+                        0.8 + 1.5 * distribution.TailSamplingProbability,
+                        120,
+                        125,
+                        140,
+                        distribution.TailSamplingProbability,
+                        summary,
+                        null));
+                    liveLinks.Add(CreateLiveLink(
+                        currentId.Value,
+                        tailId,
+                        "LiveTailMass",
+                        Math.Clamp(distribution.TailSamplingProbability, 0.0, 1.0),
+                        $"live-link:{branchId}:{branch.GeneratedTokens.Count}:tail",
+                        currentLabel,
+                        tailLabel,
+                        $"tail={distribution.TailSamplingProbability:P2}"));
+                }
+            }
+            int lane = 1;
+            foreach (LiveReasoningBranchDto inactive in snapshot.Branches
+                         .Where(candidateBranch => !candidateBranch.IsActive)
+                         .OrderBy(candidateBranch => candidateBranch.Id)
+                         .Take(MaximumLiveBranchLanes))
+            {
+                RenderInactiveLiveBranchLane(inactive, lane);
+                lane++;
+            }
+        }
+
+        private void RenderInactiveLiveBranchLane(LiveReasoningBranchDto branch, int lane)
+        {
+            int branchId = branch.Id;
+            int historyCount = branch.GeneratedTokens.Count;
+            double laneZ = -4.5 * lane;
+            byte red = (byte)Math.Clamp(115 + lane * 15, 0, 255);
+            byte green = (byte)Math.Clamp(135 + lane * 10, 0, 255);
+            byte blue = 205;
+            string laneTag = branch.ParentBranchId is int parentId ? $"fork of branch {parentId}" : "root";
+            if (historyCount == 0)
+            {
+                Guid promptId = VirtualId($"live-lane:{branchId}:prompt");
+                liveNodes.Add(CreateLiveTokenNode(
+                    promptId,
+                    $"branch {branchId} prompt",
+                    "LiveBranchPromptToken",
+                    0.0,
+                    0.0,
+                    laneZ,
+                    1.3,
+                    red,
+                    green,
+                    blue,
+                    0.25,
+                    $"Inactive branch {branchId} ({laneTag}) prompt anchor | {historyCount} generated token(s).",
+                    null));
+                return;
+            }
+            for (int index = 0; index < historyCount; index++)
+            {
+                LiveTokenPieceDto piece = branch.GeneratedTokens[index];
+                double x = -(historyCount - 1 - index) * 2.4;
+                double y = index % 2 == 0 ? 0.0 : 0.2 * ((index % 3) - 1);
+                Guid nodeId = VirtualId($"live-lane:{branchId}:history:{index}:{piece.TokenId}");
+                string summary =
+                    $"Inactive branch {branchId} ({laneTag}) | token {index + 1} | id {piece.TokenId} | decoded '{EscapeForSummary(piece.DecodedText)}' | {historyCount} generated token(s).";
+                liveNodes.Add(CreateLiveTokenNode(
+                    nodeId,
+                    piece.DisplayText,
+                    "LiveBranchToken",
+                    x,
+                    y,
+                    laneZ,
+                    1.0,
+                    red,
+                    green,
+                    blue,
+                    0.35,
+                    summary,
+                    piece.TokenId));
+                if (index > 0)
+                {
+                    LiveTokenPieceDto previous = branch.GeneratedTokens[index - 1];
+                    Guid previousId = VirtualId($"live-lane:{branchId}:history:{index - 1}:{previous.TokenId}");
+                    liveLinks.Add(CreateLiveLink(
+                        previousId,
+                        nodeId,
+                        "LiveBranchHistory",
+                        1.0,
+                        $"live-lane-link:{branchId}:history:{index}",
+                        previous.DisplayText,
+                        piece.DisplayText,
+                        $"branch {branchId}"));
+                }
+            }
+        }
+
+        private static VisualizerNodeDto CreateLiveTokenNode(
+            Guid id,
+            string label,
+            string targetKind,
+            double x,
+            double y,
+            double z,
+            double size,
+            byte red,
+            byte green,
+            byte blue,
+            double weight,
+            string summary,
+            int? modelTokenId) =>
+            new VisualizerNodeDto(
+                id,
+                label,
+                targetKind,
+                x,
+                y,
+                z,
+                size,
+                1.0,
+                red,
+                green,
+                blue,
+                TargetId: Guid.Empty,
+                IsTrusted: true,
+                Class: "LiveReasoning",
+                Weight: Math.Clamp(weight, 0.0, 1.0),
+                Summary: summary,
+                LayoutBucketKey: "LiveReasoning",
+                PartOfSpeech: "LiveToken",
+                IsVirtual: true,
+                ModelTokenId: modelTokenId);
+
+        private static VisualizerLinkDto CreateLiveLink(
+            Guid sourceId,
+            Guid targetId,
+            string relationType,
+            double confidence,
+            string key,
+            string sourceLabel,
+            string targetLabel,
+            string? label) =>
+            new VisualizerLinkDto(
+                sourceId,
+                targetId,
+                relationType,
+                confidence,
+                VirtualId(key),
+                sourceLabel,
+                targetLabel,
+                label,
+                "LiveReasoning",
+                "LiveStepSession",
+                IsVisualOnly: true);
+
+        private static string EscapeForSummary(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "<empty>";
+            var builder = new StringBuilder(text.Length);
+            foreach (char c in text)
+            {
+                switch (c)
+                {
+                    case '\n':
+                        builder.Append("\\n");
+                        break;
+                    case '\r':
+                        builder.Append("\\r");
+                        break;
+                    case '\t':
+                        builder.Append("\\t");
+                        break;
+                    default:
+                        if (char.IsControl(c)) builder.Append('?');
+                        else builder.Append(c);
+                        break;
+                }
+            }
+            return builder.ToString();
         }
 
         private void ResetFilters()

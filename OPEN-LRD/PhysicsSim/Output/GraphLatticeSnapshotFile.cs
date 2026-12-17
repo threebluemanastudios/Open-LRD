@@ -130,8 +130,11 @@ namespace OPEN_LRD.PhysicsSim.Output
                     int[] dominant = ReadInts(reader, nodeCount);
                     double[] edgeCosts = ReadDoubles(reader, edgeCount);
                     double[] edgeFluxes = ReadDoubles(reader, checked(edgeCount * dimension));
+                    double normSquared = 0.0;
+                    for (int i = 0; i < nodeStates.Length; i++) normSquared += nodeStates[i] * nodeStates[i];
                     GraphLatticeDiagnostics diagnostics = new GraphLatticeDiagnostics(tick, time, totalLoad, totalAbsoluteLoad,
-                        conservationError, peakSaturation, activeCount, overflowVolume, overflowRedistributed, overflowResidual);
+                        conservationError, peakSaturation, activeCount, overflowVolume, overflowRedistributed, overflowResidual,
+                        normSquared);
                     snapshots.Add(new GraphLatticeSnapshot(tick, time, seed, dimension, edgeCount, nodeStates, saturations,
                         dominant, edgeA, edgeB, edgeCosts, edgeFluxes, layoutDimension, layoutPositions, diagnostics));
                 }

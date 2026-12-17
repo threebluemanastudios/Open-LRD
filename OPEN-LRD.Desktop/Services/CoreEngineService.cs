@@ -39,6 +39,13 @@ namespace OPEN_LRD.Desktop.Services
         private ByteLevelTokenizer? loadedTokenizer;
         private string? loadedModelPath;
         private string? loadedAdapterPath;
+        private readonly object liveSessionSync = new();
+        private bool liveSessionActive;
+        private int activeInferenceUsers;
+        private int modelMaintenanceUsers;
+        private TokenStepSession? liveStepSession;
+        private ByteLevelTokenizer? liveSessionTokenizer;
+        private WeightModel? liveSessionWeightModel;
 
         /// <inheritdoc/>
         public event Action? StateChanged;
@@ -180,6 +187,64 @@ namespace OPEN_LRD.Desktop.Services
 
         /// <inheritdoc/>
         public IReadOnlyList<string> StoreWarnings => Core.StoreWarnings;
+
+        /// <inheritdoc/>
+        public bool HasActiveLiveReasoningSession
+        {
+            get
+            {
+                lock (modelSync)
+                {
+                    return liveSessionActive;
+                }
+            }
+        }
+
+        private void BeginModelInference()
+        {
+            lock (modelSync)
+            {
+                if (liveSessionActive)
+                {
+                    throw new InvalidOperationException(
+                        "Close the live reasoning session before running Direct Prompt or RC inference on the loaded model.");
+                }
+                if (modelMaintenanceUsers > 0)
+                {
+                    throw new InvalidOperationException("The loaded model is being loaded or reconfigured. Wait for that operation to finish.");
+                }
+                activeInferenceUsers++;
+            }
+        }
+
+        private void EndModelInference()
+        {
+            lock (modelSync)
+            {
+                activeInferenceUsers--;
+            }
+        }
+
+        private void BeginModelMaintenance(string operation)
+        {
+            lock (modelSync)
+            {
+                if (liveSessionActive || activeInferenceUsers > 0 || modelMaintenanceUsers > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"{operation} cannot run while the loaded model is in use. Wait for generation to finish or close the live reasoning session.");
+                }
+                modelMaintenanceUsers++;
+            }
+        }
+
+        private void EndModelMaintenance()
+        {
+            lock (modelSync)
+            {
+                modelMaintenanceUsers--;
+            }
+        }
 
         /// <inheritdoc/>
         public Task InitializeCoreAsync(
@@ -1372,6 +1437,9 @@ namespace OPEN_LRD.Desktop.Services
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                BeginModelMaintenance("Loading a model");
+                try
+                {
                 string cleanPath = a12FilePath?.Trim() ?? string.Empty;
                 if (!File.Exists(cleanPath))
                 {
@@ -1404,6 +1472,11 @@ namespace OPEN_LRD.Desktop.Services
                 }
                 NotifyStateChanged();
                 progress?.Report(new A12ModelLoadProgressDto(100, "Model loaded"));
+                }
+                finally
+                {
+                    EndModelMaintenance();
+                }
             }, cancellationToken);
         }
 
@@ -1551,15 +1624,23 @@ namespace OPEN_LRD.Desktop.Services
         /// <inheritdoc/>
         public void UnloadModelWeights()
         {
-            lock (modelSync)
+            BeginModelMaintenance("Unloading a model");
+            try
             {
-                loadedAdapterPath = null;
-                loadedModelPath = null;
-                loadedDecoder = null;
-                loadedTokenizer = null;
-                loadedWeightModel = null;
-                loadedModelWeightInspector = null;
-                loadedModelTokenWordIds = null;
+                lock (modelSync)
+                {
+                    loadedAdapterPath = null;
+                    loadedModelPath = null;
+                    loadedDecoder = null;
+                    loadedTokenizer = null;
+                    loadedWeightModel = null;
+                    loadedModelWeightInspector = null;
+                    loadedModelTokenWordIds = null;
+                }
+            }
+            finally
+            {
+                EndModelMaintenance();
             }
             NotifyStateChanged();
         }
@@ -1570,6 +1651,9 @@ namespace OPEN_LRD.Desktop.Services
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                BeginModelMaintenance("Attaching a LoRA adapter");
+                try
+                {
                 string cleanPath = loraFilePath?.Trim() ?? string.Empty;
                 lock (modelSync)
                 {
@@ -1584,19 +1668,32 @@ namespace OPEN_LRD.Desktop.Services
                     loadedModelWeightInspector = new ModelWeightInspector(loadedWeightModel, adapter);
                 }
                 NotifyStateChanged();
+                }
+                finally
+                {
+                    EndModelMaintenance();
+                }
             }, cancellationToken);
         }
 
         /// <inheritdoc/>
         public void DetachLoraAdapter()
         {
-            lock (modelSync)
+            BeginModelMaintenance("Detaching a LoRA adapter");
+            try
             {
-                loadedDecoder?.DetachAdapter();
-                loadedAdapterPath = null;
-                loadedModelWeightInspector = loadedWeightModel is null
-                    ? null
-                    : new ModelWeightInspector(loadedWeightModel);
+                lock (modelSync)
+                {
+                    loadedDecoder?.DetachAdapter();
+                    loadedAdapterPath = null;
+                    loadedModelWeightInspector = loadedWeightModel is null
+                        ? null
+                        : new ModelWeightInspector(loadedWeightModel);
+                }
+            }
+            finally
+            {
+                EndModelMaintenance();
             }
             NotifyStateChanged();
         }
@@ -1611,6 +1708,9 @@ namespace OPEN_LRD.Desktop.Services
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                BeginModelInference();
+                try
+                {
                 string trimmedProblem = NormalizePrompt(problemPrompt);
                 if (string.IsNullOrEmpty(trimmedProblem))
                 {
@@ -1824,6 +1924,11 @@ namespace OPEN_LRD.Desktop.Services
                     codingScope?.Dispose();
                     trustScope?.Dispose();
                 }
+                }
+                finally
+                {
+                    EndModelInference();
+                }
             }, cancellationToken);
         }
 
@@ -1837,6 +1942,9 @@ namespace OPEN_LRD.Desktop.Services
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                BeginModelInference();
+                try
+                {
                 string trimmedPrompt = NormalizePrompt(prompt);
                 if (string.IsNullOrEmpty(trimmedPrompt))
                 {
@@ -2020,7 +2128,572 @@ namespace OPEN_LRD.Desktop.Services
                         Array.Empty<CandidateDisplayRow>(),
                         blockedTurns);
                 }
+                }
+                finally
+                {
+                    EndModelInference();
+                }
             }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<LiveReasoningSnapshotDto> CreateLiveReasoningSessionAsync(
+            string prompt,
+            LiveReasoningOptionsDto options,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            if (string.IsNullOrWhiteSpace(prompt))
+            {
+                throw new ArgumentException("Prompt cannot be empty or whitespace.", nameof(prompt));
+            }
+            if (!double.IsFinite(options.Temperature) || options.Temperature < 0.0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(options), "Temperature must be finite and non-negative.");
+            }
+            if (!double.IsFinite(options.TopP) || options.TopP <= 0.0 || options.TopP > 1.0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(options), "TopP must be finite and in (0, 1].");
+            }
+            if (options.TopK < 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(options), "TopK must be at least 1.");
+            }
+            if (options.MaxBranches < 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(options), "MaxBranches must be at least 1.");
+            }
+
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!IsInitialized)
+                {
+                    throw new InvalidOperationException("Initialize Core before starting live reasoning.");
+                }
+                string trimmedPrompt = NormalizePrompt(prompt);
+                if (string.IsNullOrEmpty(trimmedPrompt))
+                {
+                    throw new ArgumentException("Prompt cannot be empty or whitespace.", nameof(prompt));
+                }
+                OutputGate gate = Core.RequireOutputGate();
+
+                lock (liveSessionSync)
+                {
+                    ByteLevelTokenizer tokenizer;
+                    OPEN_LRD.Reasoning.Inference.Decoder decoder;
+                    WeightModel weightModel;
+                    lock (modelSync)
+                    {
+                        if (liveSessionActive || activeInferenceUsers > 0 || modelMaintenanceUsers > 0)
+                        {
+                            throw new InvalidOperationException(
+                                "The loaded model is busy. Wait for the current operation to finish or close the live reasoning session.");
+                        }
+                        if (TestModelOverride is not null || loadedDecoder is null || loadedTokenizer is null || loadedWeightModel is null)
+                        {
+                            throw new InvalidOperationException("Load a .a12 weight file before starting live reasoning.");
+                        }
+                        liveSessionActive = true;
+                        tokenizer = loadedTokenizer;
+                        decoder = loadedDecoder;
+                        weightModel = loadedWeightModel;
+                    }
+
+                    try
+                    {
+                        string templatedPrompt = DirectPromptFormatter.ApplyTemplate(trimmedPrompt, options.PromptTemplateId);
+                        string formattedPrompt = DirectPromptFormatter.ApplyChatFraming(
+                            templatedPrompt,
+                            options.UseChatTemplate,
+                            DirectPromptFormatter.HasPhiSpecials(tokenizer.Specials),
+                            DirectPromptFormatter.HasChatMlSpecials(tokenizer.Specials));
+                        var stopTokens = new HashSet<int>();
+                        CollectStopTokens(tokenizer, weightModel.Vocab, stopTokens);
+                        var tokenOptions = new TokenStepOptions
+                        {
+                            Temperature = options.Temperature,
+                            TopP = options.TopP,
+                            TopK = options.TopK,
+                            Seed = options.Seed,
+                            StopTokens = stopTokens,
+                            GatePath = "visualizer-live",
+                            MaxBranches = options.MaxBranches,
+                            CaptureStepTrace = true,
+                            AttentionCaptureLayer = 0,
+                            AttentionCaptureTopK = 4,
+                        };
+                        var session = new TokenStepSession(decoder, tokenizer, formattedPrompt, gate, tokenOptions, cancellationToken);
+                        liveStepSession = session;
+                        liveSessionTokenizer = tokenizer;
+                        liveSessionWeightModel = weightModel;
+                        return BuildLiveSnapshot(session, tokenizer, weightModel);
+                    }
+                    catch
+                    {
+                        liveStepSession = null;
+                        liveSessionTokenizer = null;
+                        liveSessionWeightModel = null;
+                        lock (modelSync)
+                        {
+                            liveSessionActive = false;
+                        }
+                        throw;
+                    }
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<LiveStepResultDto> SampleLiveReasoningTokenAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (liveSessionSync)
+                {
+                    TokenStepSession session = liveStepSession
+                        ?? throw new InvalidOperationException("Start a live reasoning session first.");
+                    ByteLevelTokenizer tokenizer = liveSessionTokenizer!;
+                    WeightModel weightModel = liveSessionWeightModel!;
+                    TokenStepResult step = session.SampleAndCommit();
+                    LiveReasoningSnapshotDto snapshot = BuildLiveSnapshot(session, tokenizer, weightModel);
+                    return BuildLiveStepResult(step, tokenizer, snapshot);
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<LiveStepResultDto> CommitLiveReasoningTokenAsync(int tokenId, CancellationToken cancellationToken = default)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (liveSessionSync)
+                {
+                    TokenStepSession session = liveStepSession
+                        ?? throw new InvalidOperationException("Start a live reasoning session first.");
+                    ByteLevelTokenizer tokenizer = liveSessionTokenizer!;
+                    WeightModel weightModel = liveSessionWeightModel!;
+                    TokenStepResult step = session.Commit(tokenId);
+                    LiveReasoningSnapshotDto snapshot = BuildLiveSnapshot(session, tokenizer, weightModel);
+                    return BuildLiveStepResult(step, tokenizer, snapshot);
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningInterventionAsync(
+            LiveReasoningInterventionDto? intervention,
+            bool persistent = false,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (liveSessionSync)
+                {
+                    TokenStepSession session = RequireLiveSession();
+                    ByteLevelTokenizer tokenizer = liveSessionTokenizer!;
+                    WeightModel weightModel = liveSessionWeightModel!;
+                    if (intervention is null)
+                    {
+                        session.SetIntervention(null, false);
+                    }
+                    else
+                    {
+                        StepIntervention stepIntervention = BuildStepIntervention(weightModel, intervention);
+                        session.SetIntervention(stepIntervention, persistent);
+                    }
+                    return BuildLiveSnapshot(session, tokenizer, weightModel);
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningTraceLayerAsync(
+            int layer,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (liveSessionSync)
+                {
+                    TokenStepSession session = RequireLiveSession();
+                    ByteLevelTokenizer tokenizer = liveSessionTokenizer!;
+                    WeightModel weightModel = liveSessionWeightModel!;
+                    if ((uint)layer >= (uint)weightModel.Weights.Config.Layers)
+                    {
+                        throw new ArgumentOutOfRangeException(nameof(layer), "Trace capture layer is outside the model.");
+                    }
+                    session.AttentionCaptureLayer = layer;
+                    return BuildLiveSnapshot(session, tokenizer, weightModel);
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningTokenControlsAsync(
+            LiveReasoningTokenControlsDto? controls,
+            bool persistent = false,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (liveSessionSync)
+                {
+                    TokenStepSession session = RequireLiveSession();
+                    ByteLevelTokenizer tokenizer = liveSessionTokenizer!;
+                    WeightModel weightModel = liveSessionWeightModel!;
+                    if (controls is null)
+                    {
+                        session.ClearTokenControls();
+                    }
+                    else
+                    {
+                        session.SetTokenControls(controls.LogitBiases, controls.SuppressedTokenIds, persistent);
+                    }
+                    return BuildLiveSnapshot(session, tokenizer, weightModel);
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<LiveReasoningSnapshotDto> ForkLiveReasoningBranchAsync(
+            bool activate = true,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (liveSessionSync)
+                {
+                    TokenStepSession session = RequireLiveSession();
+                    ByteLevelTokenizer tokenizer = liveSessionTokenizer!;
+                    WeightModel weightModel = liveSessionWeightModel!;
+                    session.ForkActiveBranch(activate);
+                    return BuildLiveSnapshot(session, tokenizer, weightModel);
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<LiveReasoningSnapshotDto> ActivateLiveReasoningBranchAsync(
+            int branchId,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (liveSessionSync)
+                {
+                    TokenStepSession session = RequireLiveSession();
+                    ByteLevelTokenizer tokenizer = liveSessionTokenizer!;
+                    WeightModel weightModel = liveSessionWeightModel!;
+                    TokenStepBranch branch = FindLiveBranch(session, branchId);
+                    session.ActivateBranch(branch);
+                    return BuildLiveSnapshot(session, tokenizer, weightModel);
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<LiveReasoningSnapshotDto> DiscardLiveReasoningBranchAsync(
+            int branchId,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (liveSessionSync)
+                {
+                    TokenStepSession session = RequireLiveSession();
+                    ByteLevelTokenizer tokenizer = liveSessionTokenizer!;
+                    WeightModel weightModel = liveSessionWeightModel!;
+                    TokenStepBranch branch = FindLiveBranch(session, branchId);
+                    session.DiscardBranch(branch);
+                    return BuildLiveSnapshot(session, tokenizer, weightModel);
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public void CloseLiveReasoningSession()
+        {
+            lock (liveSessionSync)
+            {
+                TokenStepSession? session = liveStepSession;
+                liveStepSession = null;
+                liveSessionTokenizer = null;
+                liveSessionWeightModel = null;
+                try
+                {
+                    session?.Dispose();
+                }
+                finally
+                {
+                    lock (modelSync)
+                    {
+                        liveSessionActive = false;
+                    }
+                }
+            }
+        }
+
+        private TokenStepSession RequireLiveSession() =>
+            liveStepSession ?? throw new InvalidOperationException("Start a live reasoning session first.");
+
+        private static TokenStepBranch FindLiveBranch(TokenStepSession session, int branchId)
+        {
+            foreach (TokenStepBranch branch in session.Branches)
+            {
+                if (branch.Id == branchId) return branch;
+            }
+            throw new ArgumentException($"Branch {branchId} does not exist in the active live session.", nameof(branchId));
+        }
+
+        private static StepIntervention BuildStepIntervention(WeightModel weightModel, LiveReasoningInterventionDto dto)
+        {
+            ModelConfig config = weightModel.Weights.Config;
+            if ((uint)dto.Layer >= (uint)config.Layers)
+            {
+                throw new ArgumentOutOfRangeException(nameof(dto), "Intervention layer is outside the model.");
+            }
+            var intervention = new StepIntervention(config);
+            intervention.SetAttentionScale(dto.Layer, ToInterventionScale(dto.AttentionScale, "AttentionScale"));
+            intervention.SetMlpScale(dto.Layer, ToInterventionScale(dto.MlpScale, "MlpScale"));
+            if (dto.HeadGates is not null)
+            {
+                if (dto.HeadGates.Count != config.Heads)
+                {
+                    throw new ArgumentException($"HeadGates must contain {config.Heads} values.", nameof(dto));
+                }
+                for (int head = 0; head < dto.HeadGates.Count; head++)
+                {
+                    intervention.SetHeadGate(dto.Layer, head, ToInterventionScale(dto.HeadGates[head], "HeadGates"));
+                }
+            }
+            if (dto.ResidualStrength != 0.0)
+            {
+                if (!double.IsFinite(dto.ResidualStrength) || Math.Abs(dto.ResidualStrength) > float.MaxValue)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(dto), "ResidualStrength must be finite.");
+                }
+                if (dto.ResidualTokenId is not int residualTokenId)
+                {
+                    throw new ArgumentException("ResidualTokenId is required when ResidualStrength is non-zero.", nameof(dto));
+                }
+                string siteText = (dto.ResidualSite ?? string.Empty).Trim();
+                ResidualSite site;
+                if (string.Equals(siteText, "PostAttention", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(siteText, "Post-Attention", StringComparison.OrdinalIgnoreCase))
+                {
+                    site = ResidualSite.PostAttention;
+                }
+                else if (string.Equals(siteText, "PostMlp", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(siteText, "Post-MLP", StringComparison.OrdinalIgnoreCase))
+                {
+                    site = ResidualSite.PostMlp;
+                }
+                else
+                {
+                    throw new ArgumentException("ResidualSite must be PostAttention or PostMlp.", nameof(dto));
+                }
+                intervention.SetEmbeddingResidualDirection(
+                    dto.Layer,
+                    site,
+                    weightModel.Weights.Embedding,
+                    residualTokenId,
+                    (float)dto.ResidualStrength);
+            }
+            return intervention;
+        }
+
+        private static float ToInterventionScale(double value, string name)
+        {
+            if (!double.IsFinite(value) || value < 0.0 || value > float.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), $"{name} must be a finite non-negative number.");
+            }
+            return (float)value;
+        }
+
+        private static LiveReasoningSnapshotDto BuildLiveSnapshot(
+            TokenStepSession session,
+            ByteLevelTokenizer tokenizer,
+            WeightModel weightModel)
+        {
+            IReadOnlyList<TokenStepBranch> branches = session.Branches;
+            int activeId = session.ActiveBranch.Id;
+            var branchDtos = new List<LiveReasoningBranchDto>(branches.Count);
+            LiveReasoningBranchDto? activeDto = null;
+            foreach (TokenStepBranch branch in branches)
+            {
+                var pieces = new List<LiveTokenPieceDto>();
+                foreach (int tokenId in branch.GeneratedTokens)
+                {
+                    pieces.Add(DecodeLiveTokenPiece(tokenizer, tokenId));
+                }
+                var dto = new LiveReasoningBranchDto(
+                    branch.Id,
+                    branch.ParentBranchId,
+                    branch.ForkGeneratedCount,
+                    branch.Id == activeId,
+                    branch.IsCompleted,
+                    branch.StopReason,
+                    branch.Text,
+                    pieces);
+                branchDtos.Add(dto);
+                if (branch.Id == activeId) activeDto = dto;
+            }
+            if (activeDto is null)
+            {
+                throw new InvalidOperationException("The active live reasoning branch is missing from the session.");
+            }
+
+            LiveDistributionDto? distributionDto = null;
+            StepDistribution? distribution = session.ActiveBranch.CurrentDistribution;
+            if (distribution is not null)
+            {
+                var candidates = new List<LiveTokenCandidateDto>(distribution.TopCandidates.Count);
+                foreach (StepCandidate candidate in distribution.TopCandidates)
+                {
+                    string decoded = tokenizer.DecodeSingleToken(candidate.TokenId);
+                    candidates.Add(new LiveTokenCandidateDto(
+                        candidate.TokenId,
+                        candidate.Rank,
+                        decoded,
+                        EscapeLiveTokenDisplay(decoded),
+                        candidate.Logit,
+                        candidate.RawProbability,
+                        candidate.SamplingProbability,
+                        candidate.IncludedInSampling));
+                }
+                distributionDto = new LiveDistributionDto(
+                    distribution.VocabSize,
+                    distribution.Temperature,
+                    distribution.TopP,
+                    distribution.TopK,
+                    distribution.GreedyTokenId,
+                    distribution.IncludedCount,
+                    distribution.TopKProbabilityMass,
+                    distribution.TailSamplingProbability,
+                    distribution.RawEntropy,
+                    distribution.SamplingEntropy,
+                    candidates);
+            }
+
+            IReadOnlyList<int> promptTokens = session.PromptTokens;
+            var promptPieces = new List<LiveTokenPieceDto>(promptTokens.Count);
+            foreach (int promptToken in promptTokens)
+            {
+                promptPieces.Add(DecodeLiveTokenPiece(tokenizer, promptToken));
+            }
+            LiveTokenPieceDto? promptTail = promptPieces.Count > 0
+                ? promptPieces[promptPieces.Count - 1]
+                : null;
+            ModelConfig config = weightModel.Weights.Config;
+            return new LiveReasoningSnapshotDto(
+                promptTokens.Count,
+                promptTail,
+                activeDto,
+                branchDtos,
+                distributionDto,
+                session.Temperature,
+                session.TopP,
+                session.TopK,
+                session.Seed)
+            {
+                LayerCount = config.Layers,
+                HeadCount = config.Heads,
+                VocabSize = config.Vocab,
+                TraceCaptureLayer = session.AttentionCaptureLayer,
+                PromptTokenPieces = promptPieces,
+                LastTrace = BuildLiveTrace(session.ActiveBranch.LastTrace),
+                HasPendingIntervention = session.PendingIntervention is not null,
+                IsInterventionPersistent = session.IsInterventionPersistent,
+                HasTokenControls = session.HasTokenControls,
+                IsTokenControlsPersistent = session.IsTokenControlsPersistent,
+            };
+        }
+
+        private static LiveStepTraceDto? BuildLiveTrace(StepTrace? trace)
+        {
+            if (trace is null) return null;
+            LiveAttentionCaptureDto? capture = null;
+            if (trace.AttentionCapture is { } attention)
+            {
+                var heads = new List<LiveHeadAttentionDto>(attention.Heads.Count);
+                foreach (HeadAttentionSnapshot head in attention.Heads)
+                {
+                    var positions = new List<LiveAttentionHitDto>(head.TopPositions.Count);
+                    foreach (AttentionPositionWeight hit in head.TopPositions)
+                    {
+                        positions.Add(new LiveAttentionHitDto(hit.Position, hit.Weight));
+                    }
+                    heads.Add(new LiveHeadAttentionDto(head.Head, head.Entropy, positions));
+                }
+                capture = new LiveAttentionCaptureDto(attention.Layer, heads);
+            }
+            return new LiveStepTraceDto(
+                trace.ResidualAfterAttention.ToArray(),
+                trace.ResidualAfterMlp.ToArray(),
+                trace.HeadNormsBeforeGates.ToArray(),
+                trace.HeadNormsAfterGates.ToArray(),
+                capture);
+        }
+
+        private static LiveStepResultDto BuildLiveStepResult(
+            TokenStepResult result,
+            ByteLevelTokenizer tokenizer,
+            LiveReasoningSnapshotDto snapshot)
+        {
+            string decoded = tokenizer.DecodeSingleToken(result.TokenId);
+            return new LiveStepResultDto(
+                snapshot,
+                result.TokenId,
+                decoded,
+                EscapeLiveTokenDisplay(decoded),
+                result.WasSampled,
+                result.IsCompleted,
+                result.StopReason);
+        }
+
+        private static LiveTokenPieceDto DecodeLiveTokenPiece(ByteLevelTokenizer tokenizer, int tokenId)
+        {
+            string decoded = tokenizer.DecodeSingleToken(tokenId);
+            return new LiveTokenPieceDto(tokenId, decoded, EscapeLiveTokenDisplay(decoded));
+        }
+
+        private static string EscapeLiveTokenDisplay(string text)
+        {
+            if (text.Length == 0) return "∅";
+            var builder = new StringBuilder(text.Length);
+            foreach (char c in text)
+            {
+                switch (c)
+                {
+                    case ' ':
+                        builder.Append('·');
+                        break;
+                    case '\n':
+                        builder.Append('⏎');
+                        break;
+                    case '\r':
+                        builder.Append('␍');
+                        break;
+                    case '\t':
+                        builder.Append('⇥');
+                        break;
+                    default:
+                        if (char.IsControl(c)) builder.Append("\\u").Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
+                        else builder.Append(c);
+                        break;
+                }
+            }
+            return builder.ToString();
         }
 
         private static int? ResolvePrimaryStopToken(ByteLevelTokenizer tokenizer, VocabData vocab)

@@ -239,6 +239,20 @@ namespace OPEN_LRD.Reasoning.Inference
         public IReadOnlyList<int> Table => table;
 
         /// <summary>
+        /// Free pool blocks a write at <see cref="Length"/> would need: one when the position starts a new logical
+        /// block or when the current block is shared and must be copied, otherwise zero.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">Thrown when the sequence is at the model context limit.</exception>
+        public int RequiredFreeBlocksForNextWrite()
+        {
+            if (Length >= Pool.Config.MaxSeq)
+                throw new InvalidOperationException("The KV sequence is at the model context limit.");
+            int logical = Length / Pool.BlockSize;
+            if (table.Count <= logical) return 1;
+            return Pool.RefCount(table[logical]) > 1 ? 1 : 0;
+        }
+
+        /// <summary>
         /// Writes one key/value vector (KvHeads * HeadDim values) at a position of one layer. Allocates the block
         /// for the position when needed, and copies a shared block before writing (copy-on-write).
         /// Positions must be written in order within a block; the decoder guarantees this.

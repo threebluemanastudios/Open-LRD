@@ -71,11 +71,186 @@ namespace OPEN_LRD.PhysicsSim
         /// <summary>Resolved named parameter values.</summary>
         IReadOnlyDictionary<string, double> Parameters { get; }
 
+        /// <summary>
+        /// Optional shortcut-selection affinity declared by this acting law. The default is neutral
+        /// (<see cref="ShortcutAffinity.Uniform"/>), which preserves uniform random shortcut selection.
+        /// </summary>
+        ShortcutAffinity ShortcutAffinity => new ShortcutAffinity(GraphLatticeShortcutMode.Uniform, 0.0);
+
         /// <summary>Fills <paramref name="edgeFlux"/> for one tick. The solver clears the buffer before the call and
         /// rejects non-finite values.</summary>
         /// <param name="context">Read-only tick context.</param>
         /// <param name="edgeFlux">Output buffer of length <c>EdgeCount * Dimension</c>.</param>
         void ComputeFlux(WaveLawContext context, double[] edgeFlux);
+    }
+
+    /// <summary>
+    /// Optional energy diagnostic implemented by wave laws with a defined quadratic energy. The solver reports the
+    /// full energy in diagnostics for these laws and per-node shares for force-correlated rewiring.
+    /// </summary>
+    public interface IWaveEnergyLaw
+    {
+        /// <summary>Computes the full discrete wave energy for the state in <paramref name="context"/>.</summary>
+        /// <param name="context">Tick context holding the current state, edge weights, and endpoints.</param>
+        /// <returns>Total wave energy.</returns>
+        double ComputeEnergy(WaveLawContext context);
+
+        /// <summary>
+        /// Computes per-node energy shares that sum to the total energy. The destination array must have length
+        /// <see cref="WaveLawContext.NodeCount"/>; every entry is overwritten.
+        /// </summary>
+        /// <param name="context">Tick context holding the current state, edge weights, and endpoints.</param>
+        /// <param name="nodeEnergies">Destination buffer for per-node energy shares.</param>
+        /// <returns>Total wave energy.</returns>
+        double ComputeNodeEnergies(WaveLawContext context, double[] nodeEnergies);
+    }
+
+    /// <summary>
+    /// Optional explicit stability/CFL rule implemented by explicit wave laws. The solver rejects a requested time
+    /// step at or above the returned limit before advancing the state.
+    /// </summary>
+    public interface IWaveStabilityLaw
+    {
+        /// <summary>
+        /// Returns the largest stable time step for the current state and a Laplacian spectral radius bound.
+        /// Stability is strict: the requested step must be less than the returned value. Positive infinity means
+        /// the state has no active stiffness at this spectral radius.
+        /// </summary>
+        /// <param name="context">Tick context with the state and dimension the step will act on.</param>
+        /// <param name="lambdaMax">Laplacian spectral radius (largest eigenvalue) bound, non-negative.</param>
+        /// <returns>Maximum stable time step, or positive infinity when no bound applies.</returns>
+        double MaximumStableStep(WaveLawContext context, double lambdaMax);
+    }
+
+    /// <summary>
+    /// Internal stability helpers: estimate the weighted graph-Laplacian spectral radius and enforce the active
+    /// wave law's CFL limit using a cheap Gershgorin shortcut when a step is safely inside the bound.
+    /// </summary>
+    internal static class GraphLatticeStability
+    {
+        internal const double GershgorinBound = 2.0;
+
+        internal static double MaximumStableStep(IWaveLaw law, WaveLawContext context, double lambdaMax)
+        {
+            return law is IWaveStabilityLaw stabilityLaw
+                ? stabilityLaw.MaximumStableStep(context, lambdaMax)
+                : double.PositiveInfinity;
+        }
+
+        internal static void ValidateStep(IWaveLaw law, WaveLawContext context, GraphLatticeTopology topology,
+            double[] edgeWeights, double dt)
+        {
+            if (law is not IWaveStabilityLaw stabilityLaw) return;
+            if (topology.EdgeCount == 0) return;
+            // Normalized weights keep the maximum weighted degree at one, so lambdaMax <= 2 by Gershgorin.
+            // Only compute the actual spectral radius when the request is near or beyond that cheap bound.
+            double safeStep = stabilityLaw.MaximumStableStep(context, GershgorinBound);
+            const double boundaryMargin = 1.0 - 1e-9;
+            if (double.IsPositiveInfinity(safeStep) || dt < safeStep * boundaryMargin) return;
+            double lambdaMax = EstimateLambdaMax(topology, edgeWeights);
+            double maxStep = stabilityLaw.MaximumStableStep(context, lambdaMax);
+            if (double.IsPositiveInfinity(maxStep) || dt < maxStep * boundaryMargin) return;
+            throw new SimulationException(
+                $"Time step {dt.ToString("R", System.Globalization.CultureInfo.InvariantCulture)} violates the CFL stability bound of wave law '{law.Name}': " +
+                $"the maximum stable step is {maxStep.ToString("R", System.Globalization.CultureInfo.InvariantCulture)} " +
+                $"(Laplacian spectral radius {lambdaMax.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}).");
+        }
+
+        /// <summary>
+        /// Estimates the largest eigenvalue of the weighted graph Laplacian by deterministic power iteration.
+        /// Returns an upper bound of 2 when the iteration does not converge in its iteration budget.
+        /// </summary>
+        internal static double EstimateLambdaMax(GraphLatticeTopology topology, double[] edgeWeights)
+        {
+            if (topology is null) throw new ArgumentNullException(nameof(topology));
+            if (edgeWeights is null) throw new ArgumentNullException(nameof(edgeWeights));
+            int nodeCount = topology.NodeCount;
+            int edgeCount = topology.EdgeCount;
+            if (nodeCount <= 1 || edgeCount == 0) return 0.0;
+            if (edgeWeights.Length != edgeCount)
+                throw new ArgumentException("Edge weight buffer length must match EdgeCount.", nameof(edgeWeights));
+
+            int[] edgeA = topology.EdgeAArray;
+            int[] edgeB = topology.EdgeBArray;
+            double[] v = new double[nodeCount];
+            double[] w = new double[nodeCount];
+            bool anyPositive = false;
+            double totalWeight = 0.0;
+            for (int e = 0; e < edgeCount; e++)
+            {
+                if (edgeWeights[e] > 0.0) anyPositive = true;
+                totalWeight += edgeWeights[e];
+            }
+            if (!anyPositive || !(totalWeight > 0.0)) return 0.0;
+
+            // Deterministic pseudo-random signed start vector, non-orthogonal to the top eigenvector of any
+            // component and not the constant zero mode.
+            double normSquared = 0.0;
+            for (int node = 0; node < nodeCount; node++)
+            {
+                uint x = unchecked((uint)(node + 1) * 747796405u + 2891336453u);
+                x = unchecked(((x >> (int)((x >> 28) + 4)) ^ x) * 277803737u);
+                x = unchecked((x >> 22) ^ x);
+                v[node] = (x & 0xFFFFFFu) / 8388608.0 - 1.0;
+                normSquared += v[node] * v[node];
+            }
+            if (!(normSquared > 0.0)) v[0] = 1.0;
+            else
+            {
+                double norm = Math.Sqrt(normSquared);
+                for (int node = 0; node < nodeCount; node++) v[node] /= norm;
+            }
+
+            const int maxIterations = 256;
+            double previous = 0.0;
+            for (int iteration = 0; iteration < maxIterations; iteration++)
+            {
+                Array.Clear(w, 0, nodeCount);
+                for (int e = 0; e < edgeCount; e++)
+                {
+                    double weight = edgeWeights[e];
+                    if (weight == 0.0) continue;
+                    int a = edgeA[e], b = edgeB[e];
+                    double difference = v[a] - v[b];
+                    double transfer = weight * difference;
+                    w[a] += transfer;
+                    w[b] -= transfer;
+                }
+                double wNormSquared = 0.0;
+                double dot = 0.0;
+                for (int node = 0; node < nodeCount; node++)
+                {
+                    wNormSquared += w[node] * w[node];
+                    dot += v[node] * w[node];
+                }
+                if (!(wNormSquared > 0.0)) return 0.0;
+                if (!double.IsFinite(wNormSquared) || !double.IsFinite(dot)) return GershgorinBound;
+                double wNorm = Math.Sqrt(wNormSquared);
+                for (int node = 0; node < nodeCount; node++) v[node] = w[node] / wNorm;
+                double delta = Math.Abs(dot - previous);
+                previous = dot;
+                if (delta <= 1e-12 * Math.Max(1.0, Math.Abs(dot))) return Math.Clamp(dot, 0.0, GershgorinBound);
+            }
+            return GershgorinBound;
+        }
+    }
+
+    /// <summary>
+    /// Optional wave-law extension for schemes that combine the solver's antisymmetric edge transfers with a
+    /// per-node update, such as a second-order wave that advances a velocity component and then a position
+    /// component. The solver applies the edge flux first and then calls <see cref="ApplyLocalUpdate"/> on the
+    /// post-flux state.
+    /// </summary>
+    public interface ILocalUpdateWaveLaw : IWaveLaw
+    {
+        /// <summary>
+        /// Applies the law's per-node update to the post-flux state buffer. Implementations must be deterministic,
+        /// write only the slots they own, and preserve the sum of every component over all nodes so the solver's
+        /// conservation diagnostics stay meaningful.
+        /// </summary>
+        /// <param name="context">Read-only tick context; <see cref="WaveLawContext.State"/> is the pre-flux state.</param>
+        /// <param name="nextState">Post-flux state in the same row-major layout, updated in place.</param>
+        void ApplyLocalUpdate(WaveLawContext context, double[] nextState);
     }
 
     /// <summary>Description and factory for one named wave law.</summary>
@@ -131,6 +306,9 @@ namespace OPEN_LRD.PhysicsSim
             new WaveLawDescriptor(ComplexNlsWaveLaw.LawName,
                 "Symplectic real/imaginary rotation for i dpsi/dt = H psi with H the weighted graph Laplacian, plus optional nonlinear mobility.",
                 ComplexNlsWaveLaw.ParameterSchema, parameters => new ComplexNlsWaveLaw(parameters)),
+            new WaveLawDescriptor(SecondOrderWaveLaw.LawName,
+                "Second-order wave with explicit velocity pairs (u, v): position-Verlet leapfrog, with the edge force evaluated at the half-step position and a local position update.",
+                SecondOrderWaveLaw.ParameterSchema, parameters => new SecondOrderWaveLaw(parameters)),
         });
 
         private WaveLawRegistry(IEnumerable<WaveLawDescriptor> descriptors)
@@ -206,7 +384,7 @@ namespace OPEN_LRD.PhysicsSim
     }
 
     /// <summary>Baseline conservative linear graph wave on every component.</summary>
-    public sealed class LinearWaveLaw : IWaveLaw
+    public sealed class LinearWaveLaw : IWaveLaw, IWaveEnergyLaw, IWaveStabilityLaw
     {
         /// <summary>Registry name.</summary>
         public const string LawName = "linear";
@@ -260,10 +438,74 @@ namespace OPEN_LRD.PhysicsSim
                 }
             }
         }
+
+        /// <inheritdoc />
+        public double ComputeEnergy(WaveLawContext context)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            int d = context.Dimension;
+            double[] state = context.State;
+            double[] weights = context.EdgeWeights;
+            int[] edgeA = context.EdgeA;
+            int[] edgeB = context.EdgeB;
+            double total = 0.0;
+            for (int e = 0; e < context.EdgeCount; e++)
+            {
+                double coefficient = 0.5 * Rate * weights[e];
+                int aBase = edgeA[e] * d;
+                int bBase = edgeB[e] * d;
+                for (int c = 0; c < d; c++)
+                {
+                    double difference = state[aBase + c] - state[bBase + c];
+                    total += coefficient * difference * difference;
+                }
+            }
+            return total;
+        }
+
+        /// <inheritdoc />
+        public double ComputeNodeEnergies(WaveLawContext context, double[] nodeEnergies)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            if (nodeEnergies is null) throw new ArgumentNullException(nameof(nodeEnergies));
+            if (nodeEnergies.Length != context.NodeCount)
+                throw new ArgumentException("Node energy buffer length must match NodeCount.", nameof(nodeEnergies));
+            Array.Clear(nodeEnergies, 0, context.NodeCount);
+            int d = context.Dimension;
+            double[] state = context.State;
+            double[] weights = context.EdgeWeights;
+            int[] edgeA = context.EdgeA;
+            int[] edgeB = context.EdgeB;
+            double total = 0.0;
+            for (int e = 0; e < context.EdgeCount; e++)
+            {
+                double shareCoefficient = 0.25 * Rate * weights[e];
+                int aBase = edgeA[e] * d;
+                int bBase = edgeB[e] * d;
+                double edgeEnergy = 0.0;
+                for (int c = 0; c < d; c++)
+                {
+                    double difference = state[aBase + c] - state[bBase + c];
+                    edgeEnergy += shareCoefficient * difference * difference;
+                }
+                nodeEnergies[edgeA[e]] += edgeEnergy;
+                nodeEnergies[edgeB[e]] += edgeEnergy;
+                total += 2.0 * edgeEnergy;
+            }
+            return total;
+        }
+
+        /// <inheritdoc />
+        public double MaximumStableStep(WaveLawContext context, double lambdaMax)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            if (!(lambdaMax > 0.0)) return double.PositiveInfinity;
+            return 2.0 / (Rate * lambdaMax);
+        }
     }
 
     /// <summary>Conservative nonlinear local-potential wave with cubic conductance.</summary>
-    public sealed class NonlinearLocalPotentialWaveLaw : IWaveLaw
+    public sealed class NonlinearLocalPotentialWaveLaw : IWaveLaw, IWaveEnergyLaw, IWaveStabilityLaw
     {
         /// <summary>Registry name.</summary>
         public const string LawName = "nonlinear-local-potential";
@@ -336,10 +578,64 @@ namespace OPEN_LRD.PhysicsSim
                 }
             }
         }
+
+        /// <inheritdoc />
+        public double ComputeEnergy(WaveLawContext context)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            double[] nodeEnergies = new double[context.NodeCount];
+            return ComputeNodeEnergies(context, nodeEnergies);
+        }
+
+        /// <inheritdoc />
+        public double ComputeNodeEnergies(WaveLawContext context, double[] nodeEnergies)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            if (nodeEnergies is null) throw new ArgumentNullException(nameof(nodeEnergies));
+            if (nodeEnergies.Length != context.NodeCount)
+                throw new ArgumentException("Node energy buffer length must match NodeCount.", nameof(nodeEnergies));
+            int d = context.Dimension;
+            double[] state = context.State;
+            double beta = Nonlinearity;
+            double total = 0.0;
+            for (int node = 0; node < context.NodeCount; node++)
+            {
+                int baseIndex = node * d;
+                double energy = 0.0;
+                for (int c = 0; c < d; c++)
+                {
+                    double value = state[baseIndex + c];
+                    double square = value * value;
+                    energy += 0.5 * square + 0.25 * beta * square * square;
+                }
+                nodeEnergies[node] = energy;
+                total += energy;
+            }
+            return total;
+        }
+
+        /// <inheritdoc />
+        public double MaximumStableStep(WaveLawContext context, double lambdaMax)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            if (!(lambdaMax > 0.0)) return double.PositiveInfinity;
+            int d = context.Dimension;
+            double[] state = context.State;
+            double maxSquare = 0.0;
+            int count = Math.Min(context.NodeCount * d, state.Length);
+            for (int i = 0; i < count; i++)
+            {
+                double value = state[i];
+                double square = value * value;
+                if (square > maxSquare) maxSquare = square;
+            }
+            double mobility = 1.0 + 3.0 * Nonlinearity * maxSquare;
+            return 2.0 / (Rate * mobility * lambdaMax);
+        }
     }
 
     /// <summary>First-order conservative edge-flux law with quadratic Burgers-style flux.</summary>
-    public sealed class FirstOrderEdgeFluxWaveLaw : IWaveLaw
+    public sealed class FirstOrderEdgeFluxWaveLaw : IWaveLaw, IWaveStabilityLaw
     {
         /// <summary>Registry name.</summary>
         public const string LawName = "first-order-edge-flux";
@@ -395,6 +691,24 @@ namespace OPEN_LRD.PhysicsSim
                 }
             }
         }
+
+        /// <inheritdoc />
+        public double MaximumStableStep(WaveLawContext context, double lambdaMax)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            if (!(lambdaMax > 0.0)) return double.PositiveInfinity;
+            double stateMax = 0.0;
+            double[] state = context.State;
+            int count = Math.Min(context.NodeCount * context.Dimension, state.Length);
+            for (int i = 0; i < count; i++)
+            {
+                double magnitude = Math.Abs(state[i]);
+                if (magnitude > stateMax) stateMax = magnitude;
+            }
+            double effectiveSpeed = Math.Abs(Speed) * stateMax;
+            if (!(effectiveSpeed > 0.0)) return double.PositiveInfinity;
+            return 2.0 / (effectiveSpeed * lambdaMax);
+        }
     }
 
     /// <summary>
@@ -403,7 +717,7 @@ namespace OPEN_LRD.PhysicsSim
     /// first-order form of <c>i dpsi/dt = H psi</c>. A zero nonlinearity is the linear rotation; positive
     /// nonlinearity modulates mobility by the local pair norm.
     /// </summary>
-    public sealed class ComplexNlsWaveLaw : IWaveLaw, IDimensionValidatedLaw
+    public sealed class ComplexNlsWaveLaw : IWaveLaw, IWaveEnergyLaw, IWaveStabilityLaw, IDimensionValidatedLaw
     {
         /// <summary>Registry name.</summary>
         public const string LawName = "complex-nls";
@@ -488,6 +802,279 @@ namespace OPEN_LRD.PhysicsSim
                     edgeFlux[output + c + 1] = coefficient * (mobilityA * reA - mobilityB * reB);
                 }
             }
+        }
+
+        /// <inheritdoc />
+        public double ComputeEnergy(WaveLawContext context)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            int d = context.Dimension;
+            if (d < 2 || d % 2 != 0)
+                throw new SimulationException($"Wave law '{LawName}' requires an even component dimension of at least 2.");
+            double[] state = context.State;
+            double total = 0.0;
+            for (int node = 0; node < context.NodeCount; node++)
+            {
+                int baseIndex = node * d;
+                for (int c = 0; c + 1 < d; c += 2)
+                {
+                    double re = state[baseIndex + c];
+                    double im = state[baseIndex + c + 1];
+                    total += re * re + im * im;
+                }
+            }
+            return total;
+        }
+
+        /// <inheritdoc />
+        public double ComputeNodeEnergies(WaveLawContext context, double[] nodeEnergies)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            if (nodeEnergies is null) throw new ArgumentNullException(nameof(nodeEnergies));
+            if (nodeEnergies.Length != context.NodeCount)
+                throw new ArgumentException("Node energy buffer length must match NodeCount.", nameof(nodeEnergies));
+            int d = context.Dimension;
+            if (d < 2 || d % 2 != 0)
+                throw new SimulationException($"Wave law '{LawName}' requires an even component dimension of at least 2.");
+            double[] state = context.State;
+            double total = 0.0;
+            for (int node = 0; node < context.NodeCount; node++)
+            {
+                int baseIndex = node * d;
+                double energy = 0.0;
+                for (int c = 0; c + 1 < d; c += 2)
+                {
+                    double re = state[baseIndex + c];
+                    double im = state[baseIndex + c + 1];
+                    energy += re * re + im * im;
+                }
+                nodeEnergies[node] = energy;
+                total += energy;
+            }
+            return total;
+        }
+
+        /// <inheritdoc />
+        public double MaximumStableStep(WaveLawContext context, double lambdaMax)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            if (!(lambdaMax > 0.0)) return double.PositiveInfinity;
+            int d = context.Dimension;
+            if (d < 2 || d % 2 != 0)
+                throw new SimulationException($"Wave law '{LawName}' requires an even component dimension of at least 2.");
+            double[] state = context.State;
+            double maxNorm = 0.0;
+            for (int node = 0; node < context.NodeCount; node++)
+            {
+                int baseIndex = node * d;
+                for (int c = 0; c + 1 < d; c += 2)
+                {
+                    double re = state[baseIndex + c];
+                    double im = state[baseIndex + c + 1];
+                    double norm = re * re + im * im;
+                    if (norm > maxNorm) maxNorm = norm;
+                }
+            }
+            double mobility = 1.0 + Nonlinearity * maxNorm;
+            return 2.0 / (Rate * mobility * lambdaMax);
+        }
+    }
+
+    /// <summary>
+    /// Second-order wave with an explicit velocity: each even component holds a position <c>u</c> and the following
+    /// odd component holds its velocity <c>v</c>, with <c>du/dt = v</c> and <c>dv/dt = -rate * L u</c> for the
+    /// weighted graph Laplacian <c>L</c>. The velocity update is the solver's antisymmetric edge transfer and the
+    /// position update is a local step, giving the symmetric position-Verlet (leapfrog) scheme
+    /// <c>v' = v - dt L (u + dt v / 2)</c>, <c>u' = u + dt (v + v') / 2</c>. It is second-order accurate, stable for
+    /// <c>dt * sqrt(rate * lambdaMax) &lt; 2</c>, and oscillates with bounded energy instead of decaying like the
+    /// first-order laws. The uniform velocity mode is gauged away, which keeps every component sum exactly
+    /// conserved without changing the wave dynamics. Exposes the full discrete energy
+    /// <c>0.5 sum v^2 + 0.5 rate sum_edges w_e (u_a - u_b)^2</c>.
+    /// </summary>
+    public sealed class SecondOrderWaveLaw : ILocalUpdateWaveLaw, IWaveEnergyLaw, IWaveStabilityLaw, IDimensionValidatedLaw
+    {
+        /// <summary>Registry name.</summary>
+        public const string LawName = "second-order";
+
+        internal static readonly IReadOnlyList<LawParameter> ParameterSchema = new[]
+        {
+            new LawParameter("rate", 1.0, 0.0, 1e6, "Wave-speed squared (Laplacian coupling) multiplier.", minimumExclusive: true),
+        };
+
+        /// <summary>Creates the second-order wave law.</summary>
+        /// <param name="rate">Positive wave-speed squared multiplier.</param>
+        public SecondOrderWaveLaw(double rate = 1.0)
+        {
+            if (!double.IsFinite(rate) || rate <= 0.0 || rate > 1e6)
+                throw new ArgumentOutOfRangeException(nameof(rate), "Rate must be finite and in (0, 1e6].");
+            Rate = rate;
+            Parameters = LawParameterResolver.Single("rate", rate);
+        }
+
+        internal SecondOrderWaveLaw(IReadOnlyDictionary<string, double> parameters) : this(parameters["rate"]) { }
+
+        /// <inheritdoc />
+        public string Name => LawName;
+
+        /// <summary>Wave-speed squared multiplier.</summary>
+        public double Rate { get; }
+
+        /// <inheritdoc />
+        public IReadOnlyDictionary<string, double> Parameters { get; }
+
+        void IDimensionValidatedLaw.ValidateDimension(int dimension)
+        {
+            if (dimension < 2 || dimension % 2 != 0)
+                throw new ArgumentException($"Wave law '{LawName}' requires an even component dimension of at least 2 (got {dimension}).");
+        }
+
+        /// <inheritdoc />
+        public void ComputeFlux(WaveLawContext context, double[] edgeFlux)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            if (edgeFlux is null) throw new ArgumentNullException(nameof(edgeFlux));
+            int d = context.Dimension;
+            if (d < 2 || d % 2 != 0)
+                throw new SimulationException($"Wave law '{LawName}' requires an even component dimension of at least 2.");
+            double[] state = context.State;
+            double[] weights = context.EdgeWeights;
+            int[] edgeA = context.EdgeA;
+            int[] edgeB = context.EdgeB;
+            double factor = context.Dt * Rate;
+            double half = 0.5 * context.Dt;
+            for (int e = 0; e < context.EdgeCount; e++)
+            {
+                double coefficient = factor * weights[e];
+                int aBase = edgeA[e] * d;
+                int bBase = edgeB[e] * d;
+                int output = e * d;
+                for (int c = 0; c + 1 < d; c += 2)
+                {
+                    // The force acts on the half-step position u + dt v / 2. Positive flux moves A to B,
+                    // so the velocity components see dv = -dt * rate * L (u + dt v / 2).
+                    double halfA = state[aBase + c] + half * state[aBase + c + 1];
+                    double halfB = state[bBase + c] + half * state[bBase + c + 1];
+                    edgeFlux[output + c + 1] = coefficient * (halfA - halfB);
+                }
+            }
+        }
+
+        /// <inheritdoc />
+        public void ApplyLocalUpdate(WaveLawContext context, double[] nextState)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            if (nextState is null) throw new ArgumentNullException(nameof(nextState));
+            int d = context.Dimension;
+            int nodeCount = context.NodeCount;
+            if (nextState.Length != nodeCount * d)
+                throw new ArgumentException("Post-flux state length must be nodeCount * dimension.", nameof(nextState));
+            if (nodeCount == 0) return;
+            double dt = context.Dt;
+            double[] state = context.State;
+            for (int c = 0; c + 1 < d; c += 2)
+            {
+                double sum = 0.0;
+                for (int node = 0; node < nodeCount; node++)
+                {
+                    int index = node * d + c + 1;
+                    sum += state[index] + nextState[index];
+                }
+                // Removing the mean of (v + v') is a pure gauge shift of u and keeps sum u exactly conserved.
+                double mean = sum / nodeCount;
+                for (int node = 0; node < nodeCount; node++)
+                {
+                    int index = node * d + c;
+                    nextState[index] += 0.5 * dt * (state[index + 1] + nextState[index + 1] - mean);
+                }
+            }
+        }
+
+        /// <inheritdoc />
+        public double ComputeEnergy(WaveLawContext context)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            int d = context.Dimension;
+            if (d < 2 || d % 2 != 0)
+                throw new SimulationException($"Wave law '{LawName}' requires an even component dimension of at least 2.");
+            double[] state = context.State;
+            double[] weights = context.EdgeWeights;
+            int[] edgeA = context.EdgeA;
+            int[] edgeB = context.EdgeB;
+            double total = 0.0;
+            for (int node = 0; node < context.NodeCount; node++)
+            {
+                int baseIndex = node * d;
+                for (int c = 0; c + 1 < d; c += 2)
+                {
+                    double v = state[baseIndex + c + 1];
+                    total += 0.5 * v * v;
+                }
+            }
+            for (int e = 0; e < context.EdgeCount; e++)
+            {
+                double coefficient = 0.5 * Rate * weights[e];
+                int aBase = edgeA[e] * d;
+                int bBase = edgeB[e] * d;
+                for (int c = 0; c + 1 < d; c += 2)
+                {
+                    double difference = state[aBase + c] - state[bBase + c];
+                    total += coefficient * difference * difference;
+                }
+            }
+            return total;
+        }
+
+        /// <inheritdoc />
+        public double ComputeNodeEnergies(WaveLawContext context, double[] nodeEnergies)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            if (nodeEnergies is null) throw new ArgumentNullException(nameof(nodeEnergies));
+            if (nodeEnergies.Length != context.NodeCount)
+                throw new ArgumentException("Node energy buffer length must match NodeCount.", nameof(nodeEnergies));
+            int d = context.Dimension;
+            if (d < 2 || d % 2 != 0)
+                throw new SimulationException($"Wave law '{LawName}' requires an even component dimension of at least 2.");
+            double[] state = context.State;
+            double[] weights = context.EdgeWeights;
+            int[] edgeA = context.EdgeA;
+            int[] edgeB = context.EdgeB;
+            double total = 0.0;
+            for (int node = 0; node < context.NodeCount; node++)
+            {
+                int baseIndex = node * d;
+                double energy = 0.0;
+                for (int c = 0; c + 1 < d; c += 2)
+                {
+                    double v = state[baseIndex + c + 1];
+                    energy += 0.5 * v * v;
+                }
+                nodeEnergies[node] = energy;
+                total += energy;
+            }
+            for (int e = 0; e < context.EdgeCount; e++)
+            {
+                double shareCoefficient = 0.25 * Rate * weights[e];
+                int aBase = edgeA[e] * d;
+                int bBase = edgeB[e] * d;
+                double edgeEnergy = 0.0;
+                for (int c = 0; c + 1 < d; c += 2)
+                {
+                    double difference = state[aBase + c] - state[bBase + c];
+                    edgeEnergy += shareCoefficient * difference * difference;
+                }
+                nodeEnergies[edgeA[e]] += edgeEnergy;
+                nodeEnergies[edgeB[e]] += edgeEnergy;
+                total += 2.0 * edgeEnergy;
+            }
+            return total;
+        }
+
+        /// <inheritdoc />
+        public double MaximumStableStep(WaveLawContext context, double lambdaMax)
+        {
+            if (context is null) throw new ArgumentNullException(nameof(context));
+            if (!(lambdaMax > 0.0)) return double.PositiveInfinity;
+            return 2.0 / Math.Sqrt(Rate * lambdaMax);
         }
     }
 }

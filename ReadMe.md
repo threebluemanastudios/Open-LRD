@@ -8,8 +8,9 @@ checkpoints; and includes mathematics, physics, statistics,
 graph algorithms, a local transformer inference runtime, and
 a strict-MVVM WPF desktop application.
 
-The engine is a UI-free `net10.0` class library. The WPF
-front end is a separate `net10.0-windows` project.
+The engine is a UI-free `net10.0` class library backed by a
+shared UI-free `net10.0` model-format library. The WPF front
+end is a separate `net10.0-windows` project.
 
 ## Contents
 
@@ -33,10 +34,9 @@ front end is a separate `net10.0-windows` project.
 ## 1. Build
 
 - Runtime: .NET 10.
-- Engine library target: `net10.0`.
-- Desktop application target: `net10.0-windows`.
-- Cross-platform smoke test target: `net10.0`.
-- Desktop test target: `net10.0-windows`.
+- Engine and shared model-format library targets: `net10.0`.
+- Desktop application and Desktop test targets: `net10.0-windows`.
+- Cross-platform smoke and standalone test targets: `net10.0`.
 - External packages: none.
 - Nullable analysis and warnings-as-errors are enabled.
 - XML documentation is generated; public members need
@@ -70,20 +70,39 @@ dotnet run --project \
   OPEN-LRD.Desktop/Tests/OPEN-LRD.Desktop.Tests.csproj
 ```
 
+Run the standalone shared-format and inspector test runners:
+
+```bash
+dotnet run --project \
+  OPEN-LRD.ModelFormats.Tests/OPEN-LRD.ModelFormats.Tests.csproj
+
+dotnet run --project \
+  tools/ModelInspector.Tests/ModelInspector.Tests.csproj
+
+dotnet run --project \
+  tools/HardInspector.Tests/HardInspector.Tests.csproj
+```
+
 ---
 
 ## 2. Architecture
 
-The solution contains four projects:
+The solution contains five projects:
 
-- `OPEN-LRD` is the UI-free engine class library.
+- `OPEN-LRD.ModelFormats` is the shared, UI-free `net10.0`
+  model-format library: GGUF, safetensors, and A1.2 header and
+  trailer readers, GGML block decoding, streaming tensor reads,
+  and architecture/tensor-role mapping. It references no engine,
+  Desktop, or tool project and uses zero NuGet packages.
+- `OPEN-LRD` is the UI-free engine class library; it references
+  `OPEN-LRD.ModelFormats`.
 - `OPEN-LRD.Desktop` is the WPF MVVM desktop application.
 - `OPEN-LRD.SmokeTests` is a dependency-free console
   verification suite that compiles selected core sources
   directly.
 - `OPEN-LRD.Desktop/Tests` is a Windows-only STA console
-  runner for MVVM, service, integration, and UI lifecycle
-  tests.
+  runner for MVVM, service, integration, visualizer, live-reasoning,
+  graph-lattice viewer, and UI lifecycle tests.
 
 The engine project contains:
 
@@ -95,30 +114,39 @@ The engine project contains:
 - `Persistence/`: binary serializers and partitioned
   checkpoint storage.
 - `Skills/`: computational, mathematical, physical,
-  knowledge-query, and dictionary tool libraries.
+  knowledge-query, dictionary, workspace coding, scratchpad,
+  and simulation tool libraries.
 - `Tools/`: lossless character-grid file parsing and
   writing.
 - `Reasoning/`: link learning (`LinkLearning.cs`), the
-  local inference runtime (`Inference/`), the reasoning
-  cache decoder (`RcDecoder.cs`), prompt templates,
-  knowledge retrieval, tool calling, the output gate, and
-  the two-model consensus trust path (`Consensus/`).
+  local inference runtime (`Inference/`) including interactive
+  token stepping and step interventions, the reasoning cache
+  decoder (`RcDecoder.cs`), prompt templates, knowledge
+  retrieval, tool calling, the output gate, training helpers
+  (`Training/`), and the two-model consensus trust path
+  (`Consensus/`).
 - `Model_Importer/` and `Gcide_Importer/`: `.a12`
   vocabulary/BPE merge import, GCIDE lexical import, and
   deterministic cross-linking.
-- `Config/`: hash-pinned tool allowlist, output gate, and
-  simulation skill configuration.
+- `Config/`: shipped tool allowlist, output gate, and
+  simulation-skill configuration; the tool allowlist and output
+  gate are SHA-256 pinned, and `sim-skills.json` fixes the
+  simulation-skill output root and summary-row cap.
 - `PhysicsSim/`: vector math, integrators, solvers, FFT,
-  N-body, headless simulation, result files, and graph
-  bridging.
+  N-body, graph-lattice and quantum-lattice modules/laws,
+  experiments, headless simulation/configuration/sweeps/live
+  sessions, result/snapshot files, visualization embedding,
+  graph bridging, and trusted-subgraph import.
 - `IngestionPipeline/`, `ExGenPipeline/`, and
   `Reasoning/Reasoning_1.cs`: empty placeholder classes.
 
 `OPEN-LRD.Desktop` separates MVVM primitives, services,
 view models, views, and a 3D graph control. It references
-the engine only as a library. WPF startup, dialogs,
-dispatcher access, navigation, and the `--sim` headless
-entry point live in the Desktop project.
+the engine project only as a library. WPF startup, dialogs,
+dispatcher access, navigation, and view factories live in the
+Desktop project; startup also dispatches `--sim <run.json>`
+to `SimEntry` without creating a window (the `SimEntry` CLI
+itself lives in `OPEN-LRD/PhysicsSim/Headless/`).
 
 `GraphSynchronization` protects core state and mutable
 foundation objects with a shared synchronization lock.
@@ -127,9 +155,11 @@ Multi-object mutations use `BeginReasoningWriteBatch()` or
 recomputed once and failed writes leave no partial state.
 
 Projects outside the solution (`Generator/`, `RCBench/`,
-and `tools/`) build and run from their own `.csproj`.
-`RCBench`, `tools/LogitCheck`, and `tools/ModelConverter`
-compile production inference sources directly.
+`tools/`, and `OPEN-LRD.ModelFormats.Tests/`) build and run
+from their own `.csproj`. `RCBench`, `tools/LogitCheck`, and
+`tools/ModelConverter` compile production inference sources
+directly; `tools/ModelInspector`, `tools/HardInspector`, and
+the shared-format tests reference `OPEN-LRD.ModelFormats`.
 
 ---
 
@@ -473,10 +503,14 @@ validate the output, and then replace the destination.
 - `MaterializeDiskStore()` loads paged records into
   mutable in-memory dictionaries. It estimates the
   additional working set first, honors an absolute process
-  memory budget, supports cooperative cancellation, and
-  reports per-partition progress. A store whose complete
-  persisted `NodePresentations` partition validates reuses
-  those presentations instead of recalculating them.
+  memory budget, supports cooperative cancellation and
+  progress reporting, and reports per-partition progress. A
+  store whose complete persisted `NodePresentations`
+  partition validates reuses those presentations instead of
+  recalculating them. The Desktop derives its default budget
+  from available physical memory; `OPEN_LRD_MATERIALIZE_MEMORY_LIMIT_MB`
+  overrides it. Materialize diagnostics append to
+  `store-operations.log` next to the executable.
 - `FlushTrustedDiskStore()`, `CompactTrustedDiskStore()`,
   and `ValidateDiskStore()` manage attached stores.
 - Imports can replace current state or merge into it.
@@ -499,78 +533,188 @@ validate the output, and then replace the destination.
 ## 7. Desktop application
 
 `OPEN-LRD.Desktop` is a strict-MVVM WPF application. View
-models contain no WPF references; views use `RelayCommand`,
-`AsyncRelayCommand`, and an `EventToCommand` behavior.
-Services cover core access, dialogs, dispatching, and
-navigation.
+models contain no `System.Windows` references; views use
+`RelayCommand`, `AsyncRelayCommand`, and an `EventToCommand`
+behavior (`CommandRequeryHook` bridges `CommandManager`).
+Services cover core access, dialogs, dispatching, navigation,
+and typed write approval.
 
 ### Launcher
 
-`MainWindow` provides the top-level launcher. **Launch Core**
-initializes `LRD_Core` and updates telemetry: graph epoch,
-trusted/untrusted node counts, trusted link count, storage
-mode, output-gate status, and loaded-model status. An
-`Enable Output Gate` toggle defaults to on and verifies the
-shipped `output-gate.json` SHA-256 before initializing.
+`MainWindow` provides the top-level launcher with **Tools**,
+**Visualizer**, **Lattice**, and **Workbench** buttons, plus
+**Launch Core**, **Reset Core**, and **Refresh Telemetry**.
+Telemetry shows graph epoch, trusted/untrusted node counts,
+trusted link count, storage mode, output-gate status, and
+loaded-model status. An **Enable Output Gate** toggle defaults to
+on and verifies the shipped `output-gate.json` SHA-256 before
+initializing. WPF runs on the software renderer for process
+stability on hybrid-GPU systems.
 
 ### Tools, staging, and promotion
 
-- Source and group attribution from real `SourceBox` and
-  `GroupBox` identities.
-- Chunked file ingestion through `Tool_1` and
-  `ConversationCodec`, with auto-detected or overridden
-  encodings, bounded file/chunk counts, progress reporting,
-  and cancellation. Staged lexical data is untrusted by
-  default.
-- Direct text ingestion into untrusted sentence subgraphs
-  with a dry-run preview.
-- Staging review for untrusted sentences, words, and
-  symbols; token classification across `PartOfSpeech`;
-  `SenseBox` metric calculation; and atomic prevalidated
+`ToolsWindow` combines shared provenance/topic selection
+(base, GUID, trusted `SourceBox`, `GroupBox`, sense, node label,
+or current topic), an `.a12` vocabulary/BPE import and **GCIDE
+cross-link** toolbar with progress and cancellation, and an
+exportable system run log. Vocabulary import and GCIDE
+cross-linking require a loaded model and mutable storage;
+cancelling leaves completed additions and reruns safely.
+
+Its tabs provide:
+
+- **File ingestion:** chunked ingestion through `Tool_1` and
+  `ConversationCodec`, with auto-detected (or format-overridden)
+  Plain Text, CSV, JSON, or XML input, optional Source GUID
+  override, bounded file-MB and chunk counts, dry-run mode,
+  progress reporting, and cancellation. Staged lexical data is
+  untrusted by default.
+- **Direct text:** direct ingestion (up to 1,000 characters) into
+  untrusted sentence subgraphs with a dry-run preview.
+- **Staging & promotion:** filterable review of staged sentences,
+  words, and symbols; diagnostics and placeholder evidence;
+  trusted `SenseBox` creation with metric calculation;
+  `UsageBox` creation; all 17 `PartOfSpeech` classifications plus
+  suggestions, placeholder edits, and atomic prevalidated
   promotion into trusted groups.
-- Checkpoint operations: export, replace/merge import,
-  paged open, materialize, flush, compact, validate,
-  upgrade, and partition diagnostics.
+- **Checkpoints & v4 store:** export, replace or merge import
+  (with incoming layout/link-cost precedence toggle), paged open,
+  materialize with progress and cancellation, flush, compact,
+  validate, v1-to-current upgrade, and per-partition diagnostics.
 
 ### Reasoning workbench
 
-The NLP workbench hosts four tabs:
+`NlpWorkbenchWindow` shares a model bar (load/unload `.a12`,
+auto-sync or import vocabulary and BPE merges into a mutable
+graph, attach/detach `.lora`), a shared output banner (short
+result, streamed/detailed trace, clear, save `.txt`, and an
+OutputGate blocked badge), four primary tabs, and two bottom
+inspection tabs:
 
-1. **Graph explorer:** search trusted and untrusted nodes,
-   inspect summaries, assert typed links, run
-   `FindBestLinkPath`, and apply outcome feedback.
-2. **Skills runner:** evaluate and transform expressions
-   through `ExpressionParser` and `SymbolicSkills`, browse
-   registered `MathFunctionDispatcher` capabilities, and
-   dispatch or stage `FunctionBox` definitions.
-3. **Reasoning cache:** load an `.a12` model and optional
-   `.lora` adapter, render the I_R/I_S prompts, stream
-   prefill and tokens, run sessions, and stage boxed
-   answers. Optional pre-turn `KnowledgeRetriever`
-   grounding and mid-run allowlisted tool calls are
-   available.
-4. **Direct prompt:** single-turn general prompts with
-   optional ChatML framing, streaming, and the same gate
-   and grounding options, without the RC template.
+1. **Graph & LinkLearning:** search trusted nodes and optionally
+   untrusted nodes by label/target kind, inspect summaries and
+   IDs, assert typed semantic links with confidence and label,
+   run Yen `FindBestLinkPath` with max-hops/cost-weight controls,
+   and apply outcome feedback with a learning rate.
+2. **Expressions & Skills Dispatcher:** run `ExpressionParser`
+   and `SymbolicSkills` operations, filter and browse registered
+   `MathFunctionDispatcher` capabilities, fill typed/unit
+   parameter slots, set an expected unit, and dispatch or
+   stage/promote `FunctionBox` definitions.
+3. **Local Reasoning (RcDecoder):** select a registered prompt
+   template (`paper`, `word`, `math`, `physics`, `chat`, or
+   `code`), configure turns/budgets/seed, opt into auto-staging
+   boxed answers, pre-turn `KnowledgeRetriever` grounding (trusted
+   and optionally labelled staged text), and mid-run allowlisted
+   knowledge/math/simulation tools, dictionary stage/edit tools,
+   two-model dictionary trust tools, the per-run scratchpad,
+   read-only coding workspace tools, or approved coding writes
+   with an operator-selected workspace path. Runs stream
+   progress/tokens and can be cancelled or staged manually.
+4. **Direct Single-Turn Prompt:** select Chat or Code prompt
+   templates, configure max tokens/temperature/top-p/seed, optional
+   Phi or ChatML chat framing, optional URL stop sequences in Code
+   mode, and the same grounding options, with streaming and
+   cancellation.
+
+The bottom tabs show **Ranked Candidates & Paths** (minimum
+confidence filter; target/kind/confidence/path score/cost/hops/
+relation/evidence columns) and **Session & RC Turn History**
+(turn, role, prompt/completion token counts, UTC time, content,
+and blocked flags).
 
 ### 3D visualizer
 
-`VisualizerWindow` renders core-provided node positions,
-colors, and sizes plus links in a batched `Viewport3D`.
-`Graph3DControl` provides a fly/orbit camera, raycast
-picking, selection and hover highlights, and decluttered 2D
-labels. The side panel unifies node and link inspection and
-parameter search. View settings expose six sliders
-(movement speed, rotation speed, mesh scale, minimum
-weight/similarity, semantic top-K, and cluster node budget),
-plus label and overlay toggles. Layout biases remain
-core-only.
+`VisualizerWindow` renders core-provided node positions, colors,
+and sizes plus links in a batched `Viewport3D` and provides
+search, inspection, view settings, projections, sphere-first
+cluster navigation, and live reasoning.
+
+- `Graph3DControl` supplies fly/orbit camera controls (WASD,
+  right-drag look, Alt+orbit, wheel zoom, speed scaling),
+  raycast picking for nodes and links, selection and hover
+  highlights, frame/reset, 2D labels in `Focused` or `All Visible`
+  mode, layout spokes/virtual spheres, staged-containment links,
+  and bounded sphere-first cluster overlays.
+- **View modes:** `Mode 0 — Standard Knowledge Graph`;
+  `Mode 1 — Projected Semantic & Layer Links`; `Mode 2 — Tensor &
+  Layer Architecture + Vocab`; `Mode 3 — Token-to-Token Links &
+  Weights Only`; and `Mode 4 — Live Reasoning`.
+- **Sphere-first cluster navigation:** layout buckets and persisted
+  sub-clusters can render as bounded solid spheres (at most 64,
+  with labels) with macro-overview hub badges, aggregated
+  inter-cluster links, and top-weighted landmarks. The
+  cluster/hub focus selector chooses the overview, a primary
+  bucket, or a persisted sub-cluster; sphere picking focuses a
+  bucket; focused leaves load on demand under a leaf node ceiling
+  and cluster node budget with **Load More Leaf Nodes**;
+  cross-cluster neighbors reveal one hop at a time (up to 32
+  total); **Backspace** or the button returns to overview.
+- **Search & inspect:** visibility filtering by label and target
+  kind, plus parameter search across node and link fields (node
+  ID, target ID/kind, label, trust state/class, assertion ID,
+  endpoints, relation, label, origin, and author) with explicit
+  not-found feedback. The unified inspector shows node identity,
+  target kind, trust state/class, 3D position, stored size, trust
+  rating, incident/reference counts, summary, and link assertion,
+  relation, confidence, label, provenance, link cost, and
+  endpoints.
+- **View settings:** sliders for movement speed, rotation speed,
+  mesh scale, minimum link weight/similarity threshold, top-K
+  semantic neighbors, cluster node budget, and leaf node ceiling,
+  plus label/overlay/staged-containment toggles, mouse-axis
+  inversion, and reset.
+- **Projections and similarity:** `Mode 2` loads cached tensor
+  statistics and builds virtual tensor and vocabulary-cluster
+  nodes; `Mode 1` can load virtual transformer layer hubs and
+  project measured L2 norms for a selected Model token or a
+  bounded cluster sample through layer tensors. `Mode 1`/`Mode 3`
+  project top-K embedding cosine neighbors for a selected token or
+  up to eight visible cluster tokens; `Mode 3` shows Model
+  part-of-speech words and `bpe_merge` links.
+- **Live Reasoning (`Mode 4` and the Live Reasoning tab):** steps
+  the loaded model token by token without loading the graph
+  snapshot. The tab exposes prompt, temperature/top-p/top-K/seed,
+  optional model chat framing, start/reset, sample & step, force
+  candidate, preview-as-branch, token logit bias/suppress/clear
+  controls (one-step or persistent), branch list/fork/activate/
+  discard and preview/adopt/discard, and single-layer intervention
+  controls (attention/MLP scales, per-head gates, post-attention/
+  post-MLP embedding-token residual steering, persistence,
+  stage/clear) plus a last-forward trace panel (layer residual
+  norms, selected-layer head norms/gate effect, attention
+  entropy/top attended tokens). The 3D scene shows the prompt
+  anchor, history chain, current token, probability-sized
+  candidates, tail mass, preview styling, and up to eight inactive
+  branch lanes; the inspector exposes live token/candidate
+  metadata. The visualizer opens without eagerly building the graph
+  snapshot; **Refresh Graph** loads it on demand.
+
+Layout biases remain core-only; the visualizer does not expose
+layout-bias editing.
+
+### Graph lattice viewer
+
+`MainWindow` opens `GraphLatticeViewerWindow`, a decoupled
+snapshot/replay viewer that never mutates the solver. It loads
+`<run>.snapshots.bin` replay files, supports frame scrubbing,
+play/pause at 1-60 fps, single-step, first/last, reset embedding,
+and fixed or routing-cost spring embedding modes. It renders
+saturation-thresholded nodes with dominant-component colors and
+size/opacity scaling, top-flux edge filaments (fraction of edges),
+a bounded active-node budget, a 2D XY orthographic slice,
+per-component solo/mute filters, click-to-probe node details, and
+an emergence overlay (classification from `<run>.meta.json` and
+per-frame readout from `<run>.emergence.csv`).
 
 ### Headless simulation
 
-The Desktop project owns the `--sim <run.json>` entry point.
-It runs a configured headless simulation without a window
-and writes a result file.
+Desktop startup recognizes `--sim <run.json>` and runs a
+configured headless simulation without creating a window,
+writing outputs under the application base directory. `SimEntry`
+runs configuration with `graphDir` through the isolated
+`SimGraphBridge`; other runs use `SimRunner` directly. See
+section 9.
 
 ---
 
@@ -695,20 +839,44 @@ and direct calls to registered functions.
 - **`ExtremeScalars`:** extended-exponent scalar
   arithmetic and scalar-field simulation.
 
-### Symbolic, simulation, and knowledge skills
+### Symbolic, simulation, knowledge, workspace, and scratchpad skills
 
 - **`SymbolicSkills`:** string-in/string-out simplify,
   expand, factor, substitute, differentiate, integrate,
   evaluate-at, and polynomial-coefficient operations.
-- **`SimSkills`:** `RunSimulation` reads only a plain config
-  file name from `sim-configs` next to the executable and
-  writes only under the configured output root.
-  `ReadResultSummary` returns bounded column statistics
-  and head/tail rows.
+- **`SimSkills`:** `RunSimulation` accepts only a plain config
+  file name from `sim-configs` next to the executable and returns
+  the written result path relative to the fixed `outputRoot` in
+  `sim-skills.json`. It supports `nbody` runs with built-in pair
+  laws and `graphlattice` runs resolved through the built-in wave
+  and routing-cost law registries; configs with `graphDir` and
+  nbody custom pair-law labels are refused because they require a
+  host graph. `ReadResultSummary` resolves result paths inside the
+  output root and returns columns, row count, per-column min/max,
+  and bounded head/tail rows (`maxSummaryRows`).
 - **`KnowledgeSkills`:** read-only `SearchSentences`,
   `GetGroupSentences`, `SearchGraphNodes`, `GetNodeLinks`,
   and `FindBestGraphPath` queries over core data. These
   are marked non-deterministic for dispatch.
+- **`CodingSkills`, `CodingToolPolicy`, and `CodingToolAudit`:**
+  workspace-scoped code tools. `Read`, `Grep`, `Glob`,
+  `ListDirectory`, and `FileInfo` are read-only; optional `Edit`
+  (requires the current file SHA-256; unique or `replaceAll`
+  match) and `Create` (new UTF-8 files only) require an
+  operator-selected workspace root, write enablement, and per-call
+  approval. Missing ambient policy fails closed; paths are
+  workspace-relative using `/`, results are bounded, sensitive,
+  VCS, build, internal config, store, secret, and model paths are
+  denied, direct file reads/edits are capped at 1 MiB, and calls
+  append to a bounded in-memory ring plus an optional JSONL audit
+  log (the Desktop writes `coding-tool-audit.jsonl` next to the
+  executable).
+- **`ScratchpadSkills`:** per-run RC working memory. `Stage` stores
+  up to 32 normalized entries of at most 1,000 characters
+  (duplicates report the existing ID, and `\boxed{}` is refused);
+  the bounded snapshot (at most 4,000 characters) is injected into
+  the next reasoning turn while the scratchpad tool is enabled.
+  Entries are ephemeral and never persisted.
 
 ---
 
@@ -724,18 +892,53 @@ no `unsafe` code are used.
   3072, 32 layers, 24 query / 8 KV heads, head dim 128,
   partial RoPE of 96 dimensions, FFN 8192, vocab 200064,
   context 16384.
-- `Kernels`: scalar, AVX2, and row-parallel matvec/matmat.
-  Output is bit-identical across batch sizes.
-- `KvCache` and `Attention`: contiguous or paged KV storage
-  in fp32 or int8. `KvPolicy` selects int8 when the maximum
-  context is 4096 positions or more.
+- `Kernels` provides scalar, AVX2/FMA, and row-parallel AVX2
+  matvec engines with bit-identical results across batch sizes and
+  thread counts. `RopeSpec` and `Attention` implement partial RoPE
+  and grouped-query attention with scalar or fused fp32/int8
+  kernels; `Attention` also supports per-head attention capture
+  from contiguous and paged caches.
+- `KvCache` and `Attention`: contiguous or paged KV storage in
+  fp32 or int8. `KvPolicy` selects int8 when the maximum context is
+  4096 positions or more.
 - `KvPaging`: fixed-size block pool with reference counts,
-  copy-on-write forks, and a shared prefix index.
+  copy-on-write forks, and a shared prefix index;
+  `PagedKvSequence` exposes required-free-block calculation before
+  writes.
 - `PrefixCache`: RAM and disk tiers for prefix blocks.
   Hits are verified and are bit-identical to cold prefill.
-- `Decoder` (single sequence, with `PrefillBatched`) and
-  `BatchDecoder` (several paged sequences in one pool).
-- `Sampler`: seeded xoshiro256**, temperature 0.7, top-p 0.8.
+- `Decoder` (single sequence, with optional
+  `StepIntervention`/`StepTrace` forward arguments,
+  `PrefillBatched`, and `Fork`) and `BatchDecoder` (several paged
+  sequences in one pool). Null intervention/trace paths remain
+  bit-identical to the plain forward.
+- `Sampler` (seeded xoshiro256**, temperature 0.7, top-p 0.8) and
+  `StepDistribution`/`TokenSamplingMath` share ordering and top-p
+  math. Distributions expose ranked candidates with logits, raw and
+  filtered sampling probabilities, inclusion flags, entropies,
+  paginated access, and transactional per-token logit bias/
+  suppression (`WithLogitControls`).
+- `TokenStepSession` (`TokenStepOptions`, `TokenStepBranch`,
+  `TokenStepResult`, `TokenStepCapacityException`) drives
+  interactive stepping: deterministic seed+history sampling, forced
+  commits, sampling reconfiguration, copy-on-write branch
+  fork/activate/discard with branch-count and free-block prechecks,
+  OutputGate/stop-token/stop-sequence/repetition/context-full parity,
+  and one-step or persistent candidate token controls.
+- `StepIntervention` (`ResidualSite`) and `StepTrace` /
+  `StepAttentionCapture` / `HeadAttentionSnapshot`: layer
+  attention/MLP residual scales, per-query-head gates,
+  post-attention or post-MLP residual vectors and normalized
+  embedding-row directions, plus residual/head norm traces and
+  optional per-head attention entropy/top-position summaries for one
+  selected layer across contiguous fp32/int8 and paged caches.
+- `ModelWeightInspector`: deterministic tensor summaries (shape,
+  byte size, RMS, group-scale range, adapter factor norms),
+  embedding norms, per-token layer projection L2 norms, and top-K
+  cosine token similarity using an exact scan unless its budget is
+  exceeded, then a deterministic int8-approximation/exact-shortlist
+  two-stage path (`TokenSimilarity`, `TensorStatistics`,
+  `ProjectionNorm`).
 - `ILocalModel` / `IBatchedPrefillModel`: the interfaces
   used by tests and callers.
 - `LoraAdapter`: fp32 rank-r adapters bound to the base
@@ -747,16 +950,27 @@ no `unsafe` code are used.
   implements the GPT-4o pre-tokenizer and special tokens.
 - `WeightFile` (`tools/ModelConverter` output, format A1.2):
   versioned header, exact tensor table, tokenizer section,
-  and a checksum trailer verified before parsing.
+  and a checksum trailer verified before parsing; header and
+  vocabulary summaries can be read without loading full weights.
+- `OPEN_LRD.Reasoning.Training`: `AdamW`, `LoraParameters`,
+  `TrainingMath` (RMSNorm/RoPE/GQA/SwiGLU forward/backward plus
+  fast AVX2 matvec), `TrainingModel`, and atomic, base-hash-bound
+  `TrainingCheckpoint` for resumable C10 LoRA training.
 
-`tools/ModelInspector` inspects GGUF and safetensors
-headers, tensor tables, vocabularies, and source hashes
-through `OPEN-LRD.ModelFormats`, which also decodes the
-GGML quantized types and maps tensor roles for the tools.
-`tools/ModelConverter` produces the int8 A1.2 file.
-`tools/LogitCheck` compares the runtime against an
-independent fp32 reference. `tools/TokenizerConformance`
-checks the tokenizer against external golden vectors.
+`OPEN-LRD.ModelFormats` is the shared UI-free format layer:
+`GgufReader` parses GGUF headers, metadata, and tensor tables;
+`GgufTensorReader`/`GgmlBlockDecoder` stream and dequantize GGML
+blocks; `SafetensorsReader` reads safetensors headers;
+`A12HeaderReader`/`A12TrailerVerifier` parse and verify A1.2
+headers and trailers; `ArchitectureMap`, `ModelDescriptor`, and
+`TensorRole` map tensor names to canonical roles.
+`tools/ModelInspector` renders read-only GGUF/safetensors reports;
+`tools/ModelConverter` produces the int8 A1.2 file;
+`tools/LogitCheck` compares runtime logits against an independent
+fp32 reference (and has a `--step1` incremental check);
+`tools/TokenizerConformance` verifies A1.2 vocabulary/merge order,
+special token IDs, and source hash against the source GGUF and
+writes a gzipped vocabulary JSON.
 
 Recorded on the Phi-4-mini-reasoning file (group 32):
 quantized relative logit RMS about 5.1% with top-1 13 of
@@ -768,7 +982,8 @@ benchmarks and compiles production sources. Its `*.cs.old`
 files are superseded copies kept for reference.
 
 Opt-in real-model tests run with
-`REAL_MODEL=1 REAL_MODEL_A12=<path>`.
+`REAL_MODEL=1 REAL_MODEL_A12=<path>` (see section 11 for
+`--real-model-only`, `REAL_MODEL_RC_FULL`, and `--behavior-check`).
 
 ---
 
@@ -784,6 +999,10 @@ the configured budget.
   budgets, and the context check.
 - `RcPrompts` and `RcPromptTexts` hold versioned I_R and
   I_S prompt constants rendered through `PromptTemplate`.
+  `PromptTemplates` holds versioned, hashed prompt entries
+  (`paper`, `word`, `math`, `physics`, `chat`, `code`) with
+  tool subsets and boxed/free answer protocols; Desktop and
+  QualityGate select entries by id.
 - `RcDecoder.Run` accepts an optional progress callback for
   live prefill, token, and turn updates, and uses batched
   prefill when no adapter is attached.
@@ -810,15 +1029,19 @@ from `[UNTRUSTED/STAGED]` content.
   cannot nest, and are length-capped.
 - `ToolRunner` enforces the allowlist, per-run call limits,
   registered argument names and types, refusal results,
-  and result-size caps.
+  result-size caps, and a maximum of 8 calls per turn.
 - `ToolAllowlist` reads `tool-allowlist.json` and verifies
   its SHA-256. Every entry must name a registered function;
   write-capable functions are marked explicitly.
 - The shipped allowlist covers symbolic, simulation,
-  knowledge, and dictionary skills. Dictionary entries
-  carry an effect (`read`, `stage`, or `trust`); the
-  default policy is read-only.
-- `RcDecoder` can run allowlisted calls after each
+  knowledge, dictionary, coding, and scratchpad skills.
+  Dictionary entries carry an effect (`read`, `stage`, or
+  `trust`); coding write entries are marked `write`. The
+  default Desktop policy is read-only unless the separate
+  operator toggles enable stage/trust, coding tools/writes, or
+  the scratchpad.
+- `RcDecoder` can run allowlisted knowledge, math, simulation,
+  dictionary, coding, and scratchpad calls after each
   reasoning turn and feed results into the next summary
   context. Without a runner the decoder is unchanged.
 
@@ -885,35 +1108,141 @@ the RC run with `OutputBlockedException`. Rules come from
 
 ## 9. Physics simulation
 
-`OPEN_LRD.PhysicsSim` is a pure C# simulation package.
+`OPEN_LRD.PhysicsSim` is a pure C# simulation package with
+UI-free modules, laws, solvers, experiments, headless runners,
+and result/replay formats.
+
+### Core and numerics
 
 - `VecN` supports arbitrary dimensions with an optimized
   3D fast path.
-- `Integrators` provides velocity Verlet and RK4, plus a
-  fixed-step loop. Determinism comes from the caller.
-- `ConjugateGradient` and `Fft` provide a sparse linear
-  solver and radix-2/Bluestein transforms.
+- `Integrators` provides velocity Verlet and RK4, plus the
+  deterministic `FixedStepLoop`.
+- `ConjugateGradient`, `BiConjugateGradientStabilized`, and
+  `Fft` provide sparse linear solvers and radix-2/Bluestein
+  transforms.
+- `PairLaw`/`NewtonianGravity`/`Coulomb` and
+  `ExpressionPairLaw` define pair forces and potentials;
+  `ExpressionPairLaw` reads a two-line force/potential law for
+  graph-registered expression laws.
 - `NBodySystem` supports Newtonian gravity and Coulomb
   pair laws, softening, optional cutoffs, and energy and
   momentum diagnostics.
-- `ExpressionPairLaw` reads a two-line force/potential
-  law, enabling graph-registered expression laws.
-- `SimResultFile` writes and reads CSV or binary result
-  tables with atomic replacement.
-- `SimConfig` parses and validates JSON run configuration
-  under `SimLimits`. Laws are referenced by label only.
-- `SimRunner` runs a headless simulation and returns
-  summary and result information.
-- `SimGraphBridge` registers law nodes, run source nodes,
-  parameter links, and result references in the knowledge
-  graph through batched writes.
-- `Open-LRD.Desktop --sim <run.json>` runs a headless
-  simulation with no window.
+- `SimResultFile` writes and reads CSV or binary result tables
+  with atomic replacement; `SimConfig` parses and validates JSON
+  run configuration under `SimLimits`.
+- `SimRunner` runs `nbody` and `graphlattice` headless runs and
+  returns result paths, metrics, metadata, optional snapshot/replay
+  files, and optional emergence trace information.
 
-Registered laws are internal to tests; expression laws
-reach a run through an existing store. Each graph run
-materializes and rewrites the store, so cost grows with
-store size.
+### Graph lattice
+
+- `GraphLatticeTopology` builds validated sparse undirected
+  topologies with optional deterministic layout coordinates:
+  chain, ring, square/triangular/cubic lattices (periodic or
+  open), octahedron/icosahedron (geodesic subdivisions),
+  dodecahedron, random-geometric and Poisson-disc graphs, and
+  explicit edges.
+- `GraphLatticeSystem` simulates per-node vector states on a graph
+  with synchronous double-buffered ticks, pluggable wave laws and
+  dynamic routing-cost laws, frozen/clamped edge costs,
+  law-independent canonical-load overflow redistribution with
+  carry-forward residual conservation, optional per-component
+  bounds, splash propagation, deterministic parallel wave
+  application at a node threshold (bit-identical to serial), and
+  optional deterministic noise and dynamic shortcut rewiring.
+- `WaveLawRegistry` ships five conservative wave laws: linear,
+  nonlinear local-potential, first-order edge flux, complex NLS
+  (symplectic rotation/dispersion with optional nonlinear
+  mobility), and second-order position-Verlet.
+  `RoutingCostLawRegistry` ships static, load-compressed,
+  wave-modulated, and stateful-relaxed routing-cost laws. Laws
+  declare parameter schemas, optional energy diagnostics,
+  stability/CFL limits, and shortcut affinities; configuration
+  validation and pre-step runtime checks reject unstable steps
+  before state changes.
+- `GraphLatticeNoiseOptions` injects optional deterministic initial
+  or per-step node-state noise, immediate edge-cost noise, and
+  graph-diffusion spatially correlated noise with optional warmup
+  and ramp windows.
+- `GraphLatticeRewiringOptions` optionally adds bounded
+  deterministic shortcut edges on an interval with uniform,
+  clustering, or spreading selection (or law affinity),
+  force/energy weighting, and flux/age pruning.
+  `OverflowRedistributor` implements bounded-cascade overflow
+  redistribution with pending carry-forward residual.
+- `GraphLatticeSnapshot` is the immutable tick contract
+  (topology endpoints, state/saturation/dominant components, edge
+  costs/fluxes, layout positions, and diagnostics).
+  `GraphLatticeCostEmbedding` provides decoupled fixed or
+  routing-cost spring projections.
+
+### Quantum lattice
+
+`QuantumLatticeSystem` is a unitary tight-binding quantum lattice
+on a `GraphLatticeTopology` (`H = coupling * L + diag(onsite)`),
+using a Strang-split onsite phase rotation and a unitary
+Crank-Nicolson hopping step solved with BiCGSTAB. It provides
+onsite potentials, Hamiltonian application, expectation energy,
+Born sampling, and an optional local probability-saturation cap
+with residual reporting. It is currently a library/testbed module
+and is not yet wired into headless run configuration.
+
+### Experiments and analysis
+
+- `GraphLatticeExperiments` provides reproducible presets:
+  soliton-stability/eigenstate, geodesic bending, two-arm
+  interferometer (with optional non-local shortcut, phase shift,
+  and arm blocking), and two-packet collision.
+- `GraphLatticeRunMetrics` and `GraphLatticeAnalysis` summarize
+  conservation, peak saturation, overflow, wave energy, cluster
+  lifetime, stability overlap, dominant temporal/spatial
+  frequencies, deflection, detector coincidence/anti-coincidence/
+  visibility, and emergence fields.
+- `GraphLatticeEmergenceAnalyzer` and `GraphLatticeEmergenceOptions`
+  implement conservative emergence classification (`none`,
+  `stable-structure`, `traveling-front`, `cyclic`, or `mixed`)
+  with selectable profiles, precursor/formation timing, and
+  per-step trace rows.
+- `GraphLatticeSweepRunner` executes deterministic mixed-radix
+  parameter sweeps from a JSON file (`module: graphlattice-sweep`)
+  with typed numeric/string/boolean axes (or numeric ranges),
+  `wave.*`/`routingCost.*` overrides, a 10,000-run cap, and a
+  summary CSV.
+
+### Headless runs, snapshots, and viewer
+
+- `SimConfig` supports `nbody` and `graphlattice` modules with
+  topology, law/parameter, noise, rewiring, snapshot, and emergence
+  settings under `SimLimits`; `GraphLatticeRunConfig` resolves the
+  topology, law parameters, options, emergence settings, initial
+  state, and reproducibility config hash.
+- `SimRunner` writes `<run>.csv` or `<run>.bin` results and, for
+  graph-lattice runs, `<run>.meta.json` metadata, optional
+  `<run>.snapshots.bin` replay data, and `<run>.emergence.csv` when
+  emergence is classified.
+- `GraphLatticeSnapshotFile` and `GraphLatticeSnapshotWriter`
+  stream versioned binary snapshots atomically.
+  `GraphLatticeLiveSession` runs a background solver with a bounded
+  ring buffer, pause, single-step, resume, and published/dropped
+  counters.
+- `GraphLatticeGraphImport` builds a bounded deterministic graph
+  lattice from a trusted OPEN-LRD subgraph with node/edge
+  mappings, collapsed directed-assertion provenance, and
+  existing-core or BFS ring layout coordinates.
+- `SimGraphBridge` stores pair-law text and run/parameter/result
+  records as trusted graph nodes and links through batched writes.
+  Configs with `graphDir` load/materialize/run/record/save the
+  store in an isolated core so the process-wide
+  `LRD_Core.Instance` is never reset or mutated.
+- `SimEntry` is the `--sim <run.json>` CLI used by Desktop
+  startup. `GraphLatticeViewerWindow` replays snapshot files with
+  playback, scrubbing, embedding modes, saturation/flux filtering,
+  component solo/mute, 2D slice, node probing, and emergence
+  sidecars (see section 7).
+- `SimSkills` exposes `RunSimulation`/`ReadResultSummary` to the
+  tool path under the fixed `sim-skills.json` output root (see
+  section 8).
 
 ---
 
@@ -989,39 +1318,55 @@ LinkFeedbackResult feedback = core.ApplyOutcomeFeedback(
 
 `OPEN-LRD.SmokeTests` is a console runner with no external
 test framework. It compiles selected core sources through
-explicit `Compile Include` entries. It covers:
+explicit `Compile Include` entries (add any new `OPEN-LRD/`
+source file there when the smoke suite should exercise it). It
+covers:
 
-- core identity, lifecycle, concurrency, and graph
-  invariants;
+- core identity, lifecycle, concurrency, and graph invariants;
 - node layout, provenance, and presentation behavior;
 - checkpoint paging, integrity, merge, and migration;
 - foundation validation, conversations, functions, usage
-  definitions, and expression parsing;
-- lossless file parsing and writing;
-- mathematics, numerical methods, statistics,
-  optimization, and graph algorithms;
+  definitions, expression parsing, and lossless file parsing and
+  writing;
+- mathematics, numerical methods, statistics, optimization,
+  and graph algorithms;
 - units, measurement, physics, and extreme scalars;
-- link learning, label ranking, physics simulation,
-  knowledge retrieval, dictionary tools, the consensus
-  trust path, output gating, and the inference runtime
-  (kernels, attention, KV paging, prefix caching, batched
-  decoding, tokenizer, adapter).
+- link learning, label ranking, knowledge retrieval, dictionary
+  tools, coding tools/policy/audit, scratchpad, the consensus
+  trust path, and output gating;
+- the local inference runtime: kernels, attention, KV paging,
+  prefix caching, batched decoding, tokenizer, adapter, weight
+  inspector, A12 import and cross-linking, live token stepping
+  and branches, token controls, interventions/traces, and
+  attention capture;
+- PhysicsSim: N-body, graph-lattice topologies, laws, overflow,
+  noise, rewiring, snapshots, visualization, import, emergence,
+  experiments and sweeps, quantum lattice, and graph-store
+  isolation.
 
-The default suite reports **548 passed, 0 failed**. With
-`--scale-gate` it runs two more heavy checks (550 total):
-the seeded 10k-node/100k-link calibration and a worst-case
-search benchmark with tie-heavy and parallel-edge graphs.
-Re-measure and use the printed count rather than
-hard-coding a number.
+The default suite prints its pass count when run. With
+`--scale-gate` (or `OPEN_LRD_RUN_SCALE_GATE=1`) it adds two heavy
+checks: the seeded 10k-node/100k-link calibration gate and a
+worst-case search benchmark with tie-heavy layered and
+parallel-edge graphs. Use the printed count rather than
+hard-coding one.
 
-Optional real-model tests are skipped unless `REAL_MODEL=1`
-and `REAL_MODEL_A12=<path>` are set.
+Optional real-model tests are skipped unless `REAL_MODEL=1` and
+`REAL_MODEL_A12=<path>` are set. `--real-model-only` runs only
+those tests (and exits nonzero if they were skipped);
+`REAL_MODEL_RC_FULL=1` enables the full RC budget;
+`--behavior-check` requires `REAL_MODEL_A12` and runs the
+behavior comparison. `--dispatch-diag` prints registered and
+rejected dispatcher capabilities and scalar expression function
+keys.
 
-`OPEN-LRD.Desktop.Tests` is a Windows-only STA runner for
-MVVM primitives, view models, mock and real core services,
-and window/3D lifecycle. The runner registers **67 tests**;
-run it on Windows for the printed pass count (WSL checks
-compilation only).
+`OPEN-LRD.Desktop.Tests` is a Windows-only STA runner for MVVM
+primitives, view models, mock and real core services, direct
+prompt formatting, main/tools/workbench view models, visualizer
+and live-reasoning behavior, graph-lattice viewer behavior, and
+window/3D lifecycle. Run it on Windows for the printed pass count
+(WSL checks compilation only). The standalone format and
+inspector test runners are listed in sections 1 and 12.
 
 Benchmarks use a Release build. Discard the first pass as
 warm-up and record only a later pass. Store load:
@@ -1033,57 +1378,69 @@ dotnet run -c Release --project \
 ```
 
 Other smoke benchmarks: `--merge-bench`, `--recalc-bench`,
-`--link-path-bench`, and `--dispatch-diag`. Results are
-recorded in `Benchmark.md`.
+`--link-path-bench`, `--layout-bench`, `--graphlattice-bench`,
+and `--dispatch-diag`. Results are recorded in `Benchmark.md`.
 
 ---
 
 ## 12. Auxiliary tools
 
 These projects are not in the solution and build from their
-own `.csproj`:
+own `.csproj` (shared source used by several training/evaluation tools
+lives in `tools/Shared/`):
 
-- `tools/ModelInspector`: read-only GGUF and safetensors
-  header, tensor table, vocabulary, and source-hash
-  inspection over the shared format layer.
-- `OPEN-LRD.ModelFormats` (solution library): GGUF,
-  safetensors, and A12 readers, GGML block decoding,
-  streaming tensor reads, and architecture/tensor-role
-  mapping. It has no runtime or UI dependency.
-- Coding tools: `CodingSkills.Read`, `Grep`, `Glob`, `ListDirectory`, and
-  `FileInfo` inspect an operator-selected workspace; approved `Edit`/`Create`
-  are separately opt-in.
-- RC scratchpad: `ScratchpadSkills.Stage` keeps a bounded per-run working memory
-  that is injected into the next reasoning turn when enabled.
-- `tools/HardInspector`: opt-in deep integrity scanner for
-  GGUF, safetensors, and A12 files, with deterministic
-  markdown findings and exit code 4 on suspect anomalies.
-- `tools/ModelConverter`: converts the BF16 GGUF source to
-  the int8 A1.2 weight format, split fused tensors, and
-  record the source hash. Rebuild it after inference
-  changes.
+- `OPEN-LRD.ModelFormats` (solution library) and
+  `OPEN-LRD.ModelFormats.Tests`: GGUF, safetensors, and A12
+  readers, GGML block decoding, streaming tensor reads, and
+  architecture/tensor-role mapping; the separate test project is
+  a plain console runner with no NuGet packages.
+- `tools/ModelInspector` and `tools/ModelInspector.Tests`:
+  read-only GGUF/safetensors header, tensor table, vocabulary,
+  and source-hash inspection over the shared format layer, plus
+  its standalone regression runner; reports can be written
+  atomically with `--out` or `--append`.
+- `tools/HardInspector` and `tools/HardInspector.Tests`: opt-in
+  deep integrity scanner for GGUF, safetensors, and A12 files,
+  with deterministic markdown findings and exit code 4 when deep
+  findings meet the `--fail-on` threshold (default suspect), plus
+  its fixture/exit-code test runner.
+- `tools/ModelConverter`: converts the BF16 GGUF source to the
+  int8 A1.2 weight format, splits fused tensors, and records the
+  source hash. Rebuild it after inference changes.
 - `tools/LogitCheck`: compares runtime logits against an
-  independent fp32 reference, quantized or dequantized.
-- `tools/TokenizerConformance`: checks the tokenizer
-  against external golden vectors.
-- `tools/QualityGate`: runs the C9 int8-vs-reference gate,
-  the non-gating category report, and the C12 L0/L1
-  feedback-direction harness. Its physics cell is fed by the
-  sim-authored items in `tools/QualityGate/sim-items-seed20261203.jsonl`
-  with per-item configs in `tools/QualityGate/sim-configs/`
-  (regenerate with `Generator sim --out tools/QualityGate`);
-  run it with `--mode category --category physics
+  independent fp32 reference, quantized or dequantized, and
+  includes the `--step1` incremental check.
+- `tools/TokenizerConformance`: verifies A1.2 vocabulary/merge
+  order, special token IDs, and source hash against the source
+  BF16 GGUF, and writes a gzipped vocabulary JSON.
+- `tools/QualityGate`: runs the C9 int8-vs-reference gate
+  (`--mode gate`), the non-gating category report
+  (`--mode category`), the C12 L0/L1 feedback-direction harness
+  (`--mode direction`), and manifest output (`--mode manifest`).
+  Its physics cell is fed by the sim-authored items in
+  `tools/QualityGate/sim-items-seed20261203.jsonl` with per-item
+  configs in `tools/QualityGate/sim-configs/` (regenerate with
+  `dotnet run --project Generator -- sim --out tools/QualityGate`);
+  after `<model> <seed>`, select it with
+  `--mode category --category physics
   --generated tools/QualityGate/sim-items-seed20261203.jsonl`.
-- `tools/GcideImport`: imports the `.a12` vocabulary/BPE
-  graph, the full GCIDE corpus, and the lexical cross-links.
+- `tools/GcideImport`: full GCIDE corpus import, `.a12`
+  vocabulary/BPE graph import, GCIDE-to-vocabulary cross-linking,
+  and A1.2 vocabulary verification modes.
 - `tools/Trainer`, `tools/TrainingData`, `tools/TrainingSamples`,
-  `tools/TrainingMeasure`, and `tools/TrainingEval`: C10
-  manifest, sampling, measurement, training, and evaluation.
-- `Generator/`: generates the fixed RC corpus and imports
-  published sources. Generated output is ignored.
-- `RCBench/`: inference and attention benchmarks that
-  compile production inference sources directly. Rebuild
-  after inference changes; keep `C6_WARMUP` at 1 or more.
+  `tools/TrainingMeasure`, and `tools/TrainingEval`: C10 manifest
+  construction from generated/published corpora, rejection
+  sampling, throughput/step measurement, resumable LoRA training
+  with LR sweeps and `.lora` export, and held-out evaluation.
+- `Generator/`: self-contained RC corpus generator with `generate`
+  and `selftest` commands and C9-B sim-authored physics items and
+  configs with `sim`, using exact self-computed reference answers.
+  Published corpora are supplied separately to the training tools,
+  not imported by Generator; generated output is ignored.
+- `RCBench/`: inference and attention benchmarks that compile
+  production inference sources directly. Rebuild after inference
+  changes; keep `C6_WARMUP` at 1 or more. Its `*.cs.old` files are
+  superseded copies kept for reference.
 
 ## License and attribution
 

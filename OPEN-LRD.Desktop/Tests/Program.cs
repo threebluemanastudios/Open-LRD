@@ -31,6 +31,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             // Step 5: Module 4 - 3D Visualizer, Node/Link Parameter Search & 3-Slider View Settings
             VisualizerViewModelTests.RunAll();
+            LiveReasoningVisualizerTests.RunAll();
             GraphLatticeViewerViewModelTests.RunAll();
 
             // Step 6: Real CoreEngineService <-> LRD_Core Integration

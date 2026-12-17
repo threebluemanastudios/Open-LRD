@@ -204,6 +204,146 @@ namespace OPEN_LRD.Desktop.Models
         string? PromptTemplateId = null,
         IReadOnlyList<string>? StopSequences = null);
 
+    /// <summary>Configuration for a live token-step reasoning session.</summary>
+    public sealed record LiveReasoningOptionsDto(
+        double Temperature = 0.7,
+        double TopP = 0.8,
+        int TopK = 16,
+        ulong Seed = 1,
+        int MaxBranches = 16,
+        bool UseChatTemplate = true,
+        string? PromptTemplateId = null);
+
+    /// <summary>One decoded vocabulary token with readable display text.</summary>
+    public sealed record LiveTokenPieceDto(
+        int TokenId,
+        string DecodedText,
+        string DisplayText);
+
+    /// <summary>One next-token candidate with logit, raw probability, and filtered sampling probability.</summary>
+    public sealed record LiveTokenCandidateDto(
+        int TokenId,
+        int Rank,
+        string DecodedText,
+        string DisplayText,
+        float Logit,
+        double RawProbability,
+        double SamplingProbability,
+        bool IncludedInSampling);
+
+    /// <summary>Active next-token distribution snapshot for the live reasoning view.</summary>
+    public sealed record LiveDistributionDto(
+        int VocabSize,
+        double Temperature,
+        double TopP,
+        int TopK,
+        int GreedyTokenId,
+        int IncludedCount,
+        double TopKProbabilityMass,
+        double TailSamplingProbability,
+        double RawEntropy,
+        double SamplingEntropy,
+        IReadOnlyList<LiveTokenCandidateDto> TopCandidates);
+
+    /// <summary>One live reasoning branch with its generated token history and completion state.</summary>
+    public sealed record LiveReasoningBranchDto(
+        int Id,
+        int? ParentBranchId,
+        int ForkGeneratedCount,
+        bool IsActive,
+        bool IsCompleted,
+        string? StopReason,
+        string Text,
+        IReadOnlyList<LiveTokenPieceDto> GeneratedTokens);
+
+    /// <summary>Complete visualizer-facing snapshot of the active live reasoning session.</summary>
+    public sealed record LiveReasoningSnapshotDto(
+        int PromptTokenCount,
+        LiveTokenPieceDto? PromptTailToken,
+        LiveReasoningBranchDto ActiveBranch,
+        IReadOnlyList<LiveReasoningBranchDto> Branches,
+        LiveDistributionDto? Distribution,
+        double Temperature,
+        double TopP,
+        int TopK,
+        ulong Seed)
+    {
+        /// <summary>Transformer layer count from the loaded model, or 0 when not supplied.</summary>
+        public int LayerCount { get; init; }
+
+        /// <summary>Query-head count from the loaded model, or 0 when not supplied.</summary>
+        public int HeadCount { get; init; }
+
+        /// <summary>Vocabulary size of the loaded model, or 0 when not supplied.</summary>
+        public int VocabSize { get; init; }
+
+        /// <summary>Layer whose attention weights are captured on the next forward, when attention capture is enabled.</summary>
+        public int? TraceCaptureLayer { get; init; }
+
+        /// <summary>Decoded and display-ready prompt token pieces for trace position mapping.</summary>
+        public IReadOnlyList<LiveTokenPieceDto> PromptTokenPieces { get; init; } = Array.Empty<LiveTokenPieceDto>();
+
+        /// <summary>Trace diagnostics for the active branch's most recent forward, or null when none exists.</summary>
+        public LiveStepTraceDto? LastTrace { get; init; }
+
+        /// <summary>True when a single-step or persistent intervention is pending on the session.</summary>
+        public bool HasPendingIntervention { get; init; }
+
+        /// <summary>True when the pending intervention remains active across commits until cleared.</summary>
+        public bool IsInterventionPersistent { get; init; }
+
+        /// <summary>True when per-token logit biases or suppressions are active.</summary>
+        public bool HasTokenControls { get; init; }
+
+        /// <summary>True when active token controls remain applied across commits until cleared.</summary>
+        public bool IsTokenControlsPersistent { get; init; }
+    }
+
+    /// <summary>Result of one sampled or forced live reasoning token step.</summary>
+    public sealed record LiveStepResultDto(
+        LiveReasoningSnapshotDto Snapshot,
+        int ChosenTokenId,
+        string ChosenDecodedText,
+        string ChosenDisplayText,
+        bool WasSampled,
+        bool IsCompleted,
+        string? StopReason);
+
+    /// <summary>Single-layer step intervention settings sent from the live reasoning panel.</summary>
+    public sealed record LiveReasoningInterventionDto(
+        int Layer,
+        double AttentionScale = 1.0,
+        double MlpScale = 1.0,
+        IReadOnlyList<double>? HeadGates = null,
+        double ResidualStrength = 0.0,
+        string ResidualSite = "PostAttention",
+        int? ResidualTokenId = null);
+
+    /// <summary>Per-token next-token selection controls (logit biases and suppressions).</summary>
+    public sealed record LiveReasoningTokenControlsDto(
+        IReadOnlyDictionary<int, double>? LogitBiases = null,
+        IReadOnlyCollection<int>? SuppressedTokenIds = null);
+
+    /// <summary>One ranked attended position and normalized weight for a query head.</summary>
+    public sealed record LiveAttentionHitDto(int Position, double Weight);
+
+    /// <summary>Attention weight summary for one query head at the captured layer.</summary>
+    public sealed record LiveHeadAttentionDto(
+        int Head,
+        double Entropy,
+        IReadOnlyList<LiveAttentionHitDto> TopPositions);
+
+    /// <summary>Attention weight capture for one transformer layer during a step forward.</summary>
+    public sealed record LiveAttentionCaptureDto(int Layer, IReadOnlyList<LiveHeadAttentionDto> Heads);
+
+    /// <summary>Trace diagnostics captured for one committed live reasoning forward pass.</summary>
+    public sealed record LiveStepTraceDto(
+        IReadOnlyList<float> ResidualAfterAttention,
+        IReadOnlyList<float> ResidualAfterMlp,
+        IReadOnlyList<float> HeadNormsBeforeGates,
+        IReadOnlyList<float> HeadNormsAfterGates,
+        LiveAttentionCaptureDto? AttentionCapture);
+
     /// <summary>Live streaming progress update emitted during RC or Direct Single-Turn generation.</summary>
     public sealed record InferenceStreamUpdateDto(
         string StatusLine,

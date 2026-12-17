@@ -91,6 +91,109 @@ namespace OPEN_LRD.PhysicsSim
         }
     }
 
+    /// <summary>
+    /// BiCGSTAB solver for general non-symmetric linear systems, used to solve the complex Crank-Nicolson step
+    /// directly on the real 2N block system without squaring the condition number through the normal equations.
+    /// </summary>
+    public static class BiConjugateGradientStabilized
+    {
+        /// <summary>
+        /// Solves A x = b with BiCGSTAB. The operator does not need to be symmetric, only invertible and stable.
+        /// </summary>
+        /// <param name="apply">Computes A v for a vector v. Must not modify its argument.</param>
+        /// <param name="b">Right-hand side.</param>
+        /// <param name="tolerance">Stop when the residual norm is at most tolerance * ||b||, positive and finite.</param>
+        /// <param name="maxIterations">Iteration cap, positive.</param>
+        /// <returns>The solve result. <see cref="CgResult.Converged"/> is false on breakdown, non-finite values, or the cap.</returns>
+        public static CgResult Solve(Func<double[], double[]> apply, double[] b, double tolerance, int maxIterations)
+        {
+            if (apply is null) throw new ArgumentNullException(nameof(apply));
+            if (b is null) throw new ArgumentNullException(nameof(b));
+            if (!double.IsFinite(tolerance) || tolerance <= 0.0) throw new ArgumentOutOfRangeException(nameof(tolerance));
+            if (maxIterations <= 0) throw new ArgumentOutOfRangeException(nameof(maxIterations));
+            foreach (double value in b)
+            {
+                if (!double.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(b), "Right-hand side must be finite.");
+            }
+
+            int n = b.Length;
+            double[] x = new double[n];
+            double[] r = (double[])b.Clone();
+            double[] rHat = (double[])b.Clone();
+            double[] p = new double[n];
+            double[] v = new double[n];
+            double[] s = new double[n];
+            double[] t = new double[n];
+            double bNorm = Math.Sqrt(Dot(b, b));
+            if (bNorm == 0.0) return new CgResult(x, 0, 0.0, true);
+            if (!double.IsFinite(bNorm)) return new CgResult(x, 0, bNorm, false);
+            double target = tolerance * bNorm;
+            if (!double.IsFinite(target)) return new CgResult(x, 0, target, false);
+
+            double rhoOld = 1.0, alpha = 1.0, omega = 1.0;
+            double rr = Dot(r, r);
+            for (int it = 0; it < maxIterations; it++)
+            {
+                double residual = Math.Sqrt(rr);
+                if (!double.IsFinite(residual)) return new CgResult(x, it, residual, false);
+                if (residual <= target) return new CgResult(x, it, residual, true);
+                double rho = Dot(rHat, r);
+                if (Math.Abs(rho) <= 1e-300 || !double.IsFinite(rho))
+                    return new CgResult(x, it, residual, false);
+                if (it == 0)
+                {
+                    Array.Copy(r, p, n);
+                }
+                else
+                {
+                    double beta = (rho / rhoOld) * (alpha / omega);
+                    for (int i = 0; i < n; i++) p[i] = r[i] + beta * (p[i] - omega * v[i]);
+                }
+                double[] ap = apply(p);
+                if (ap is null || ap.Length != n) throw new InvalidOperationException("Operator returned a vector of the wrong length.");
+                Array.Copy(ap, v, n);
+                double rHatV = Dot(rHat, v);
+                if (Math.Abs(rHatV) <= 1e-300 || !double.IsFinite(rHatV))
+                    return new CgResult(x, it, residual, false);
+                alpha = rho / rHatV;
+                if (!double.IsFinite(alpha)) return new CgResult(x, it, residual, false);
+                for (int i = 0; i < n; i++) s[i] = r[i] - alpha * v[i];
+                double sNorm = Math.Sqrt(Dot(s, s));
+                if (sNorm <= target)
+                {
+                    for (int i = 0; i < n; i++) x[i] += alpha * p[i];
+                    return new CgResult(x, it + 1, sNorm, double.IsFinite(sNorm));
+                }
+                double[] at = apply(s);
+                if (at is null || at.Length != n) throw new InvalidOperationException("Operator returned a vector of the wrong length.");
+                Array.Copy(at, t, n);
+                double tt = Dot(t, t);
+                if (tt == 0.0 || !double.IsFinite(tt)) return new CgResult(x, it, sNorm, false);
+                omega = Dot(t, s) / tt;
+                if (!double.IsFinite(omega)) return new CgResult(x, it, sNorm, false);
+                for (int i = 0; i < n; i++)
+                {
+                    x[i] += alpha * p[i] + omega * s[i];
+                    r[i] = s[i] - omega * t[i];
+                }
+                rr = Dot(r, r);
+                if (!double.IsFinite(rr)) return new CgResult(x, it + 1, Math.Sqrt(rr), false);
+                if (Math.Abs(omega) <= 1e-300)
+                    return new CgResult(x, it + 1, Math.Sqrt(rr), false);
+                rhoOld = rho;
+            }
+            double finalNorm = Math.Sqrt(rr);
+            return new CgResult(x, maxIterations, finalNorm, double.IsFinite(finalNorm) && finalNorm <= target);
+        }
+
+        private static double Dot(double[] a, double[] b)
+        {
+            double s = 0.0;
+            for (int i = 0; i < a.Length; i++) s += a[i] * b[i];
+            return s;
+        }
+    }
+
     /// <summary>Discrete Fourier transform: radix-2 Cooley-Tukey, Bluestein for other lengths.</summary>
     public static class Fft
     {

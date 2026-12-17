@@ -260,7 +260,7 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <summary>Diagnostic counters. Ticks from <see cref="Stopwatch.GetTimestamp"/>.</summary>
         public long AttentionTicks { get; private set; }
 
-        /// <summary>Diagnostic counter: total ticks spent in <see cref="Forward"/>.</summary>
+        /// <summary>Diagnostic counter: total ticks spent in <see cref="Forward(int, int)"/>.</summary>
         public long ForwardTicks { get; private set; }
 
         /// <summary>Contiguous KV cache, for inspection and tests. Throws for a paged decoder.</summary>
@@ -268,6 +268,22 @@ namespace OPEN_LRD.Reasoning.Inference
 
         /// <summary>Paged sequence, or null for a contiguous decoder.</summary>
         public PagedKvSequence? Sequence => seq;
+
+        /// <summary>
+        /// Creates an independent decoder over the same read-only weights using a copy-on-write fork of this
+        /// decoder's paged KV sequence. The fork starts at the same position, shares existing blocks by reference,
+        /// and copies the adapter and kernel selections. Writing into a shared block copies it before writing.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">Thrown when this decoder does not use a paged KV sequence.</exception>
+        public Decoder Fork()
+        {
+            if (seq is null) throw new InvalidOperationException("Decoder.Fork requires a paged KV sequence.");
+            var fork = new Decoder(w, seq.Fork());
+            fork.adapter = adapter;
+            fork.attnKernel = attnKernel;
+            fork.matVecKernel = matVecKernel;
+            return fork;
+        }
 
         /// <summary>Attention kernel. Fused kernels require a matching KV mode.</summary>
         public AttnKernel AttentionKernel
@@ -289,6 +305,9 @@ namespace OPEN_LRD.Reasoning.Inference
             get => matVecKernel;
             set => matVecKernel = value;
         }
+
+        /// <summary>Model shape this decoder was built for.</summary>
+        public ModelConfig Config => cfg;
 
         /// <inheritdoc />
         public int VocabSize => cfg.Vocab;
@@ -330,7 +349,7 @@ namespace OPEN_LRD.Reasoning.Inference
 
         /// <summary>
         /// Attaches a LoRA adapter to this decoder. The adapter must be bound to these weights' file (same SHA-256)
-        /// and match the model shape. It is applied in <see cref="Forward"/>. Prefill paths refuse to run while an
+        /// and match the model shape. It is applied in <see cref="Forward(int, int)"/>. Prefill paths refuse to run while an
         /// adapter is attached, so their results cannot silently skip it.
         /// </summary>
         /// <param name="lora">Adapter.</param>
@@ -363,8 +382,21 @@ namespace OPEN_LRD.Reasoning.Inference
         }
 
         /// <inheritdoc />
+        public float[] Forward(int token, int position) => Forward(token, position, null, null);
+
+        /// <summary>
+        /// Runs one token through the decoder with optional single-step steering and trace capture. Head gates scale
+        /// each query head's attention context before the output projection, attention and MLP scales multiply the
+        /// block's residual contribution, and residual vectors are added after the corresponding residual update.
+        /// With null intervention and trace the logits are bit-identical to <see cref="Forward(int, int)"/>.
+        /// </summary>
+        /// <param name="token">Input token id, in [0, VocabSize).</param>
+        /// <param name="position">Position of this token. Must equal <see cref="Length"/>.</param>
+        /// <param name="intervention">Single-step steering controls, or null for unmodified computation.</param>
+        /// <param name="trace">Optional trace destination to fill, or null to skip capture.</param>
+        /// <returns>Logits for the next token. The array is valid until the next call.</returns>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
-        public float[] Forward(int token, int position)
+        public float[] Forward(int token, int position, StepIntervention? intervention, StepTrace? trace = null)
         {
             if (position != length)
                 throw new InvalidOperationException($"Positions must be sequential: expected {length}, got {position}.");
@@ -372,9 +404,16 @@ namespace OPEN_LRD.Reasoning.Inference
                 throw new InvalidOperationException("Context is full.");
             if ((uint)token >= cfg.Vocab)
                 throw new ArgumentOutOfRangeException(nameof(token));
+            if (intervention is not null && !intervention.Config.Equals(cfg))
+                throw new ArgumentException("Intervention shape does not match the decoder.", nameof(intervention));
+            if (trace is not null && !trace.Config.Equals(cfg))
+                throw new ArgumentException("Trace shape does not match the decoder.", nameof(trace));
 
             long t0 = Stopwatch.GetTimestamp();
             int h = cfg.Hidden;
+            int heads = cfg.Heads;
+            int headDim = cfg.HeadDim;
+            StepAttentionCapture? attentionCapture = trace?.AttentionCapture;
             ReadOnlySpan<sbyte> emb = w.Embedding.Row(token);
             ReadOnlySpan<float> es = w.Embedding.RowScales(token);
             for (int i = 0; i < h; i++) x[i] = emb[i] * es[i / QMat.GroupSize];
@@ -398,9 +437,48 @@ namespace OPEN_LRD.Reasoning.Inference
                 else attention.RunPaged(seq, l, position, q, ctx);
                 AttentionTicks += Stopwatch.GetTimestamp() - ta;
 
+                if (attentionCapture is not null && attentionCapture.Layer == l)
+                {
+                    if (seq is null) attention.Capture(cache!, l, position, q, attentionCapture);
+                    else attention.CapturePaged(seq, l, position, q, attentionCapture);
+                }
+                if (trace is not null)
+                {
+                    for (int head = 0; head < heads; head++)
+                        trace.SetHeadNormBefore(l, head, VectorNorm(ctx.AsSpan(head * headDim, headDim)));
+                }
+                if (intervention is not null && intervention.HasHeadGates(l))
+                {
+                    for (int head = 0; head < heads; head++)
+                    {
+                        float gate = intervention.HeadGateAt(l, head);
+                        if (gate == 1f) continue;
+                        int offset = head * headDim;
+                        for (int d = 0; d < headDim; d++) ctx[offset + d] *= gate;
+                    }
+                }
+                if (trace is not null)
+                {
+                    for (int head = 0; head < heads; head++)
+                        trace.SetHeadNormAfter(l, head, VectorNorm(ctx.AsSpan(head * headDim, headDim)));
+                }
+
                 Mv(w.Wo[l], ctx, xn);
                 adapter?.AddTo(l, LoraAdapter.Kind.O, ctx, xn, 0, h);
-                for (int i = 0; i < h; i++) x[i] += xn[i];
+                float attentionScale = intervention is null ? 1f : intervention.AttentionScaleAt(l);
+                if (attentionScale == 1f)
+                {
+                    for (int i = 0; i < h; i++) x[i] += xn[i];
+                }
+                else
+                {
+                    for (int i = 0; i < h; i++) x[i] += xn[i] * attentionScale;
+                }
+                if (intervention is not null && intervention.AttentionResidualAt(l) is { } attentionResidual)
+                {
+                    for (int i = 0; i < h; i++) x[i] += attentionResidual[i];
+                }
+                if (trace is not null) trace.SetResidualAfterAttention(l, VectorNorm(x));
 
                 RmsNorm(x, w.Norm2[l], xn, w.RmsEpsilon);
                 Mv(w.GateUp[l], xn, gateUp);
@@ -412,7 +490,20 @@ namespace OPEN_LRD.Reasoning.Inference
                 }
                 Mv(w.W2[l], hid, xn);
                 adapter?.AddTo(l, LoraAdapter.Kind.Down, hid, xn, 0, h);
-                for (int i = 0; i < h; i++) x[i] += xn[i];
+                float mlpScale = intervention is null ? 1f : intervention.MlpScaleAt(l);
+                if (mlpScale == 1f)
+                {
+                    for (int i = 0; i < h; i++) x[i] += xn[i];
+                }
+                else
+                {
+                    for (int i = 0; i < h; i++) x[i] += xn[i] * mlpScale;
+                }
+                if (intervention is not null && intervention.MlpResidualAt(l) is { } mlpResidual)
+                {
+                    for (int i = 0; i < h; i++) x[i] += mlpResidual[i];
+                }
+                if (trace is not null) trace.SetResidualAfterMlp(l, VectorNorm(x));
             }
 
             RmsNorm(x, w.NormF, xn, w.RmsEpsilon);
@@ -420,6 +511,17 @@ namespace OPEN_LRD.Reasoning.Inference
             length++;
             ForwardTicks += Stopwatch.GetTimestamp() - t0;
             return logits;
+        }
+
+        private static float VectorNorm(ReadOnlySpan<float> values)
+        {
+            double sum = 0.0;
+            for (int i = 0; i < values.Length; i++)
+            {
+                double value = values[i];
+                sum += value * value;
+            }
+            return (float)Math.Sqrt(sum);
         }
 
         /// <summary>Diagnostic counter: ticks spent in projection matvecs.</summary>

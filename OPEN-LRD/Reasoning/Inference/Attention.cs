@@ -779,6 +779,133 @@ namespace OPEN_LRD.Reasoning.Inference
             }
         }
 
+        // Captures per-query-head attention weights for one layer at one position into a trace destination.
+        // Read-only diagnostic path: scores are computed with the scalar loop and never feed the model output.
+        internal void Capture(KvCache cache, int layer, int pos, ReadOnlySpan<float> q, StepAttentionCapture capture)
+        {
+            ArgumentNullException.ThrowIfNull(cache);
+            ArgumentNullException.ThrowIfNull(capture);
+            if (!cache.Config.Equals(cfg)) throw new ArgumentException("Cache shape does not match the attention instance.", nameof(cache));
+            if ((uint)layer >= cfg.Layers) throw new ArgumentOutOfRangeException(nameof(layer));
+            if ((uint)pos >= cache.Config.MaxSeq) throw new ArgumentOutOfRangeException(nameof(pos));
+            int hd = cfg.HeadDim;
+            int n = cfg.Heads * hd;
+            if (q.Length != n) throw new ArgumentException($"Query must have {n} values.", nameof(q));
+            if (capture.HeadCount != cfg.Heads) throw new ArgumentException("Capture head count does not match the model.", nameof(capture));
+
+            float scale = 1f / MathF.Sqrt(hd);
+            var scores = new float[pos + 1];
+            for (int h = 0; h < cfg.Heads; h++)
+            {
+                int g = h / group;
+                int rowBase = g * cfg.MaxSeq;
+                ReadOnlySpan<float> qh = q.Slice(h * hd, hd);
+                if (cache.Mode == KvMode.Fp32)
+                {
+                    for (int t = 0; t <= pos; t++)
+                    {
+                        ReadOnlySpan<float> kr = cache.KeysF(layer).AsSpan((rowBase + t) * hd, hd);
+                        float dot = 0f;
+                        for (int d = 0; d < hd; d++) dot += qh[d] * kr[d];
+                        scores[t] = dot * scale;
+                    }
+                }
+                else
+                {
+                    for (int t = 0; t <= pos; t++)
+                    {
+                        ReadOnlySpan<sbyte> kr = cache.Keys8(layer).AsSpan((rowBase + t) * hd, hd);
+                        float dot = 0f;
+                        for (int d = 0; d < hd; d++) dot += qh[d] * kr[d];
+                        scores[t] = dot * cache.KeyScale(layer)[rowBase + t] * scale;
+                    }
+                }
+                FinishCaptureHead(scores, capture, h);
+            }
+        }
+
+        internal void CapturePaged(PagedKvSequence seq, int layer, int pos, ReadOnlySpan<float> q, StepAttentionCapture capture)
+        {
+            ArgumentNullException.ThrowIfNull(seq);
+            ArgumentNullException.ThrowIfNull(capture);
+            KvBlockPool pool = seq.Pool;
+            if (!pool.Config.Equals(cfg)) throw new ArgumentException("Pool shape does not match the attention instance.", nameof(seq));
+            if ((uint)layer >= cfg.Layers) throw new ArgumentOutOfRangeException(nameof(layer));
+            if ((uint)pos >= (uint)seq.Length) throw new ArgumentOutOfRangeException(nameof(pos), "Position is not written yet.");
+            int hd = cfg.HeadDim;
+            int n = cfg.Heads * hd;
+            if (q.Length != n) throw new ArgumentException($"Query must have {n} values.", nameof(q));
+            if (capture.HeadCount != cfg.Heads) throw new ArgumentException("Capture head count does not match the model.", nameof(capture));
+
+            float scale = 1f / MathF.Sqrt(hd);
+            var scores = new float[pos + 1];
+            IReadOnlyList<int> table = seq.Table;
+            int bs = pool.BlockSize;
+            for (int h = 0; h < cfg.Heads; h++)
+            {
+                int g = h / group;
+                ReadOnlySpan<float> qh = q.Slice(h * hd, hd);
+                for (int t = 0; t <= pos; t++)
+                {
+                    int row = (table[t / bs] * cfg.KvHeads + g) * bs + (t % bs);
+                    float dot = 0f;
+                    if (pool.Mode == KvMode.Fp32)
+                    {
+                        ReadOnlySpan<float> kr = pool.KeysF[layer].AsSpan(row * hd, hd);
+                        for (int d = 0; d < hd; d++) dot += qh[d] * kr[d];
+                        scores[t] = dot * scale;
+                    }
+                    else
+                    {
+                        ReadOnlySpan<sbyte> kr = pool.Keys8[layer].AsSpan(row * hd, hd);
+                        for (int d = 0; d < hd; d++) dot += qh[d] * kr[d];
+                        scores[t] = dot * pool.KeyScale[layer][row] * scale;
+                    }
+                }
+                FinishCaptureHead(scores, capture, h);
+            }
+        }
+
+        private static void FinishCaptureHead(float[] scores, StepAttentionCapture capture, int head)
+        {
+            int n = scores.Length;
+            float max = float.NegativeInfinity;
+            for (int t = 0; t < n; t++) if (scores[t] > max) max = scores[t];
+            double sum = 0.0;
+            for (int t = 0; t < n; t++) sum += Math.Exp((double)scores[t] - max);
+            double entropy = 0.0;
+            int topK = Math.Min(capture.TopK, n);
+            var top = new AttentionPositionWeight[topK];
+            int count = 0;
+            for (int t = 0; t < n; t++)
+            {
+                double weight = Math.Exp((double)scores[t] - max) / sum;
+                if (weight > 0.0) entropy -= weight * Math.Log(weight);
+                if (count < topK)
+                {
+                    int at = count;
+                    while (at > 0 && weight > top[at - 1].Weight)
+                    {
+                        top[at] = top[at - 1];
+                        at--;
+                    }
+                    top[at] = new AttentionPositionWeight(t, weight);
+                    count++;
+                }
+                else if (weight > top[topK - 1].Weight)
+                {
+                    int at = topK - 1;
+                    while (at > 0 && weight > top[at - 1].Weight)
+                    {
+                        top[at] = top[at - 1];
+                        at--;
+                    }
+                    top[at] = new AttentionPositionWeight(t, weight);
+                }
+            }
+            capture.SetHead(head, entropy, top);
+        }
+
         /// <summary>
         /// Scalar reference attention, one query head at a time. Works on either cache mode, so the int8
         /// kernel can be checked against the same quantized data.

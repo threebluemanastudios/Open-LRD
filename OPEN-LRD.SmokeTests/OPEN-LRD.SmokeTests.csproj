@@ -155,6 +155,9 @@
     <Compile Include="../OPEN-LRD/Reasoning/Inference/Attention.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/Decoder.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/Sampler.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Inference/StepDistribution.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/Inference/StepIntervention.cs" />
+    <Compile Include="../OPEN-LRD/Reasoning/TokenStepSession.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/ILocalModel.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/KvPolicy.cs" />
     <Compile Include="../OPEN-LRD/Reasoning/Inference/PrefixCache.cs" />

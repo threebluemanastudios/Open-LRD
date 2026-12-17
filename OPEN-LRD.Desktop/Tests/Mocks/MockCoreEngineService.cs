@@ -48,6 +48,31 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
         public Func<IProgress<GcideA12CrossLinkProgress>?, CancellationToken, Task<GcideA12CrossLinkResult>>? OnCrossLinkGcideVocabulary { get; set; }
         public Func<string, RcRunOptionsDto, IProgress<InferenceStreamUpdateDto>?, CancellationToken, Task<QueryAnswerResultDto>>? OnRunRc { get; set; }
         public Func<string, DirectPromptOptionsDto, IProgress<InferenceStreamUpdateDto>?, CancellationToken, Task<QueryAnswerResultDto>>? OnRunDirectPrompt { get; set; }
+        public Func<string, LiveReasoningOptionsDto, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnCreateLiveReasoningSession { get; set; }
+        public Func<CancellationToken, Task<LiveStepResultDto>>? OnSampleLiveReasoningToken { get; set; }
+        public Func<int, CancellationToken, Task<LiveStepResultDto>>? OnCommitLiveReasoningToken { get; set; }
+        public Action? OnCloseLiveReasoningSession { get; set; }
+        public Func<LiveReasoningInterventionDto?, bool, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnConfigureLiveReasoningIntervention { get; set; }
+        public Func<int, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnConfigureLiveReasoningTraceLayer { get; set; }
+        public Func<LiveReasoningTokenControlsDto?, bool, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnConfigureLiveReasoningTokenControls { get; set; }
+        public Func<bool, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnForkLiveReasoningBranch { get; set; }
+        public Func<int, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnActivateLiveReasoningBranch { get; set; }
+        public Func<int, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnDiscardLiveReasoningBranch { get; set; }
+        public string? LastLivePrompt { get; private set; }
+        public LiveReasoningOptionsDto? LastLiveOptions { get; private set; }
+        public int? LastLiveCommittedTokenId { get; private set; }
+        public LiveReasoningInterventionDto? LastLiveIntervention { get; private set; }
+        public bool? LastLiveInterventionPersistent { get; private set; }
+        public int? LastLiveTraceLayer { get; private set; }
+        public LiveReasoningTokenControlsDto? LastLiveTokenControls { get; private set; }
+        public bool? LastLiveTokenControlsPersistent { get; private set; }
+        public bool? LastLiveForkActivate { get; private set; }
+        public int? LastLiveActivatedBranchId { get; private set; }
+        public int? LastLiveDiscardedBranchId { get; private set; }
+        public int LiveSampleCalls { get; private set; }
+        public int LiveCloseCalls { get; private set; }
+        public bool HasActiveLiveReasoningSession => liveSessionActive;
+        private bool liveSessionActive;
         public Func<int, int, CancellationToken, Task<VisualizerSnapshotDto>>? OnBuildGraphSnapshot { get; set; }
         public Func<CancellationToken, Task<VisualizerOverviewDto>>? OnBuildVisualizerOverview { get; set; }
         public Func<VisualizerScopeRequest, CancellationToken, Task<VisualizerScopeDto>>? OnGetVisualizerScope { get; set; }
@@ -512,6 +537,145 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
                 outTurn
             };
             return Task.FromResult(new QueryAnswerResultDto(outTurn.Content, outTurn.Content, false, null, Array.Empty<CandidateDisplayRow>(), turns));
+        }
+
+        public async Task<LiveReasoningSnapshotDto> CreateLiveReasoningSessionAsync(
+            string prompt,
+            LiveReasoningOptionsDto options,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LastLivePrompt = prompt;
+            LastLiveOptions = options;
+            if (OnCreateLiveReasoningSession is not null)
+            {
+                LiveReasoningSnapshotDto snapshot = await OnCreateLiveReasoningSession(prompt, options, cancellationToken);
+                liveSessionActive = true;
+                return snapshot;
+            }
+            liveSessionActive = true;
+            var branch = new LiveReasoningBranchDto(0, null, 0, true, false, null, string.Empty, Array.Empty<LiveTokenPieceDto>());
+            return new LiveReasoningSnapshotDto(
+                1,
+                new LiveTokenPieceDto(0, "prompt", "prompt"),
+                branch,
+                new[] { branch },
+                null,
+                options.Temperature,
+                options.TopP,
+                options.TopK,
+                options.Seed);
+        }
+
+        public async Task<LiveStepResultDto> SampleLiveReasoningTokenAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LiveSampleCalls++;
+            if (OnSampleLiveReasoningToken is not null)
+            {
+                return await OnSampleLiveReasoningToken(cancellationToken);
+            }
+            throw new InvalidOperationException("No mock live sample delegate configured.");
+        }
+
+        public async Task<LiveStepResultDto> CommitLiveReasoningTokenAsync(int tokenId, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LastLiveCommittedTokenId = tokenId;
+            if (OnCommitLiveReasoningToken is not null)
+            {
+                return await OnCommitLiveReasoningToken(tokenId, cancellationToken);
+            }
+            throw new InvalidOperationException("No mock live commit delegate configured.");
+        }
+
+        public async Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningInterventionAsync(
+            LiveReasoningInterventionDto? intervention,
+            bool persistent = false,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LastLiveIntervention = intervention;
+            LastLiveInterventionPersistent = persistent;
+            if (OnConfigureLiveReasoningIntervention is not null)
+            {
+                return await OnConfigureLiveReasoningIntervention(intervention, persistent, cancellationToken);
+            }
+            throw new InvalidOperationException("No mock live intervention delegate configured.");
+        }
+
+        public async Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningTraceLayerAsync(
+            int layer,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LastLiveTraceLayer = layer;
+            if (OnConfigureLiveReasoningTraceLayer is not null)
+            {
+                return await OnConfigureLiveReasoningTraceLayer(layer, cancellationToken);
+            }
+            throw new InvalidOperationException("No mock live trace-layer delegate configured.");
+        }
+
+        public async Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningTokenControlsAsync(
+            LiveReasoningTokenControlsDto? controls,
+            bool persistent = false,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LastLiveTokenControls = controls;
+            LastLiveTokenControlsPersistent = persistent;
+            if (OnConfigureLiveReasoningTokenControls is not null)
+            {
+                return await OnConfigureLiveReasoningTokenControls(controls, persistent, cancellationToken);
+            }
+            throw new InvalidOperationException("No mock live token-controls delegate configured.");
+        }
+
+        public async Task<LiveReasoningSnapshotDto> ForkLiveReasoningBranchAsync(
+            bool activate = true,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LastLiveForkActivate = activate;
+            if (OnForkLiveReasoningBranch is not null)
+            {
+                return await OnForkLiveReasoningBranch(activate, cancellationToken);
+            }
+            throw new InvalidOperationException("No mock live fork delegate configured.");
+        }
+
+        public async Task<LiveReasoningSnapshotDto> ActivateLiveReasoningBranchAsync(
+            int branchId,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LastLiveActivatedBranchId = branchId;
+            if (OnActivateLiveReasoningBranch is not null)
+            {
+                return await OnActivateLiveReasoningBranch(branchId, cancellationToken);
+            }
+            throw new InvalidOperationException("No mock live activate-branch delegate configured.");
+        }
+
+        public async Task<LiveReasoningSnapshotDto> DiscardLiveReasoningBranchAsync(
+            int branchId,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LastLiveDiscardedBranchId = branchId;
+            if (OnDiscardLiveReasoningBranch is not null)
+            {
+                return await OnDiscardLiveReasoningBranch(branchId, cancellationToken);
+            }
+            throw new InvalidOperationException("No mock live discard-branch delegate configured.");
+        }
+
+        public void CloseLiveReasoningSession()
+        {
+            liveSessionActive = false;
+            LiveCloseCalls++;
+            OnCloseLiveReasoningSession?.Invoke();
         }
 
         public Task<Guid> StageRcAnswerAsync(Guid sessionId, string boxedAnswer, CancellationToken cancellationToken = default)

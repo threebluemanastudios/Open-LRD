@@ -251,7 +251,7 @@ namespace OPEN_LRD.PhysicsSim.Headless
             else SimResultFile.WriteBinary(filePath, table);
             string metadataPath = Path.Combine(directory, config.RunName + ".meta.json");
             WriteGraphLatticeMetadata(metadataPath, config, latticeConfig, snapshotCount, emergenceReport, emergenceTracePath,
-                system.Topology.EdgeCount);
+                system.Topology.EdgeCount, system.ShortcutPrunedCount);
 
             GraphLatticeDiagnostics last = diagnostics[diagnostics.Count - 1];
             return new SimRunResult(config.RunName, filePath, config.Format, config.Steps, diagnostics.Count,
@@ -286,6 +286,7 @@ namespace OPEN_LRD.PhysicsSim.Headless
             {
                 "step", "time", "totalLoad", "totalAbsoluteLoad", "conservationError", "peakSaturation",
                 "activeCount", "overflowVolume", "overflowRedistributed", "overflowResidual",
+                "normSquared", "waveEnergy", "pendingResidual",
             };
             List<double[]> rows = new List<double[]>(diagnostics.Count);
             foreach (GraphLatticeDiagnostics d in diagnostics)
@@ -294,13 +295,15 @@ namespace OPEN_LRD.PhysicsSim.Headless
                 {
                     (double)d.Step, d.Time, d.TotalLoad, d.TotalAbsoluteLoad, d.ConservationError, d.PeakSaturation,
                     d.ActiveCount, d.OverflowVolume, d.OverflowRedistributed, d.OverflowResidual,
+                    d.NormSquared, d.WaveEnergy, d.PendingResidual,
                 });
             }
             return new SimResultTable(columns, rows);
         }
 
         private static void WriteGraphLatticeMetadata(string path, SimConfig config, GraphLatticeRunConfig lattice,
-            int snapshotCount, GraphLatticeEmergenceReport emergence, string emergenceTracePath, int finalEdgeCount)
+            int snapshotCount, GraphLatticeEmergenceReport emergence, string emergenceTracePath, int finalEdgeCount,
+            int prunedShortcutCount)
         {
             SortedDictionary<string, object> root = new SortedDictionary<string, object>(StringComparer.Ordinal)
             {
@@ -410,7 +413,19 @@ namespace OPEN_LRD.PhysicsSim.Headless
                     ["addPerPass"] = rewiring.AddPerPass,
                     ["maxAddedEdges"] = rewiring.MaxAddedEdges,
                     ["shortcutWeight"] = rewiring.ShortcutWeight,
+                    ["correlation"] = rewiring.Mode switch
+                    {
+                        GraphLatticeShortcutMode.Clustering => "cluster",
+                        GraphLatticeShortcutMode.Spreading => "spread",
+                        GraphLatticeShortcutMode.Uniform => "uniform",
+                        _ => "auto",
+                    },
+                    ["forceWeight"] = rewiring.ForceWeight,
+                    ["energyWeight"] = rewiring.EnergyWeight,
+                    ["pruneThreshold"] = rewiring.PruneThreshold,
+                    ["maxAgeTicks"] = rewiring.MaxAgeTicks,
                     ["shortcutEdges"] = finalEdgeCount - lattice.Topology.EdgeCount,
+                    ["shortcutPrunedEdges"] = prunedShortcutCount,
                 };
             }
             if (lattice.Options.Noise is GraphLatticeNoiseOptions noise)

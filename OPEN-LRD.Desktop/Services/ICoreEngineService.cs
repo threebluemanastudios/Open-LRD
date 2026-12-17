@@ -219,6 +219,56 @@ namespace OPEN_LRD.Desktop.Services
             IProgress<InferenceStreamUpdateDto>? streamProgress = null,
             CancellationToken cancellationToken = default);
 
+        /// <summary>Gets whether a live token-step reasoning session is currently active on the loaded model.</summary>
+        bool HasActiveLiveReasoningSession { get; }
+
+        /// <summary>Creates and prefills a live token-step reasoning session on the loaded model.</summary>
+        Task<LiveReasoningSnapshotDto> CreateLiveReasoningSessionAsync(
+            string prompt,
+            LiveReasoningOptionsDto options,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Samples one token from the active live session's filtered distribution, commits it, and returns the updated state.</summary>
+        Task<LiveStepResultDto> SampleLiveReasoningTokenAsync(CancellationToken cancellationToken = default);
+
+        /// <summary>Forces one token id on the active live session, commits it, and returns the updated state.</summary>
+        Task<LiveStepResultDto> CommitLiveReasoningTokenAsync(int tokenId, CancellationToken cancellationToken = default);
+
+        /// <summary>Stages or clears a single-layer intervention for the next committed forward pass.</summary>
+        Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningInterventionAsync(
+            LiveReasoningInterventionDto? intervention,
+            bool persistent = false,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Selects the transformer layer whose attention weights are captured on future forwards.</summary>
+        Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningTraceLayerAsync(
+            int layer,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Applies or clears per-token logit biases and suppressions on the active next-token decision.</summary>
+        Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningTokenControlsAsync(
+            LiveReasoningTokenControlsDto? controls,
+            bool persistent = false,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Forks the active live reasoning branch using copy-on-write KV blocks.</summary>
+        Task<LiveReasoningSnapshotDto> ForkLiveReasoningBranchAsync(
+            bool activate = true,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Activates an existing live reasoning branch.</summary>
+        Task<LiveReasoningSnapshotDto> ActivateLiveReasoningBranchAsync(
+            int branchId,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Discards a non-active live reasoning branch and releases its KV blocks.</summary>
+        Task<LiveReasoningSnapshotDto> DiscardLiveReasoningBranchAsync(
+            int branchId,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Closes the active live reasoning session and releases its KV blocks.</summary>
+        void CloseLiveReasoningSession();
+
         /// <summary>Stages a boxed answer for an existing RcSession under OutputGate enforcement.</summary>
         Task<Guid> StageRcAnswerAsync(Guid sessionId, string boxedAnswer, CancellationToken cancellationToken = default);
 

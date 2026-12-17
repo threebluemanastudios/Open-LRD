@@ -173,6 +173,8 @@ namespace OPEN_LRD.SmokeTests
             ScratchpadToolTests.RunAll();
             StopSequenceTests.RunAll();
             OutputGateTests.RunAll();
+            TokenStepSessionTests.RunAll();
+            StepInterventionTests.RunAll();
 
             Console.WriteLine($"{passed} passed, {failed} failed");
             Environment.ExitCode = failed == 0 ? 0 : 1;
