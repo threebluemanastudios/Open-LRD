@@ -16,6 +16,7 @@ namespace OPEN_LRD.SmokeTests
         public static void RunAll()
         {
             Run("Graph lattice dynamic shortcut edges are deterministic, bounded, and recorded", TestRewiring);
+            Run("Graph lattice rewiring keeps edge weights, flux, and wave energy on the rewire tick", TestRewirePreservesWaveState);
             Run("Graph lattice optional component bound clamps non-canonical components and conserves load", TestComponentBound);
             Run("Graph lattice parallel wave application is bit-identical to the serial path", TestParallelWave);
             Run("Quantum lattice saturation cap bounds probabilities and conserves norm modulo residual", TestQuantumSaturation);
@@ -198,6 +199,39 @@ namespace OPEN_LRD.SmokeTests
             {
                 Cleanup(dir);
             }
+        }
+
+        private static void TestRewirePreservesWaveState()
+        {
+            GraphLatticeSystem system = RewiredSystem(5);
+            SeedInitial(system, 3);
+            const int steps = 6;
+            List<GraphLatticeDiagnostics> diagnostics = system.Simulate(0.05, steps, 1);
+            Assert(diagnostics.Count == steps + 1, "one diagnostic record per step plus the initial state.");
+
+            // Rewiring runs every two steps and happens after the wave, so those ticks must still report the wave
+            // that just ran instead of a zeroed topology.
+            for (int step = 2; step <= steps; step += 2)
+            {
+                GraphLatticeDiagnostics diagnosticsAtRewire = diagnostics[step];
+                Assert(diagnosticsAtRewire.WaveEnergy > 0.0,
+                    $"wave energy is lost on rewire tick {step}: {diagnosticsAtRewire.WaveEnergy}.");
+            }
+
+            for (int edge = 0; edge < system.Topology.EdgeCount; edge++)
+            {
+                Assert(system.GetEdgeWeight(edge) > 0.0, $"edge {edge} lost its dispersion weight after rewiring.");
+            }
+
+            double fluxMagnitude = 0.0;
+            for (int edge = 0; edge < system.Topology.EdgeCount; edge++)
+            {
+                for (int component = 0; component < system.Dimension; component++)
+                {
+                    fluxMagnitude += Math.Abs(system.GetLastEdgeFlux(edge, component));
+                }
+            }
+            Assert(fluxMagnitude > 0.0, "edge flux is preserved across the final rewiring pass.");
         }
 
         private static void TestComponentBound()

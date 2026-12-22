@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace OPEN_LRD.Reasoning.Inference
@@ -141,7 +142,12 @@ namespace OPEN_LRD.Reasoning.Inference
         private readonly Dictionary<ulong, LinkedListNode<KvBlock>> hot = new Dictionary<ulong, LinkedListNode<KvBlock>>();
         private readonly LinkedList<KvBlock> lru = new LinkedList<KvBlock>();
         private readonly string? diskDir;
+        private readonly long maximumDiskBytes;
+        private long diskBytes;
         private long hits, diskHits, misses, evictions, diskWrites, corrupt;
+
+        /// <summary>Default tier-2 budget: 1 GiB.</summary>
+        public const long DefaultMaximumDiskBytes = 1L << 30;
 
         /// <summary>Creates a prefix cache for one model shape and precision.</summary>
         /// <param name="config">Model shape. Blocks from other shapes are never used.</param>
@@ -149,7 +155,12 @@ namespace OPEN_LRD.Reasoning.Inference
         /// <param name="blockTokens">Tokens per block, positive and at most MaxSeq.</param>
         /// <param name="hotBudgetBytes">RAM budget for tier 1. Must be positive.</param>
         /// <param name="diskDirectory">Directory for tier 2, or null to disable the disk tier.</param>
-        public PrefixCache(ModelConfig config, KvMode mode, int blockTokens, long hotBudgetBytes, string? diskDirectory = null)
+        /// <param name="maximumDiskBytes">
+        /// Tier-2 budget in bytes. Oldest blocks are deleted when a write exceeds it. Non-positive uses
+        /// <see cref="DefaultMaximumDiskBytes"/>.
+        /// </param>
+        public PrefixCache(ModelConfig config, KvMode mode, int blockTokens, long hotBudgetBytes, string? diskDirectory = null,
+            long maximumDiskBytes = DefaultMaximumDiskBytes)
         {
             config.Validate();
             if (blockTokens < 1 || blockTokens > config.MaxSeq) throw new ArgumentOutOfRangeException(nameof(blockTokens));
@@ -159,8 +170,23 @@ namespace OPEN_LRD.Reasoning.Inference
             BlockTokens = blockTokens;
             HotBudgetBytes = hotBudgetBytes;
             diskDir = diskDirectory;
-            if (diskDir is not null) Directory.CreateDirectory(diskDir);
+            this.maximumDiskBytes = maximumDiskBytes > 0 ? maximumDiskBytes : DefaultMaximumDiskBytes;
+            if (diskDir is not null)
+            {
+                Directory.CreateDirectory(diskDir);
+                foreach (string file in Directory.EnumerateFiles(diskDir, "*" + FileExtension))
+                {
+                    try { diskBytes += new FileInfo(file).Length; }
+                    catch (IOException) { }
+                }
+            }
         }
+
+        /// <summary>Bytes currently held by the disk tier.</summary>
+        public long DiskBytes => diskBytes;
+
+        /// <summary>Disk tier budget in bytes.</summary>
+        public long MaximumDiskBytes => maximumDiskBytes;
 
         /// <summary>Model shape.</summary>
         public ModelConfig Config { get; }
@@ -281,37 +307,81 @@ namespace OPEN_LRD.Reasoning.Inference
         {
             string path = FilePath(b.Hash);
             if (File.Exists(path)) return;
-            using FileStream fs = File.Create(path);
-            using BinaryWriter w = new BinaryWriter(fs);
-            w.Write(Magic);
-            w.Write(FileVersion);
-            w.Write((byte)b.Mode);
-            w.Write(b.Config.Hidden);
-            w.Write(b.Config.Layers);
-            w.Write(b.Config.KvHeads);
-            w.Write(b.Config.HeadDim);
-            w.Write(b.Config.Vocab);
-            w.Write(b.Count);
-            w.Write(b.Hash);
-            w.Write(b.Parent);
-            w.Write(MemoryMarshal.AsBytes(b.Tokens.AsSpan()));
-            w.Write(MemoryMarshal.AsBytes(b.Logits.AsSpan()));
-            for (int l = 0; l < b.Config.Layers; l++)
+            // Write to a temporary file and rename it into place, so a crash never leaves a
+            // half-written block under the final name.
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
             {
-                if (b.Mode == KvMode.Fp32)
+                using (FileStream fs = File.Create(temp))
+                using (BinaryWriter w = new BinaryWriter(fs))
                 {
-                    w.Write(MemoryMarshal.AsBytes(b.KeysF[l].AsSpan()));
-                    w.Write(MemoryMarshal.AsBytes(b.ValsF[l].AsSpan()));
+                    w.Write(Magic);
+                    w.Write(FileVersion);
+                    w.Write((byte)b.Mode);
+                    w.Write(b.Config.Hidden);
+                    w.Write(b.Config.Layers);
+                    w.Write(b.Config.KvHeads);
+                    w.Write(b.Config.HeadDim);
+                    w.Write(b.Config.Vocab);
+                    w.Write(b.Count);
+                    w.Write(b.Hash);
+                    w.Write(b.Parent);
+                    w.Write(MemoryMarshal.AsBytes(b.Tokens.AsSpan()));
+                    w.Write(MemoryMarshal.AsBytes(b.Logits.AsSpan()));
+                    for (int l = 0; l < b.Config.Layers; l++)
+                    {
+                        if (b.Mode == KvMode.Fp32)
+                        {
+                            w.Write(MemoryMarshal.AsBytes(b.KeysF[l].AsSpan()));
+                            w.Write(MemoryMarshal.AsBytes(b.ValsF[l].AsSpan()));
+                        }
+                        else
+                        {
+                            w.Write(MemoryMarshal.AsBytes(b.Keys8[l].AsSpan()));
+                            w.Write(MemoryMarshal.AsBytes(b.Vals8[l].AsSpan()));
+                            w.Write(MemoryMarshal.AsBytes(b.KeyScale[l].AsSpan()));
+                            w.Write(MemoryMarshal.AsBytes(b.ValScale[l].AsSpan()));
+                        }
+                    }
                 }
-                else
+                if (File.Exists(path))
                 {
-                    w.Write(MemoryMarshal.AsBytes(b.Keys8[l].AsSpan()));
-                    w.Write(MemoryMarshal.AsBytes(b.Vals8[l].AsSpan()));
-                    w.Write(MemoryMarshal.AsBytes(b.KeyScale[l].AsSpan()));
-                    w.Write(MemoryMarshal.AsBytes(b.ValScale[l].AsSpan()));
+                    // A concurrent writer stored this hash first; keep the first file.
+                    return;
                 }
+                File.Move(temp, path);
+                diskBytes += new FileInfo(path).Length;
+                diskWrites++;
+                EnforceDiskBudget(path);
             }
-            diskWrites++;
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+        }
+
+        // Deletes the oldest disk blocks until the tier is back under its budget. The block just
+        // written is always kept, so a single oversized block cannot evict itself.
+        private void EnforceDiskBudget(string justWritten)
+        {
+            if (diskDir is null || diskBytes <= maximumDiskBytes) return;
+            List<FileInfo> files = new DirectoryInfo(diskDir).GetFiles("*" + FileExtension)
+                .OrderBy(file => file.LastWriteTimeUtc)
+                .ThenBy(file => file.Name, StringComparer.Ordinal)
+                .ToList();
+            foreach (FileInfo file in files)
+            {
+                if (diskBytes <= maximumDiskBytes) break;
+                if (string.Equals(file.FullName, justWritten, StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    long length = file.Length;
+                    file.Delete();
+                    diskBytes -= length;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
 
         // Returns null for a missing file. A file that fails validation counts as corrupt and is treated as a miss.

@@ -61,7 +61,8 @@ void Run(string name, Action test)
     catch (Exception e)
     {
         failed++;
-        Console.WriteLine("FAIL " + name + ": " + e.Message);
+        Console.WriteLine("FAIL " + name + ": " + e.GetType().Name + ": " + e.Message);
+            Console.WriteLine(e.StackTrace);
     }
 }
 

@@ -284,12 +284,12 @@ namespace OPEN_LRD.Reasoning.Inference
             if (temperature == 0.0)
             {
                 probs[best] = 1.0;
-                float[] values = logits.ToArray();
-                Array.Sort(order, (a, b) =>
-                {
-                    int c = values[b].CompareTo(values[a]);
-                    return c != 0 ? c : a.CompareTo(b);
-                });
+                // Sort by negated logit so the array sort is ascending, then restore the "lower id first"
+                // tie rule that the unstable array sort does not preserve.
+                double[] keys = new double[n];
+                for (int i = 0; i < n; i++) keys[i] = -(double)logits[i];
+                Array.Sort(keys, order);
+                SortTieRunsByIndex(keys, order);
                 keep = 1;
                 cumulative = 1.0;
                 return;
@@ -304,11 +304,12 @@ namespace OPEN_LRD.Reasoning.Inference
             }
             for (int i = 0; i < n; i++) probs[i] /= total;
 
-            Array.Sort(order, (a, b) =>
-            {
-                int c = probs[b].CompareTo(probs[a]);
-                return c != 0 ? c : a.CompareTo(b);
-            });
+            // Same ordering as a comparison sort on (probability desc, id asc), but the key comparison runs
+            // in native array-sort code instead of a per-comparison delegate call.
+            double[] sortKeys = new double[n];
+            for (int i = 0; i < n; i++) sortKeys[i] = -probs[i];
+            Array.Sort(sortKeys, order);
+            SortTieRunsByIndex(sortKeys, order);
 
             cumulative = 0.0;
             keep = 0;
@@ -317,6 +318,21 @@ namespace OPEN_LRD.Reasoning.Inference
                 cumulative += probs[order[keep]];
                 keep++;
                 if (cumulative >= topP) break;
+            }
+        }
+
+        // Array.Sort is unstable. Runs of equal keys are re-sorted by token id so the result matches the
+        // documented "higher probability first, lower id on ties" rule exactly.
+        private static void SortTieRunsByIndex(double[] keys, int[] order)
+        {
+            int n = keys.Length;
+            int start = 0;
+            while (start < n)
+            {
+                int end = start + 1;
+                while (end < n && keys[end] == keys[start]) end++;
+                if (end - start > 1) Array.Sort(order, start, end - start);
+                start = end;
             }
         }
 

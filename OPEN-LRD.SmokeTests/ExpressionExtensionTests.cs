@@ -20,6 +20,7 @@ namespace OPEN_LRD.SmokeTests
             Run("Expression extensions integrate additional functions", TestIntegration);
             Run("Expression extensions simplify algebraic identities", TestSimplificationIdentities);
             Run("Expression extensions desugar let bindings", TestLetBindings);
+            Run("Expression extensions bound exponential let substitution", TestLetSubstitutionBound);
             Run("Expression extensions validate error cases", TestErrorCases);
         }
 
@@ -172,6 +173,30 @@ namespace OPEN_LRD.SmokeTests
             AssertEqual(Math_3.Evaluate("let(x = x + 1, x * 2)", "x", 3.0), 8.0, "let binding shadows outer variable");
             AssertEqual(Math_3.Evaluate(Math_3.Differentiate("let(y = x^2, y + x)", "x"), "x", 3.0), 7.0, "let desugars for calculus");
             AssertEqual(Math_3.Evaluate("let(y = 1 / 0, 5)", "x", 0.0), 5.0, "unused let bindings are removed before evaluation");
+        }
+
+        private static void TestLetSubstitutionBound()
+        {
+            // Each binding doubles the previous one (the free variable stops constant folding).
+            // Without a per-substitution bound this exhausts memory long before the final size check runs.
+            var text = new System.Text.StringBuilder("let a = z + 1");
+            for (int i = 1; i < 20; i++)
+            {
+                char previous = (char)('a' + i - 1);
+                char current = (char)('a' + i);
+                text.Append(", ").Append(current).Append(" = ").Append(previous).Append(" ^ ").Append(previous);
+            }
+            text.Append(" in a");
+            // The chain must be rejected with a managed exception, never by exhausting memory or hanging.
+            // Today simplification rejects it first; the parser's projected-size guard is the backstop.
+            try
+            {
+                Math_3.Evaluate(text.ToString(), "z", 1.0);
+                Assert(false, "exponential let growth must be rejected");
+            }
+            catch (Exception e) when (e is FormatException or ArgumentOutOfRangeException or InvalidOperationException or OverflowException)
+            {
+            }
         }
 
         private static void TestErrorCases()

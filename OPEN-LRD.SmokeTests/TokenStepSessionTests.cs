@@ -28,12 +28,14 @@ namespace OPEN_LRD.SmokeTests
             Run("Token distribution: greedy and validation", TestDistributionGreedyAndValidation);
             Run("Token step session: prefill, deterministic sampling, and forced commits", TestSessionBasics);
             Run("Token step session: sampling configuration rebuilds without advancing", TestConfigureSampling);
+            Run("Token step session: full-vocabulary candidate search", TestCandidateSearch);
             Run("Token step session: fork branches are isolated and exact", TestForkIsolation);
             Run("Token step session: branch limit and discard", TestBranchLimitsAndDiscard);
             Run("Token step session: stop tokens and stop sequences", TestStopTokensAndSequences);
             Run("Token step session: output gate and repetition guard", TestGateAndRepetition);
             Run("Token step session: context full and KV pool exhaustion", TestContextAndCapacity);
             Run("Token step session: dispose, fork rejection, and argument validation", TestDisposeAndValidation);
+            Run("Token step session: text stays valid when a UTF-8 character is split across tokens", TestSplitUtf8Text);
         }
 
         private sealed class CharTokenizer : IRcTokenizer
@@ -76,6 +78,34 @@ namespace OPEN_LRD.SmokeTests
             public string Decode(IReadOnlyList<int> tokens) => string.Empty;
         }
 
+        /// <summary>Token 0 is the lead byte of 'é', token 1 its continuation byte, token 2 is 'a'.</summary>
+        private sealed class SplitUtf8Tokenizer : IRcTokenizer
+        {
+            private static readonly byte[][] Pieces =
+            {
+                new byte[] { 0xC3 }, new byte[] { 0xA9 }, new byte[] { (byte)'a' }
+            };
+
+            public int[] Encode(string text) => text.Select(c => c == 'a' ? 2 : throw new ArgumentException("only 'a' is supported")).ToArray();
+
+            public string Decode(IReadOnlyList<int> tokens)
+            {
+                var bytes = new List<byte>();
+                foreach (int token in tokens) bytes.AddRange(Pieces[token]);
+                return Encoding.UTF8.GetString(bytes.ToArray());
+            }
+        }
+
+        private static void TestSplitUtf8Text()
+        {
+            var tokenizer = new SplitUtf8Tokenizer();
+            (_, _, _, TokenStepSession session) = BuildSession(prompt: "a", tokenizer: tokenizer);
+            session.Commit(0);   // lone lead byte: not a complete character yet
+            session.Commit(1);   // continuation byte completes 'é'
+            AssertEqual(session.ActiveBranch.Text, "é", "split UTF-8 character is decoded once complete");
+            session.Dispose();
+        }
+
         private static OutputGate BuildGate()
         {
             byte[] bytes = Encoding.UTF8.GetBytes(@"{
@@ -94,7 +124,7 @@ namespace OPEN_LRD.SmokeTests
             int blockSize = 8,
             int blockCount = 8,
             DecoderWeights? weights = null,
-            CharTokenizer? tokenizer = null,
+            IRcTokenizer? tokenizer = null,
             OutputGate? gate = null)
         {
             ModelConfig cfg = config ?? SmallShape;
@@ -407,6 +437,34 @@ namespace OPEN_LRD.SmokeTests
                 AssertEqual(result.TokenId, before.GreedyTokenId, "greedy sample commits argmax");
                 Assert(result.WasSampled && result.NextDistribution is not null && result.NextDistribution.Temperature == 0.0,
                     "next distribution keeps greedy sampling");
+            }
+            finally
+            {
+                built.Session.Dispose();
+            }
+        }
+
+        private static void TestCandidateSearch()
+        {
+            var built = BuildSession("ab", new TokenStepOptions { Temperature = 0.7, TopP = 1.0, TopK = 2, Seed = 3 });
+            try
+            {
+                TokenStepSession session = built.Session;
+                IReadOnlyList<StepCandidate> byId = session.SearchCandidates("7");
+                Assert(byId.Count > 0 && byId[0].TokenId == 7, "numeric query returns the exact token id first");
+                Assert(byId.Count(candidate => candidate.TokenId == 7) == 1, "exact id is not duplicated by the text scan");
+
+                IReadOnlyList<StepCandidate> byText = session.SearchCandidates("H");
+                Assert(byText.Count == 1 && byText[0].TokenId == 7, "text search is case-insensitive");
+
+                IReadOnlyList<StepCandidate> beyondTopK = session.SearchCandidates("z");
+                Assert(beyondTopK.Count == 1 && beyondTopK[0].TokenId == 25,
+                    "search reaches tokens outside the exposed top-K");
+                Assert(session.SearchCandidates("z", limit: 1).Count == 1, "limit caps the result count");
+                Assert(session.SearchCandidates("ab").Count == 0, "multi-character text never matches a single token");
+
+                AssertThrows<ArgumentException>(() => session.SearchCandidates("  "), "blank query rejected");
+                AssertThrows<ArgumentOutOfRangeException>(() => session.SearchCandidates("a", 0), "zero limit rejected");
             }
             finally
             {

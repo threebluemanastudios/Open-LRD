@@ -198,9 +198,11 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             this.engineService.StateChanged += engineStateChangedHandler;
         }
 
-        /// <summary>Detaches service event handlers when the Workbench closes.</summary>
+        /// <summary>Detaches service event handlers and cancels running generation when the Workbench closes.</summary>
         public void Dispose()
         {
+            // Cancelling releases the run's hold on the engine gate, so the model can be reused by the next window.
+            SendPromptCommand.Cancel();
             engineService.StateChanged -= engineStateChangedHandler;
             GC.SuppressFinalize(this);
         }

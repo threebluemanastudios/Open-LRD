@@ -665,6 +665,7 @@ namespace OPEN_LRD.Foundations
                     }
                     for (int previous = 0; previous < index; previous++)
                     {
+                        EnsureSubstitutionFits(value, bindings[previous].Name, bindings[previous].Value);
                         value = Algebra.Substitute(value, bindings[previous].Name, bindings[previous].Value);
                     }
                     bindings[index] = (bindings[index].Name, value);
@@ -673,9 +674,74 @@ namespace OPEN_LRD.Foundations
                 Expression result = body;
                 for (int index = bindings.Count - 1; index >= 0; index--)
                 {
+                    EnsureSubstitutionFits(result, bindings[index].Name, bindings[index].Value);
                     result = Algebra.Substitute(result, bindings[index].Name, bindings[index].Value);
                 }
                 return result;
+            }
+
+            // Bounds one substitution before it runs: each occurrence of the name is replaced by the value, so
+            // chained bindings (b = a + a, c = b + b, ...) could otherwise grow the AST exponentially and exhaust
+            // memory before the final size validation sees it.
+            private static void EnsureSubstitutionFits(Expression target, string name, Expression value)
+            {
+                (int targetNodes, int occurrences) = Measure(target, name);
+                if (occurrences == 0)
+                {
+                    return;
+                }
+                (int valueNodes, _) = Measure(value, string.Empty);
+                long projected = targetNodes + (long)occurrences * (valueNodes - 1);
+                if (projected > MaximumAstNodes)
+                {
+                    throw new FormatException(
+                        $"Substituting let binding '{name}' would exceed the {MaximumAstNodes} node limit.");
+                }
+            }
+
+            // One iterative walk returning the node count and the number of occurrences of a variable name.
+            private static (int Nodes, int Occurrences) Measure(Expression expression, string name)
+            {
+                int nodes = 0;
+                int occurrences = 0;
+                Stack<Expression> stack = new Stack<Expression>();
+                stack.Push(expression);
+                while (stack.Count > 0)
+                {
+                    Expression current = stack.Pop();
+                    nodes++;
+                    switch (current)
+                    {
+                        case VariableExpression variable:
+                            if (name.Length > 0 && string.Equals(variable.Name, name, StringComparison.Ordinal))
+                            {
+                                occurrences++;
+                            }
+                            break;
+                        case NegateExpression negate:
+                            stack.Push(negate.Operand);
+                            break;
+                        case BinaryExpression binary:
+                            stack.Push(binary.Right);
+                            stack.Push(binary.Left);
+                            break;
+                        case FunctionExpression function:
+                            stack.Push(function.Argument);
+                            break;
+                        case CallExpression call:
+                            for (int i = call.Arguments.Count - 1; i >= 0; i--)
+                            {
+                                stack.Push(call.Arguments[i]);
+                            }
+                            break;
+                        case ConditionalExpression conditional:
+                            stack.Push(conditional.WhenFalse);
+                            stack.Push(conditional.WhenTrue);
+                            stack.Push(conditional.Condition);
+                            break;
+                    }
+                }
+                return (nodes, occurrences);
             }
 
             private Expression ParseIdentifier()

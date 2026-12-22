@@ -145,6 +145,10 @@ namespace OPEN_LRD.PhysicsSim
                 throw new ArgumentOutOfRangeException(nameof(options), "CMin must be finite and positive.");
             if (!double.IsFinite(this.options.CMax) || this.options.CMax < this.options.CMin)
                 throw new ArgumentOutOfRangeException(nameof(options), "CMax must be finite and at least CMin.");
+            // Dispersion weights are base / cost^2: squaring an extreme clamp overflows to infinity
+            // (freezing the wave) or underflows to zero (producing NaN weights).
+            if (this.options.CMin < 1e-150 || this.options.CMax > 1e150)
+                throw new ArgumentOutOfRangeException(nameof(options), "CMin and CMax must lie within [1e-150, 1e150].");
             if (this.options.MaxCascadeHops < 1)
                 throw new ArgumentOutOfRangeException(nameof(options), "MaxCascadeHops must be at least 1.");
             if (!Enum.IsDefined(typeof(GraphLatticeCostTiming), this.options.CostTiming))
@@ -917,6 +921,13 @@ namespace OPEN_LRD.PhysicsSim
         private void InstallTopology(List<GraphLatticeEdge> edges, Dictionary<long, double> costByKey)
         {
             int nodeCount = topology.NodeCount;
+            // Rebuilding the edge arrays must not invalidate this tick's wave results: diagnostics, snapshots,
+            // and shortcut-feature selection all run after rewiring but before the next wave pass. Remember the
+            // old edge layout so surviving edges keep their flux, and recompute the derived weights below.
+            Dictionary<long, int> previousEdgeByKey = new Dictionary<long, int>(topology.EdgeCount);
+            for (int e = 0; e < topology.EdgeCount; e++)
+                previousEdgeByKey[EdgeKey(topology.EdgeA[e], topology.EdgeB[e])] = e;
+
             GraphLatticeTopology nextTopology = topology.HasLayoutPositions
                 ? new GraphLatticeTopology(nodeCount, edges, topology.LayoutDimension,
                     (double[])topology.LayoutPositionArray.Clone())
@@ -932,6 +943,8 @@ namespace OPEN_LRD.PhysicsSim
             {
                 long key = EdgeKey(nextTopology.EdgeA[e], nextTopology.EdgeB[e]);
                 newCosts[e] = costByKey.TryGetValue(key, out double oldCost) ? oldCost : initialCost;
+                if (previousEdgeByKey.TryGetValue(key, out int previousEdge))
+                    Array.Copy(flux, previousEdge * dimension, newFlux, e * dimension, dimension);
             }
 
             topology = nextTopology;
@@ -947,6 +960,7 @@ namespace OPEN_LRD.PhysicsSim
                 nextTopology.EdgeBArray, edgeWeights);
             costContext = new RoutingCostContext(nodeCount, newEdgeCount, dimension, nextTopology.EdgeAArray,
                 nextTopology.EdgeBArray, loadsScratch, edgeCosts, costScratch, options.CMin, options.CMax);
+            RecomputeEdgeWeights();
         }
 
         private void UpdateCosts(double[] state, double dt, long step, double timeNow, bool applyEdgeNoise = true)

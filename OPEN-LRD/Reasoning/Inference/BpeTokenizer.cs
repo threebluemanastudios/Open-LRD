@@ -13,6 +13,13 @@ namespace OPEN_LRD.Reasoning.Inference
 
         /// <summary>Decodes token ids into text. Invalid UTF-8 is replaced.</summary>
         string Decode(IReadOnlyList<int> tokens);
+
+        /// <summary>
+        /// Decodes one token id to text. Defaults to decoding a single-element sequence; tokenizers that can
+        /// describe a partial character more precisely (for example byte-level ones) override it.
+        /// </summary>
+        /// <param name="tokenId">Token id in the vocabulary.</param>
+        string DecodeSingleToken(int tokenId) => Decode(new[] { tokenId });
     }
 
     /// <summary>

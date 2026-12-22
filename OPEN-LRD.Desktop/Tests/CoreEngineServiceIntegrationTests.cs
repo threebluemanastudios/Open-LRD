@@ -27,6 +27,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Run("CoreEngineService loads tiny .a12 into paged Decoder, uses PrefillBatched in RC & Direct Prompt, and falls back with LoRA", RealPagedDecoderBatchedPrefillAndDirectPromptTest);
             TestHarness.Run("CoreEngineService grounds RC and Direct prompts and executes verified KnowledgeSkills tools", RealGroundingAndKnowledgeToolsTest);
             TestHarness.Run("CoreEngineService sphere-first overview, scoped leaf pages, neighbors, and index invalidation", SphereFirstServiceOverviewScopeNeighborsTest);
+            TestHarness.Run("CoreEngineService serializes concurrent inference runs on one decoder", ConcurrentInferenceIsSerializedTest);
         }
 
         private static void InitOutputGateAndFallbackTest()
@@ -549,6 +550,79 @@ namespace OPEN_LRD.Desktop.Tests
             finally
             {
                 svc.ResetCoreAsync().GetAwaiter().GetResult();
+            }
+        }
+
+        private static void ConcurrentInferenceIsSerializedTest()
+        {
+            var svc = new CoreEngineService();
+            svc.ResetCoreAsync().GetAwaiter().GetResult();
+            svc.InitializeCoreAsync(enableOutputGate: true).GetAwaiter().GetResult();
+            try
+            {
+                var tokenizer = new BpeTokenizer(Array.Empty<(int, int)>());
+                using var release = new ManualResetEventSlim(false);
+                var probe = new ConcurrencyProbeModel(new ScriptedByteLocalModel(Encoding.UTF8.GetBytes("OK")), release);
+                svc.TestModelOverride = (probe, tokenizer);
+                var options = new DirectPromptOptionsDto(MaxTokens: 2, Temperature: 0.0, TopP: 1.0, Seed: 7);
+
+                Task<QueryAnswerResultDto> first = svc.RunDirectPromptAsync("first run", options);
+                Task<QueryAnswerResultDto> second = svc.RunDirectPromptAsync("second run", options);
+                // Give both runs time to reach the decoder if they were allowed to overlap.
+                Thread.Sleep(500);
+                release.Set();
+                Task.WaitAll(new Task[] { first, second }, TimeSpan.FromSeconds(30));
+
+                TestHarness.Assert(first.IsCompletedSuccessfully && second.IsCompletedSuccessfully,
+                    "Both queued inference runs must complete.");
+                TestHarness.AssertEqual(1, probe.MaxConcurrent,
+                    "Only one inference run may use the decoder at a time.");
+            }
+            finally
+            {
+                svc.TestModelOverride = null;
+                svc.ResetCoreAsync().GetAwaiter().GetResult();
+            }
+        }
+
+        /// <summary>Wraps a model, blocks in Forward until released, and records the highest concurrent entry count.</summary>
+        private sealed class ConcurrencyProbeModel : ILocalModel
+        {
+            private readonly ILocalModel inner;
+            private readonly ManualResetEventSlim release;
+            private int active;
+            private int maxConcurrent;
+
+            public ConcurrencyProbeModel(ILocalModel inner, ManualResetEventSlim release)
+            {
+                this.inner = inner;
+                this.release = release;
+            }
+
+            public int MaxConcurrent => Volatile.Read(ref maxConcurrent);
+            public int VocabSize => inner.VocabSize;
+            public int MaxContext => inner.MaxContext;
+            public int Length => inner.Length;
+
+            public void Reset() => inner.Reset();
+
+            public float[] Forward(int token, int position)
+            {
+                int running = Interlocked.Increment(ref active);
+                int observed;
+                while (running > (observed = Volatile.Read(ref maxConcurrent)) &&
+                       Interlocked.CompareExchange(ref maxConcurrent, running, observed) != observed)
+                {
+                }
+                try
+                {
+                    release.Wait(TimeSpan.FromSeconds(10));
+                    return inner.Forward(token, position);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref active);
+                }
             }
         }
 

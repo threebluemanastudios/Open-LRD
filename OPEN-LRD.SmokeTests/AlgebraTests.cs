@@ -94,6 +94,18 @@ namespace OPEN_LRD.SmokeTests
             AssertEqual(roots[1], 2.0, "second quadratic root");
             Assert(Algebra.SolveQuadraticReal(1.0, 0.0, 1.0).Length == 0, "negative discriminant should have no real roots");
 
+            // b*b >> 4ac: the naive formula cancels the small root to exactly zero.
+            double[] illConditioned = Algebra.SolveQuadraticReal(1.0, 1e8, 1.0);
+            Assert(illConditioned.Length == 2, "ill-conditioned quadratic keeps both roots");
+            // Roots are sorted ascending: the large-magnitude root comes first.
+            Assert(Math.Abs(illConditioned[0] - (-1e8)) < 1e-6, "large root stays accurate");
+            Assert(Math.Abs(illConditioned[1] - (-1e-8)) < 1e-14,
+                $"small root should keep relative accuracy, got {illConditioned[1]}");
+            Complex[] complexIllConditioned = Algebra.SolveQuadraticComplex(1.0, 1e8, 1.0);
+            Assert(complexIllConditioned.Any(value => value.Magnitude < 1e-7) &&
+                complexIllConditioned.Any(value => value.Magnitude > 1e7),
+                "complex solver keeps both the small and the large root");
+
             Complex[] complexRoots = Algebra.SolveQuadraticComplex(1.0, 0.0, 1.0);
             Assert(ContainsRoot(complexRoots, Complex.ImaginaryOne), "quadratic should contain i");
             Assert(ContainsRoot(complexRoots, -Complex.ImaginaryOne), "quadratic should contain -i");

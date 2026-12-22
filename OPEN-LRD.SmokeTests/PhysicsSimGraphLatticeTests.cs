@@ -182,6 +182,23 @@ namespace OPEN_LRD.SmokeTests
             Assert(dense.EdgeCount == 45, $"Huge radius should create K10, got {dense.EdgeCount} edges.");
             GraphLatticeTopology repaired = GraphLatticeTopology.RandomGeometric(12, 1e-6, 5, 3, ensureConnected: true);
             Assert(repaired.EdgeCount == 11, $"Disconnected points should be joined with N-1 repair edges, got {repaired.EdgeCount}.");
+
+            // The spatial-hash neighbour search must produce exactly the brute-force radius pair set.
+            const double radius = 0.35;
+            GraphLatticeTopology grid = GraphLatticeTopology.RandomGeometric(200, radius, 91, 2, ensureConnected: false);
+            int bruteForcePairs = 0;
+            for (int i = 0; i < grid.NodeCount; i++)
+            {
+                VecN first = grid.GetLayoutPosition(i);
+                for (int j = i + 1; j < grid.NodeCount; j++)
+                {
+                    VecN second = grid.GetLayoutPosition(j);
+                    double dx = first[0] - second[0], dy = first[1] - second[1];
+                    if (dx * dx + dy * dy <= radius * radius) bruteForcePairs++;
+                }
+            }
+            Assert(grid.EdgeCount == bruteForcePairs,
+                $"Spatial grid pairs match brute force ({grid.EdgeCount} vs {bruteForcePairs}).");
         }
 
         private static void TestWaveRegistry()
@@ -629,6 +646,17 @@ namespace OPEN_LRD.SmokeTests
             compressed.SetNodeState(0, new VecN(1.0));
             compressed.Step(0.1);
             AssertEqual(compressed.GetEdgeCost(0), 10.0, "load-compressed cost clamps at C_max", 1e-12);
+
+            // The dispersion weight is base / cost^2, so extreme clamps are rejected instead of
+            // silently overflowing to zero or NaN weights.
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => NewSystem(topology, 1, new ZeroWaveLaw(), new StaticCostLaw(1.0),
+                    new GraphLatticeOptions { CMin = 0.1, CMax = 1e200 }),
+                "extreme CMax is rejected");
+            AssertThrows<ArgumentOutOfRangeException>(
+                () => NewSystem(topology, 1, new ZeroWaveLaw(), new StaticCostLaw(1.0),
+                    new GraphLatticeOptions { CMin = 1e-200, CMax = 1.0 }),
+                "extreme CMin is rejected");
         }
 
         private static void TestRelaxedCost()

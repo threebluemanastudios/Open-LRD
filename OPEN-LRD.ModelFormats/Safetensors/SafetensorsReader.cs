@@ -100,7 +100,8 @@ namespace OPEN_LRD.ModelFormats.Safetensors
 
             if (!e.TryGetProperty("data_offsets", out JsonElement offEl) || offEl.ValueKind != JsonValueKind.Array || offEl.GetArrayLength() != 2)
                 throw new ModelFormatException($"Tensor '{name}' has no data_offsets pair.");
-            ulong begin = offEl[0].GetUInt64(), end = offEl[1].GetUInt64();
+            if (!offEl[0].TryGetUInt64(out ulong begin) || !offEl[1].TryGetUInt64(out ulong end))
+                throw new ModelFormatException($"Tensor '{name}' data_offsets must be non-negative integers.");
             if (begin > end || end > dataLength) throw new ModelFormatException($"Tensor '{name}' data_offsets lie outside the data section.");
 
             ulong? expected = null;

@@ -325,7 +325,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             ImportVocabularyCommand = new AsyncRelayCommand(
                 ImportVocabularyAsync,
                 () => !IsBusy && engineService.IsModelLoaded && engineService.IsMutableStorage);
-            UnloadModelCommand = new RelayCommand(UnloadModel, () => !IsBusy && engineService.IsModelLoaded);
+            UnloadModelCommand = new RelayCommand(UnloadModel, () => !IsBusy && engineService.IsModelLoaded &&
+                !engineService.HasActiveLiveReasoningSession);
 
             BrowseLoraCommand = new RelayCommand(() =>
             {
@@ -339,8 +340,10 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
                 if (!string.IsNullOrEmpty(p)) CodingWorkspacePath = p;
             }, () => !IsBusy);
 
-            AttachLoraCommand = new AsyncRelayCommand(AttachLoraAsync, () => !IsBusy && engineService.IsModelLoaded && !string.IsNullOrWhiteSpace(LoraFilePath));
-            DetachLoraCommand = new RelayCommand(DetachLora, () => !IsBusy && engineService.IsModelLoaded);
+            AttachLoraCommand = new AsyncRelayCommand(AttachLoraAsync, () => !IsBusy && engineService.IsModelLoaded &&
+                !engineService.HasActiveLiveReasoningSession && !string.IsNullOrWhiteSpace(LoraFilePath));
+            DetachLoraCommand = new RelayCommand(DetachLora, () => !IsBusy && engineService.IsModelLoaded &&
+                !engineService.HasActiveLiveReasoningSession);
 
             RunRcCommand = new AsyncRelayCommand(RunRcAsync, () => !IsBusy && !string.IsNullOrWhiteSpace(ProblemPrompt));
             StageLastAnswerCommand = new AsyncRelayCommand(StageLastAnswerAsync, () => !IsBusy && lastSessionId.HasValue && !string.IsNullOrWhiteSpace(lastExtractedAnswer));
@@ -357,9 +360,15 @@ namespace OPEN_LRD.Desktop.ViewModels.Workbench
             this.engineService.StateChanged += engineStateChangedHandler;
         }
 
-        /// <summary>Detaches service event handlers when the Workbench closes.</summary>
+        /// <summary>Detaches service event handlers and cancels running work when the Workbench closes.</summary>
         public void Dispose()
         {
+            // Cancelling releases the run's hold on the engine gate, so the model can be reused by the next window.
+            LoadModelCommand.Cancel();
+            ImportVocabularyCommand.Cancel();
+            AttachLoraCommand.Cancel();
+            RunRcCommand.Cancel();
+            StageLastAnswerCommand.Cancel();
             engineService.StateChanged -= engineStateChangedHandler;
             GC.SuppressFinalize(this);
         }

@@ -276,12 +276,14 @@ namespace OPEN_LRD.Skills
                 throw new ArgumentException("The list of numbers cannot be null or empty.");
             }
             float average = CalculateAverage(numbers);
-            float sumOfSquares = 0.0f;
+            // Accumulate in double: the squared deviations overflow float for large values.
+            double sumOfSquares = 0.0;
             foreach (float number in numbers)
             {
-                sumOfSquares += (number - average) * (number - average);
+                double deviation = number - average;
+                sumOfSquares += deviation * deviation;
             }
-            return sumOfSquares / numbers.Count;
+            return (float)(sumOfSquares / numbers.Count);
         }
 
         /// <summary>
@@ -454,12 +456,12 @@ namespace OPEN_LRD.Skills
             {
                 throw new InvalidOperationException("Standard deviation is zero, cannot calculate skewness.");
             }
-            float sumCubedDeviations = 0.0f;
+            double sumCubedDeviations = 0.0;
             foreach (float number in numbers)
             {
-                sumCubedDeviations += (float)Math.Pow(number - average, 3);
+                sumCubedDeviations += Math.Pow(number - average, 3);
             }
-            return sumCubedDeviations / (numbers.Count * (float)Math.Pow(standardDeviation, 3));
+            return (float)(sumCubedDeviations / (numbers.Count * Math.Pow(standardDeviation, 3)));
         }
 
         /// <summary>
@@ -479,12 +481,12 @@ namespace OPEN_LRD.Skills
             {
                 throw new InvalidOperationException("Standard deviation is zero, cannot calculate kurtosis.");
             }
-            float sumQuarticDeviations = 0.0f;
+            double sumQuarticDeviations = 0.0;
             foreach (float number in numbers)
             {
-                sumQuarticDeviations += (float)Math.Pow(number - average, 4);
+                sumQuarticDeviations += Math.Pow(number - average, 4);
             }
-            return sumQuarticDeviations / (numbers.Count * (float)Math.Pow(standardDeviation, 4)) - 3.0f; // Excess kurtosis
+            return (float)(sumQuarticDeviations / (numbers.Count * Math.Pow(standardDeviation, 4))) - 3.0f; // Excess kurtosis
         }
 
         /// <summary>
@@ -813,14 +815,22 @@ namespace OPEN_LRD.Skills
                 throw new ArgumentException("The lists must be non-null, of equal length, and non-empty.");
             }
             float meanActual = CalculateAverage(actual);
-            float totalSumOfSquares = 0.0f;
-            float residualSumOfSquares = 0.0f;
+            double totalSumOfSquares = 0.0;
+            double residualSumOfSquares = 0.0;
             for (int i = 0; i < actual.Count; i++)
             {
-                totalSumOfSquares += (actual[i] - meanActual) * (actual[i] - meanActual);
-                residualSumOfSquares += (actual[i] - predicted[i]) * (actual[i] - predicted[i]);
+                double actualDeviation = actual[i] - meanActual;
+                double residual = actual[i] - predicted[i];
+                totalSumOfSquares += actualDeviation * actualDeviation;
+                residualSumOfSquares += residual * residual;
             }
-            return 1.0f - (residualSumOfSquares / totalSumOfSquares);
+            // Constant actual values give zero total variance, where the ratio is 0/0. The score is
+            // 1 when the predictions are exact and 0 otherwise.
+            if (totalSumOfSquares == 0.0)
+            {
+                return residualSumOfSquares == 0.0 ? 1.0f : 0.0f;
+            }
+            return (float)(1.0 - residualSumOfSquares / totalSumOfSquares);
         }
 
         /// <summary>
@@ -840,9 +850,14 @@ namespace OPEN_LRD.Skills
             {
                 throw new ArgumentException("Number of predictors must be at least 1.");
             }
-            float r2 = CalculateR2Score(actual, predicted);
             int n = actual.Count;
-            return 1.0f - ((1.0f - r2) * (n - 1) / (n - numberOfPredictors - 1));
+            if (numberOfPredictors >= n - 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(numberOfPredictors),
+                    "Adjusted R^2 needs more observations than predictors plus one.");
+            }
+            float r2 = CalculateR2Score(actual, predicted);
+            return (float)(1.0 - ((1.0 - r2) * (n - 1) / (double)(n - numberOfPredictors - 1)));
         }
 
         /// <summary>
@@ -2501,12 +2516,18 @@ namespace OPEN_LRD.Skills
             {
                 r = n - r;
             }
-            long result = 1;
+            // The running product exceeds long even when the final binomial fits (for example C(62, 31)),
+            // so the exact value is computed in arbitrary precision and range-checked at the end.
+            BigInteger result = 1;
             for (int i = 1; i <= r; i++)
             {
                 result = result * (n - r + i) / i;
             }
-            return result;
+            if (result > long.MaxValue)
+            {
+                throw new OverflowException($"C({n}, {r}) exceeds the Int64 range.");
+            }
+            return (long)result;
         }
 
         /// <summary>
@@ -2525,12 +2546,16 @@ namespace OPEN_LRD.Skills
             {
                 throw new ArgumentOutOfRangeException(nameof(r), "The number of chosen items must be between zero and the total number of items.");
             }
-            long result = 1;
+            BigInteger result = 1;
             for (int i = 0; i < r; i++)
             {
                 result *= n - i;
             }
-            return result;
+            if (result > long.MaxValue)
+            {
+                throw new OverflowException($"P({n}, {r}) exceeds the Int64 range.");
+            }
+            return (long)result;
         }
 
         /// <summary>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using System.Threading;
 using OPEN_LRD.Reasoning.Inference;
@@ -462,6 +463,44 @@ namespace OPEN_LRD.Reasoning
             }
         }
 
+        /// <summary>
+        /// Searches the active branch's full vocabulary, not only the exposed top-K, for tokens whose id equals
+        /// <paramref name="query"/> or whose decoded text contains it (case-insensitive). Results keep rank order,
+        /// with an exact id match first. Returns an empty list when the active branch has no distribution.
+        /// </summary>
+        /// <param name="query">Token id text or a non-empty decoded-text fragment.</param>
+        /// <param name="limit">Maximum number of matches to return, at least 1.</param>
+        public IReadOnlyList<StepCandidate> SearchCandidates(string query, int limit = 32)
+        {
+            ThrowIfDisposed();
+            if (query is null) throw new ArgumentNullException(nameof(query));
+            if (string.IsNullOrWhiteSpace(query))
+                throw new ArgumentException("Search text cannot be empty or whitespace.", nameof(query));
+            if (limit < 1) throw new ArgumentOutOfRangeException(nameof(limit));
+            StepDistribution? distribution = active.Distribution;
+            if (distribution is null) return Array.Empty<StepCandidate>();
+
+            string needle = query.Trim();
+            bool numeric = int.TryParse(needle, NumberStyles.Integer, CultureInfo.InvariantCulture, out int numericId);
+            var results = new List<StepCandidate>(Math.Min(limit, 16));
+            var seen = new HashSet<int>();
+            if (numeric && distribution.TryGetCandidate(numericId, out StepCandidate exact))
+            {
+                results.Add(exact);
+                seen.Add(exact.TokenId);
+            }
+            for (int rank = 0; rank < distribution.VocabSize && results.Count < limit; rank++)
+            {
+                StepCandidate candidate = distribution.CandidateAtRank(rank);
+                if (!seen.Add(candidate.TokenId)) continue;
+                if (tokenizer.DecodeSingleToken(candidate.TokenId).Contains(needle, StringComparison.OrdinalIgnoreCase))
+                {
+                    results.Add(candidate);
+                }
+            }
+            return results;
+        }
+
         private StepDistribution ApplyTokenControls(StepDistribution baseDistribution) =>
             HasTokenControls ? baseDistribution.WithLogitControls(tokenLogitBiases, suppressedTokenIds) : baseDistribution;
 
@@ -602,11 +641,17 @@ namespace OPEN_LRD.Reasoning
                 return new TokenStepResult(tokenId, wasSampled, branch.GeneratedCount, branch.Text, true, "stop-token", null);
             }
 
-            string piece = tokenizer.Decode(new[] { tokenId });
-            string tentativeCompletion = branch.Completion.ToString() + piece;
+            // Decode the whole generated sequence plus this token: a single token can hold only part of a
+            // UTF-8 character, so decoding tokens one at a time would corrupt split characters.
+            List<int> tentativeTokens = new List<int>(branch.Generated.Count + 1);
+            tentativeTokens.AddRange(branch.Generated);
+            tentativeTokens.Add(tokenId);
+            string tentativeCompletion = tokenizer.Decode(tentativeTokens);
             bool stopSequenceHit = stopMatcher.TryFind(tentativeCompletion, out int stopAt, out _);
             string completionAfter = stopSequenceHit ? tentativeCompletion.Substring(0, stopAt) : tentativeCompletion;
-            string tentativeWindow = AppendGateWindow(branch.Window.ToString(), piece, gate.Window);
+            string tentativeWindow = tentativeCompletion.Length > gate.Window
+                ? tentativeCompletion.Substring(tentativeCompletion.Length - gate.Window)
+                : tentativeCompletion;
             if (!stopSequenceHit)
             {
                 gate.Check(tentativeWindow, gatePath, branch.GeneratedCount, tokenId);
@@ -694,12 +739,6 @@ namespace OPEN_LRD.Reasoning
             if (!(topP > 0) || !(topP <= 1.0) || !double.IsFinite(topP))
                 throw new ArgumentOutOfRangeException(nameof(topP));
             if (topK < 1) throw new ArgumentOutOfRangeException(nameof(topK));
-        }
-
-        private static string AppendGateWindow(string window, string piece, int limit)
-        {
-            string combined = window + piece;
-            return combined.Length > limit ? combined.Substring(combined.Length - limit) : combined;
         }
 
         private static ulong Mix(ulong z)

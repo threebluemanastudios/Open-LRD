@@ -822,23 +822,69 @@ namespace OPEN_LRD.PhysicsSim
             return points;
         }
 
+        /// <summary>Largest edge set a generated topology may produce, matching the explicit-topology limit.</summary>
+        internal const int MaximumGeneratedEdges = 2_000_000;
+
+        // All pairs of nodes within connectionRadius, found through a uniform spatial hash so the
+        // cost grows with the number of neighbours instead of n squared. The distance predicate is
+        // the same as a brute-force scan, and the result is sorted, so the output is identical.
+        private static List<(int A, int B)> FindRadiusPairs(int nodes, double[] positions, int layoutDimensions,
+            double connectionRadius)
+        {
+            List<(int A, int B)> pairs = new List<(int, int)>();
+            if (nodes < 2) return pairs;
+            double cell = connectionRadius > 0.0 && double.IsFinite(connectionRadius) ? connectionRadius : 1.0;
+            double radiusSquared = connectionRadius * connectionRadius;
+            Dictionary<(long X, long Y, long Z), List<int>> grid = new Dictionary<(long, long, long), List<int>>();
+            (long X, long Y, long Z) CellOf(int node)
+            {
+                int b = node * layoutDimensions;
+                return ((long)Math.Floor(positions[b] / cell),
+                    layoutDimensions > 1 ? (long)Math.Floor(positions[b + 1] / cell) : 0L,
+                    layoutDimensions > 2 ? (long)Math.Floor(positions[b + 2] / cell) : 0L);
+            }
+
+            for (int i = 0; i < nodes; i++)
+            {
+                (long x, long y, long z) = CellOf(i);
+                // A point within the radius lies in the same or an adjacent cell (cell size == radius).
+                for (long dx = -1; dx <= 1; dx++)
+                {
+                    for (long dy = -1; dy <= 1; dy++)
+                    {
+                        for (long dz = -1; dz <= 1; dz++)
+                        {
+                            if (!grid.TryGetValue((x + dx, y + dy, z + dz), out List<int>? bucket)) continue;
+                            foreach (int j in bucket)
+                            {
+                                if (SquaredDistance(positions, layoutDimensions, i, j) > radiusSquared) continue;
+                                pairs.Add((Math.Min(i, j), Math.Max(i, j)));
+                                if (pairs.Count > MaximumGeneratedEdges)
+                                {
+                                    throw new InvalidOperationException(
+                                        $"The geometric topology exceeds the {MaximumGeneratedEdges:N0} edge limit; reduce 'nodes' or 'radius'.");
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!grid.TryGetValue((x, y, z), out List<int>? own))
+                {
+                    own = new List<int>();
+                    grid[(x, y, z)] = own;
+                }
+                own.Add(i);
+            }
+            pairs.Sort();
+            return pairs;
+        }
+
         private static GraphLatticeTopology BuildGeometricTopology(int nodes, double[] positions, int layoutDimensions,
             double connectionRadius, bool ensureConnected, double weight)
         {
-            List<(int A, int B)> pairs = new List<(int, int)>();
+            List<(int A, int B)> pairs = FindRadiusPairs(nodes, positions, layoutDimensions, connectionRadius);
             HashSet<long> existing = new HashSet<long>();
-            double radiusSquared = connectionRadius * connectionRadius;
-            for (int i = 0; i < nodes; i++)
-            {
-                for (int j = i + 1; j < nodes; j++)
-                {
-                    if (SquaredDistance(positions, layoutDimensions, i, j) <= radiusSquared)
-                    {
-                        pairs.Add((i, j));
-                        existing.Add(((long)i << 32) | (uint)j);
-                    }
-                }
-            }
+            foreach ((int a, int b) in pairs) existing.Add(((long)a << 32) | (uint)b);
 
             if (ensureConnected)
             {

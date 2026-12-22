@@ -635,7 +635,13 @@ namespace OPEN_LRD.Skills
                 return 0.0;
             }
             ScaledScalar relative = Divide(difference, scale);
-            return TryToDouble(relative, out double result) ? result : 0.0;
+            if (TryToDouble(relative, out double result))
+            {
+                return result;
+            }
+            // An unrepresentable relative difference is not perfect agreement: report the overflow with its
+            // sign so step-size controllers shrink the step instead of accepting and growing it.
+            return relative.Significand < 0.0 ? double.NegativeInfinity : double.PositiveInfinity;
         }
 
         /// <summary>

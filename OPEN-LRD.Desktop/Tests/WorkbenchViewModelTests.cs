@@ -52,7 +52,7 @@ namespace OPEN_LRD.Desktop.Tests
             var vm = new NlpWorkbenchViewModel(engine, dialog, dispatcher);
 
             vm.QueryText = "What is gravity?";
-            vm.AskCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.AskCommand.ExecuteOrThrow();
 
             TestHarness.AssertEqual("Simulated answer", vm.ShortAnswer, "ShortAnswer should match mock engine output.");
             TestHarness.AssertEqual("Detailed explanation", vm.DetailedAnswer, "DetailedAnswer should match mock engine output.");
@@ -70,20 +70,20 @@ namespace OPEN_LRD.Desktop.Tests
             var wb = new NlpWorkbenchViewModel(engine, dialog, dispatcher);
             var gx = wb.GraphExplorer;
 
-            gx.SearchNodesCommand.ExecuteAsync().GetAwaiter().GetResult();
+            gx.SearchNodesCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(1, gx.MatchedNodes.Count, "Should populate matched nodes.");
             gx.UseSelectedAsSourceCommand.Execute(null);
             TestHarness.AssertEqual(engine.MockSnapshotNodes[0].Id.ToString(), gx.SourceNodeIdText, "Source ID should populate from selection.");
 
             gx.TargetNodeIdText = engine.MockSnapshotNodes[1].Id.ToString();
-            gx.AddLinkCommand.ExecuteAsync().GetAwaiter().GetResult();
+            gx.AddLinkCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(16, engine.TrustedLinkCount, "TrustedLinkCount should increment after AddLink.");
 
-            gx.FindPathsCommand.ExecuteAsync().GetAwaiter().GetResult();
+            gx.FindPathsCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(1, wb.CandidateRanking.Candidates.Count, "Yen path search should populate CandidateRanking.");
             TestHarness.Assert(wb.ShortAnswer.Contains("Best Path Score"), "Workbench ShortAnswer should show best path score.");
 
-            gx.ApplyFeedbackCommand.ExecuteAsync().GetAwaiter().GetResult();
+            gx.ApplyFeedbackCommand.ExecuteOrThrow();
             TestHarness.Assert(wb.ShortAnswer.Contains("Loss:"), "Feedback should report prior -> predicted loss.");
         }
 
@@ -97,7 +97,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             sr.SelectedSymbolicOp = "Differentiate";
             sr.ExpressionText = "x^2";
-            sr.EvaluateExpressionCommand.ExecuteAsync().GetAwaiter().GetResult();
+            sr.EvaluateExpressionCommand.ExecuteOrThrow();
             TestHarness.Assert(sr.ExpressionOutput.Contains("2*x"), "Symbolic evaluation should update ExpressionOutput.");
 
             sr.CapabilityFilter = "Gcd";
@@ -108,7 +108,7 @@ namespace OPEN_LRD.Desktop.Tests
             sr.StageFunctionBox = true;
             sr.PromoteTrusted = true;
 
-            sr.DispatchSkillCommand.ExecuteAsync().GetAwaiter().GetResult();
+            sr.DispatchSkillCommand.ExecuteOrThrow();
             TestHarness.Assert(sr.DispatchOutput.Contains("42"), "DispatchOutput should include result 42.");
             TestHarness.Assert(sr.DispatchOutput.Contains("Trusted"), "DispatchOutput should report Trusted promotion.");
         }
@@ -122,7 +122,7 @@ namespace OPEN_LRD.Desktop.Tests
             var rc = wb.RcReasoning;
 
             rc.ModelFilePath = "C:\\models\\phi4.a12";
-            rc.LoadModelCommand.ExecuteAsync().GetAwaiter().GetResult();
+            rc.LoadModelCommand.ExecuteOrThrow();
             TestHarness.Assert(engine.IsModelLoaded, "Model should be marked loaded.");
             TestHarness.AssertEqual(100.0, rc.OperationProgressPercent,
                 "A load-only operation should finish at 100%.");
@@ -130,19 +130,19 @@ namespace OPEN_LRD.Desktop.Tests
                 "The load progress bar should hide when the operation completes.");
 
             rc.LoraFilePath = "C:\\models\\math.lora";
-            rc.AttachLoraCommand.ExecuteAsync().GetAwaiter().GetResult();
+            rc.AttachLoraCommand.ExecuteOrThrow();
             TestHarness.Assert(rc.ModelStatus.Contains("+ LoRA"), "ModelStatus should reflect attached LoRA.");
             TestHarness.Assert(wb.DirectPrompt.ModelStatus.Contains("+ LoRA"), "Tab 4 DirectPrompt should sync shared ModelStatus via StateChanged.");
 
             // Verify trailing whitespace/newlines in TextBox are trimmed before feeding RcDecoder
             rc.ProblemPrompt = "   What is 17 * 23?  \r\n\n  ";
-            rc.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+            rc.RunRcCommand.ExecuteOrThrow();
             TestHarness.AssertEqual("What is 17 * 23?", engine.LastRcPrompt, "RcReasoningViewModel must trim ProblemPrompt before calling RcDecoder.");
             TestHarness.AssertEqual("391", wb.ShortAnswer, "RC run should set ShortAnswer to 391.");
             TestHarness.Assert(!wb.IsBlocked, "Normal RC run should not be blocked.");
             TestHarness.AssertEqual(3, wb.SessionHistory.Turns.Count, "SessionHistory should capture Problem + Reasoning + Summary turns.");
 
-            rc.StageLastAnswerCommand.ExecuteAsync().GetAwaiter().GetResult();
+            rc.StageLastAnswerCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(3, engine.UntrustedNodeCount, "StageLastAnswer should stage untrusted answer.");
 
             // Simulate OutputGate block
@@ -158,7 +158,7 @@ namespace OPEN_LRD.Desktop.Tests
                     new(1, "OutputGate", "Blocked", DateTime.UtcNow, true)
                 }));
 
-            rc.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+            rc.RunRcCommand.ExecuteOrThrow();
             TestHarness.Assert(wb.IsBlocked, "Workbench IsBlocked should be true when OutputGate triggers.");
             TestHarness.Assert(wb.StatusMessage.Contains("Output Gate"), "Status should report Output Gate block.");
 
@@ -176,7 +176,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dp = wb.DirectPrompt;
 
             dp.PromptText = "  Hello  \r\n ";
-            dp.SendPromptCommand.ExecuteAsync().GetAwaiter().GetResult();
+            dp.SendPromptCommand.ExecuteOrThrow();
 
             TestHarness.AssertEqual("Hello", engine.LastDirectPrompt, "DirectPromptViewModel must trim PromptText before execution.");
             TestHarness.Assert(wb.ShortAnswer.Contains("Hello! You said: Hello"), "DirectPrompt should update Workbench ShortAnswer.");
@@ -204,7 +204,7 @@ namespace OPEN_LRD.Desktop.Tests
                 return Task.FromResult(expected);
             };
 
-            command.ExecuteAsync().GetAwaiter().GetResult();
+            command.ExecuteOrThrow();
             TestHarness.Assert(wb.RcReasoning.StatusMessage.Contains("12 tokens (10 added, 2 reused)", StringComparison.Ordinal),
                 "Import completion should summarize token counts.");
             TestHarness.Assert(wb.RcReasoning.StatusMessage.Contains("7 merges (14 links added, 0 skipped)", StringComparison.Ordinal),
@@ -254,11 +254,11 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Assert(!reasoning.AutoSyncVocabularyToGraphOnLoad,
                 "Auto-sync should be opt-in and off by default.");
             reasoning.ModelFilePath = "tiny.a12";
-            reasoning.LoadModelCommand.ExecuteAsync().GetAwaiter().GetResult();
+            reasoning.LoadModelCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(0, importCalls, "Loading should not import when auto-sync is off.");
 
             reasoning.AutoSyncVocabularyToGraphOnLoad = true;
-            reasoning.LoadModelCommand.ExecuteAsync().GetAwaiter().GetResult();
+            reasoning.LoadModelCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(1, importCalls, "Loading should import once when auto-sync is enabled and core is mutable.");
             TestHarness.AssertEqual(100.0, reasoning.OperationProgressPercent,
                 "A combined load and auto-sync operation should finish at 100%.");
@@ -268,7 +268,7 @@ namespace OPEN_LRD.Desktop.Tests
                 "Auto-sync completion should report imported token counts.");
 
             engine.StorageMode = "Disk-Paged Read-Only";
-            reasoning.LoadModelCommand.ExecuteAsync().GetAwaiter().GetResult();
+            reasoning.LoadModelCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(1, importCalls, "Auto-sync must not attempt mutations in a read-only graph.");
             TestHarness.Assert(reasoning.StatusMessage.Contains("was skipped because the core is not mutable", StringComparison.Ordinal),
                 "A read-only graph should produce an explicit auto-sync skip message.");
@@ -284,7 +284,7 @@ namespace OPEN_LRD.Desktop.Tests
             wb.RcReasoning.EnableStageTools = true;
             wb.RcReasoning.EnableTrustTools = true;
             wb.RcReasoning.SelectedPromptTemplateId = "math";
-            wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+            wb.RcReasoning.RunRcCommand.ExecuteOrThrow();
             TestHarness.Assert(engine.LastRcOptions!.GroundWithCoreKnowledge, "RC grounding toggle must reach the service options.");
             TestHarness.Assert(engine.LastRcOptions.IncludeUntrustedStagedText, "RC staged-text toggle must reach the service options.");
             TestHarness.Assert(engine.LastRcOptions.EnableKnowledgeTools, "RC tool toggle must reach the service options.");
@@ -297,7 +297,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             wb.DirectPrompt.GroundWithCoreKnowledge = true;
             wb.DirectPrompt.IncludeUntrustedStagedText = true;
-            wb.DirectPrompt.SendPromptCommand.ExecuteAsync().GetAwaiter().GetResult();
+            wb.DirectPrompt.SendPromptCommand.ExecuteOrThrow();
             TestHarness.Assert(engine.LastDirectOptions!.GroundWithCoreKnowledge, "Direct grounding toggle must reach the service options.");
             TestHarness.Assert(engine.LastDirectOptions.IncludeUntrustedStagedText, "Direct staged-text toggle must reach the service options.");
             TestHarness.Assert(!wb.DirectPrompt.UseChatTemplate || engine.LastDirectOptions.UseChatTemplate, "Chat template option must remain independent.");
@@ -306,7 +306,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.AssertEqual("0.15", wb.DirectPrompt.TemperatureText, "Code mode should preselect a low temperature.");
             TestHarness.AssertEqual("0.9", wb.DirectPrompt.TopPText, "Code mode should preselect top-p 0.9.");
             TestHarness.AssertEqual("500", wb.DirectPrompt.MaxTokensText, "Code mode should preselect a bounded token budget.");
-            wb.DirectPrompt.SendPromptCommand.ExecuteAsync().GetAwaiter().GetResult();
+            wb.DirectPrompt.SendPromptCommand.ExecuteOrThrow();
             TestHarness.Assert(engine.LastDirectOptions!.PromptTemplateId == "code",
                 "The selected direct prompt template id must reach the service options.");
             TestHarness.Assert(engine.LastDirectOptions.StopSequences!.Contains("<br"),
@@ -314,7 +314,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Assert(!engine.LastDirectOptions.StopSequences!.Contains("https://"),
                 "URL stops must stay off until enabled.");
             wb.DirectPrompt.StopAtUrls = true;
-            wb.DirectPrompt.SendPromptCommand.ExecuteAsync().GetAwaiter().GetResult();
+            wb.DirectPrompt.SendPromptCommand.ExecuteOrThrow();
             TestHarness.Assert(engine.LastDirectOptions.StopSequences!.Contains("https://"),
                 "Enabling URL stops must add them to the code stop list.");
         }
@@ -332,25 +332,25 @@ namespace OPEN_LRD.Desktop.Tests
                 TestHarness.Assert(!wb.RcReasoning.EnableScratchpadTool, "Scratchpad must default off.");
                 TestHarness.Assert(!wb.RcReasoning.EnableCodingWrites, "Coding writes must default off.");
                 wb.RcReasoning.EnableCodingWrites = true;
-                wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+                wb.RcReasoning.RunRcCommand.ExecuteOrThrow();
                 TestHarness.Assert(engine.LastRcOptions is null, "Writes without coding tools must not reach the service.");
                 TestHarness.Assert(wb.RcReasoning.StatusMessage.Contains("require", StringComparison.OrdinalIgnoreCase),
                     "Writes without coding tools must produce an explicit status.");
                 wb.RcReasoning.EnableCodingWrites = false;
                 wb.RcReasoning.EnableCodingTools = true;
-                wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+                wb.RcReasoning.RunRcCommand.ExecuteOrThrow();
                 TestHarness.Assert(engine.LastRcOptions is null, "An enabled coding run without a workspace must not reach the service.");
                 TestHarness.Assert(wb.RcReasoning.StatusMessage.Contains("require", StringComparison.OrdinalIgnoreCase),
                     "A missing workspace must produce an explicit status.");
                 wb.RcReasoning.CodingWorkspacePath = directory;
-                wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+                wb.RcReasoning.RunRcCommand.ExecuteOrThrow();
                 TestHarness.Assert(engine.LastRcOptions!.EnableCodingTools, "Coding toggle must reach the service options.");
                 TestHarness.AssertEqual(directory, engine.LastRcOptions.CodingWorkspacePath, "Workspace path must reach the service options.");
                 wb.RcReasoning.EnableScratchpadTool = true;
-                wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+                wb.RcReasoning.RunRcCommand.ExecuteOrThrow();
                 TestHarness.Assert(engine.LastRcOptions.EnableScratchpadTool, "Scratchpad toggle must flow independently to the service options.");
                 wb.RcReasoning.EnableCodingWrites = true;
-                wb.RcReasoning.RunRcCommand.ExecuteAsync().GetAwaiter().GetResult();
+                wb.RcReasoning.RunRcCommand.ExecuteOrThrow();
                 TestHarness.Assert(engine.LastRcOptions.EnableCodingWrites, "Approved coding writes must flow to the service options.");
             }
             finally
@@ -385,7 +385,7 @@ namespace OPEN_LRD.Desktop.Tests
             var vm = new NlpWorkbenchViewModel(engine, dialog, dispatcher);
 
             vm.QueryText = "test query";
-            vm.AskCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.AskCommand.ExecuteOrThrow();
 
             vm.ClearCommand.Execute(null);
 
@@ -404,7 +404,7 @@ namespace OPEN_LRD.Desktop.Tests
             var vm = new NlpWorkbenchViewModel(engine, dialog, dispatcher);
 
             vm.QueryText = "What is gravity?";
-            vm.AskCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.AskCommand.ExecuteOrThrow();
 
             string tempFile = Path.GetTempFileName();
             try

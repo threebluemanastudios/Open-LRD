@@ -585,6 +585,8 @@ namespace OPEN_LRD.PhysicsSim.Headless
             double cMax = settings?.CMax ?? 10.0;
             if (!double.IsFinite(cMax) || cMax < cMin)
                 throw new SimConfigException("'lattice.cMax' must be finite and at least 'lattice.cMin'.");
+            if (cMin < 1e-150 || cMax > 1e150)
+                throw new SimConfigException("'lattice.cMin' and 'lattice.cMax' must lie within [1e-150, 1e150].");
             int maxCascadeHops = settings?.MaxCascadeHops ?? 8;
             if (maxCascadeHops < 1 || maxCascadeHops > 10_000)
                 throw new SimConfigException("'lattice.maxCascadeHops' must be between 1 and 10000.");

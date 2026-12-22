@@ -242,11 +242,16 @@ namespace OPEN_LRD.Skills
         /// <summary>
         /// Computes the definite integral of an expression string over [lower, upper] with respect to variable.
         /// </summary>
+        /// <remarks>
+        /// The symbolic antiderivative is used when it is finite at both endpoints and does not jump inside the
+        /// interval. A jump means the integrand has a pole there, and the numeric rules cannot resolve a pole
+        /// reliably, so <see cref="double.NaN"/> is returned instead of a finite but wrong value.
+        /// </remarks>
         /// <param name="expression">The expression.</param>
         /// <param name="variable">The variable.</param>
         /// <param name="lower">The lower.</param>
         /// <param name="upper">The upper.</param>
-        /// <returns>The result.</returns>
+        /// <returns>The result, or NaN when the interval contains a suspected pole.</returns>
         public static double DefiniteIntegral(Expression expression, string variable, double lower, double upper)
         {
             if (lower == upper)
@@ -261,6 +266,13 @@ namespace OPEN_LRD.Skills
                     double lowerValue = SymbolicCalculus.Evaluate(antiderivative!, variable, lower);
                     if (double.IsFinite(upperValue) && double.IsFinite(lowerValue))
                     {
+                        if (AntiderivativeJumpsInside(antiderivative!, variable, lower, upper))
+                        {
+                            // Finite endpoints but a jump in between: the antiderivative crosses a pole that the
+                            // endpoint values cannot see (for example x^-2 over [-1, 1]). The numeric estimate of a
+                            // divergent integral is not trustworthy either, so report an indeterminate result.
+                            return double.NaN;
+                        }
                         return upperValue - lowerValue;
                     }
                 }
@@ -272,6 +284,78 @@ namespace OPEN_LRD.Skills
                 }
             }
             return NumericIntegral(value => SymbolicCalculus.Evaluate(expression, variable, value), lower, upper);
+        }
+
+        private const int AntiderivativeProbeIntervals = 128;
+
+        /// <summary>
+        /// Detects a pole between the bounds by sampling the antiderivative. A smooth antiderivative halves its
+        /// largest step when the sampling spacing halves, and stays between the values it interpolates; across a pole
+        /// it does neither. Requiring both signals keeps steep-but-smooth functions from being misclassified.
+        /// </summary>
+        private static bool AntiderivativeJumpsInside(Expression antiderivative, string variable, double lower, double upper)
+        {
+            if (upper < lower) (lower, upper) = (upper, lower);
+            double span = upper - lower;
+            if (!(span > 0.0) || !double.IsFinite(span)) return false;
+            const int intervals = AntiderivativeProbeIntervals;
+            double step = span / intervals;
+            double[] values = new double[intervals];
+            for (int index = 0; index < intervals; index++)
+            {
+                double point = lower + (index + 0.5) * step;
+                try
+                {
+                    values[index] = SymbolicCalculus.Evaluate(antiderivative, variable, point);
+                }
+                catch (ArithmeticException)
+                {
+                    return true;
+                }
+                catch (ArgumentException)
+                {
+                    return true;
+                }
+                if (!double.IsFinite(values[index])) return true;
+            }
+
+            double finest = 0.0, coarse = 0.0;
+            int jumpAt = -1;
+            for (int index = 0; index + 1 < intervals; index++)
+            {
+                double delta = Math.Abs(values[index + 1] - values[index]);
+                if (delta > finest)
+                {
+                    finest = delta;
+                    jumpAt = index;
+                }
+            }
+            for (int index = 0; index + 2 < intervals; index += 2)
+            {
+                coarse = Math.Max(coarse, Math.Abs(values[index + 2] - values[index]));
+            }
+            if (jumpAt < 0 || coarse <= 0.0 || finest <= 0.75 * coarse) return false;
+
+            // The midpoint of the suspect step must overshoot both endpoints as well: a pole crosses to the far
+            // side, while a steep but smooth region interpolates between them.
+            double middle = lower + (jumpAt + 1.0) * step;
+            double middleValue;
+            try
+            {
+                middleValue = SymbolicCalculus.Evaluate(antiderivative, variable, middle);
+            }
+            catch (ArithmeticException)
+            {
+                return true;
+            }
+            catch (ArgumentException)
+            {
+                return true;
+            }
+            if (!double.IsFinite(middleValue)) return true;
+            double first = values[jumpAt], second = values[jumpAt + 1];
+            double margin = Math.Abs(second - first);
+            return middleValue < Math.Min(first, second) - margin || middleValue > Math.Max(first, second) + margin;
         }
 
         /// <summary>
@@ -400,7 +484,8 @@ namespace OPEN_LRD.Skills
             }
             if (intervals % 2 != 0)
             {
-                intervals++;
+                // Guard the increment: int.MaxValue is odd and would wrap negative.
+                intervals = intervals == int.MaxValue ? int.MaxValue - 1 : intervals + 1;
             }
             double step = (upper - lower) / intervals;
             double sum = function(lower) + function(upper);
@@ -1413,6 +1498,11 @@ namespace OPEN_LRD.Skills
             double left = SimpsonSegment(function, lower, middle, leftMiddle);
             double right = SimpsonSegment(function, middle, upper, rightMiddle);
             double refined = left + right;
+            // A non-finite estimate can never satisfy the error test; stop instead of recursing to full depth.
+            if (!double.IsFinite(refined))
+            {
+                return refined;
+            }
             if (depth <= 0 || Math.Abs(refined - estimate) <= 15.0 * tolerance)
             {
                 return refined + (refined - estimate) / 15.0;

@@ -299,6 +299,30 @@ namespace OPEN_LRD.Desktop.Models
         public bool IsTokenControlsPersistent { get; init; }
     }
 
+    /// <summary>
+    /// Serializable record of a live reasoning session for save, replay, and export. Branch entries carry the
+    /// recorded token ids, so a saved session can be replayed read-only without the model that produced it.
+    /// </summary>
+    public sealed record LiveReasoningSessionExportDto(
+        int SchemaVersion,
+        string ModelSummary,
+        string PromptText,
+        LiveReasoningOptionsDto Options,
+        ulong Seed,
+        int ActiveBranchId,
+        IReadOnlyList<LiveReasoningBranchDto> Branches,
+        DateTime ExportedUtc)
+    {
+        /// <summary>Transformer layer count of the exporting model, or 0 when unknown.</summary>
+        public int LayerCount { get; init; }
+
+        /// <summary>Query-head count of the exporting model, or 0 when unknown.</summary>
+        public int HeadCount { get; init; }
+
+        /// <summary>Vocabulary size of the exporting model, or 0 when unknown.</summary>
+        public int VocabSize { get; init; }
+    }
+
     /// <summary>Result of one sampled or forced live reasoning token step.</summary>
     public sealed record LiveStepResultDto(
         LiveReasoningSnapshotDto Snapshot,

@@ -179,7 +179,7 @@ namespace OPEN_LRD.Desktop.Tests
                         var visVm = new VisualizerViewModel(engine, dialog, dispatcher, nav);
                         // Legacy snapshot-mode window assertions (default overlay hidden, node batches).
                         visVm.ShowClusterSpheres = false;
-                        visVm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+                        visVm.RefreshSnapshotCommand.ExecuteOrThrow();
                         createdVisViewModel = visVm;
                         createdVisWindow = new VisualizerWindow(visVm);
                         return createdVisWindow;

@@ -11,6 +11,7 @@ namespace OPEN_LRD.SmokeTests
             Run("Dimensions and unit lookup", TestDimensionsAndLookup);
             Run("Unit conversion", TestConversion);
             Run("Measurement arithmetic", TestMeasurementArithmetic);
+            Run("Affine unit arithmetic yields differences, not shifted absolutes", TestAffineArithmetic);
             Run("Significant figures", TestSignificantFigures);
             Run("Uncertainty propagation", TestUncertainty);
             Run("Units and measurement validation", TestValidation);
@@ -74,6 +75,42 @@ namespace OPEN_LRD.SmokeTests
             Measurement squared = UnitsAndMeasurement.Power(distance, 2);
             AssertEqual(squared.Value, 4.0, "measurement power");
             AssertEqual(squared.Uncertainty, 0.4, "power uncertainty propagation");
+        }
+
+        private static void TestAffineArithmetic()
+        {
+            // A difference of absolute temperatures is a temperature difference: the offset must cancel.
+            Measurement difference = UnitsAndMeasurement.Subtract(
+                new Measurement(30.0, 1.0, UnitCatalog.Celsius),
+                new Measurement(20.0, 2.0, UnitCatalog.Celsius));
+            AssertEqual(difference.Value, 10.0, "30 C - 20 C is a 10 degree difference");
+            AssertEqual(difference.Uncertainty, Math.Sqrt(5.0), "difference uncertainty is unchanged by the offset");
+            Assert(difference.Unit == UnitCatalog.Celsius, "difference keeps the left unit");
+
+            Measurement fahrenheitDifference = UnitsAndMeasurement.Subtract(
+                new Measurement(212.0, 0.0, UnitCatalog.Fahrenheit),
+                new Measurement(32.0, 0.0, UnitCatalog.Fahrenheit));
+            AssertEqual(fahrenheitDifference.Value, 180.0, "212 F - 32 F is a 180 degree Fahrenheit difference");
+
+            // Adding two absolute affine values is meaningless and must be rejected.
+            AssertThrows<ArgumentException>(
+                () => UnitsAndMeasurement.Add(
+                    new Measurement(20.0, 0.0, UnitCatalog.Celsius),
+                    new Measurement(30.0, 0.0, UnitCatalog.Celsius)),
+                "adding absolute Celsius temperatures is rejected");
+            AssertThrows<ArgumentException>(
+                () => UnitsAndMeasurement.Add(
+                    new Measurement(20.0, 0.0, UnitCatalog.Celsius),
+                    new Measurement(293.15, 0.0, UnitCatalog.Kelvin)),
+                "adding an affine and a linear temperature is rejected");
+
+            // Linear units are unaffected.
+            AssertEqual(UnitsAndMeasurement.Add(
+                new Measurement(3.0, 0.0, UnitCatalog.Meter),
+                new Measurement(2.0, 0.0, UnitCatalog.Meter)).Value, 5.0, "linear addition unchanged");
+            AssertEqual(UnitsAndMeasurement.Subtract(
+                new Measurement(5.0, 0.0, UnitCatalog.Meter),
+                new Measurement(2.0, 0.0, UnitCatalog.Meter)).Value, 3.0, "linear subtraction unchanged");
         }
 
         private static void TestSignificantFigures()

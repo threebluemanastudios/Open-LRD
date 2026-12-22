@@ -55,6 +55,9 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
         public Func<LiveReasoningInterventionDto?, bool, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnConfigureLiveReasoningIntervention { get; set; }
         public Func<int, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnConfigureLiveReasoningTraceLayer { get; set; }
         public Func<LiveReasoningTokenControlsDto?, bool, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnConfigureLiveReasoningTokenControls { get; set; }
+        public Func<double, double, int, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnConfigureLiveReasoningSampling { get; set; }
+        public Func<string, int, CancellationToken, Task<IReadOnlyList<LiveTokenCandidateDto>>>? OnSearchLiveReasoningCandidates { get; set; }
+        public Func<CancellationToken, Task<LiveReasoningSessionExportDto>>? OnExportLiveReasoningSession { get; set; }
         public Func<bool, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnForkLiveReasoningBranch { get; set; }
         public Func<int, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnActivateLiveReasoningBranch { get; set; }
         public Func<int, CancellationToken, Task<LiveReasoningSnapshotDto>>? OnDiscardLiveReasoningBranch { get; set; }
@@ -66,6 +69,9 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
         public int? LastLiveTraceLayer { get; private set; }
         public LiveReasoningTokenControlsDto? LastLiveTokenControls { get; private set; }
         public bool? LastLiveTokenControlsPersistent { get; private set; }
+        public (double Temperature, double TopP, int TopK)? LastLiveSampling { get; private set; }
+        public (string Query, int Limit)? LastLiveSearch { get; private set; }
+        public int ExportCalls { get; private set; }
         public bool? LastLiveForkActivate { get; private set; }
         public int? LastLiveActivatedBranchId { get; private set; }
         public int? LastLiveDiscardedBranchId { get; private set; }
@@ -632,6 +638,47 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
             throw new InvalidOperationException("No mock live token-controls delegate configured.");
         }
 
+        public async Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningSamplingAsync(
+            double temperature,
+            double topP,
+            int topK,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LastLiveSampling = (temperature, topP, topK);
+            if (OnConfigureLiveReasoningSampling is not null)
+            {
+                return await OnConfigureLiveReasoningSampling(temperature, topP, topK, cancellationToken);
+            }
+            throw new InvalidOperationException("No mock live sampling delegate configured.");
+        }
+
+        public async Task<IReadOnlyList<LiveTokenCandidateDto>> SearchLiveReasoningCandidatesAsync(
+            string query,
+            int limit = 32,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LastLiveSearch = (query, limit);
+            if (OnSearchLiveReasoningCandidates is not null)
+            {
+                return await OnSearchLiveReasoningCandidates(query, limit, cancellationToken);
+            }
+            throw new InvalidOperationException("No mock live candidate-search delegate configured.");
+        }
+
+        public async Task<LiveReasoningSessionExportDto> ExportLiveReasoningSessionAsync(
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ExportCalls++;
+            if (OnExportLiveReasoningSession is not null)
+            {
+                return await OnExportLiveReasoningSession(cancellationToken);
+            }
+            throw new InvalidOperationException("No mock live export delegate configured.");
+        }
+
         public async Task<LiveReasoningSnapshotDto> ForkLiveReasoningBranchAsync(
             bool activate = true,
             CancellationToken cancellationToken = default)
@@ -676,6 +723,12 @@ namespace OPEN_LRD.Desktop.Tests.Mocks
             liveSessionActive = false;
             LiveCloseCalls++;
             OnCloseLiveReasoningSession?.Invoke();
+        }
+
+        public bool TryCloseLiveReasoningSession()
+        {
+            CloseLiveReasoningSession();
+            return true;
         }
 
         public Task<Guid> StageRcAnswerAsync(Guid sessionId, string boxedAnswer, CancellationToken cancellationToken = default)

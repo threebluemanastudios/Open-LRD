@@ -147,10 +147,12 @@ namespace OPEN_LRD.SmokeTests
         {
             return () =>
             {
-                // The shipped file must be the file the build copies; its hash is checked against itself here.
+                // The shipped file must match the pin held by the Desktop service and QualityGate, so a silently
+                // weakened gate file fails here instead of vouching for itself.
+                const string shippedPin = "df17540567ad8bd5f9a3e7997bce1d3e3533843dcf1b6eff4b7368152932f325";
                 string shipped = Path.Combine(FindRepoRoot(), "OPEN-LRD", "Config", "output-gate.json");
                 byte[] bytes = File.ReadAllBytes(shipped);
-                OutputGate gate = OutputGate.Create(OutputGateConfig.Load(bytes, Convert.ToHexString(SHA256.HashData(bytes))));
+                OutputGate gate = OutputGate.Create(OutputGateConfig.Load(bytes, shippedPin));
                 Assert(gate.RuleIds.Count == 3, "The shipped config should define its three rules.");
                 Assert(gate.Find("cmd /c dir") is not null && gate.Find("curl http://x") is not null,
                     "Shipped rules should block a shell command and a download.");

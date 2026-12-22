@@ -69,7 +69,7 @@ namespace OPEN_LRD.Desktop.Tests
                 Layout: engine.MockSnapshotLayout));
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
 
             TestHarness.Assert(vm.StatusMessage.Contains("Full store: 1,000 node(s), 2,000 link(s), 1,003 in 3 cluster key(s)", StringComparison.Ordinal),
                 "A truncated full-store snapshot should report persisted cluster counts without loading every node.");
@@ -89,7 +89,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             TestHarness.AssertEqual(0, vm.VisibleNodes.Count, "Initially 0 visible nodes.");
 
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
 
             TestHarness.AssertEqual(2, vm.VisibleNodes.Count, "Snapshot should populate 2 nodes.");
             TestHarness.AssertEqual(1, vm.VisibleLinks.Count, "Snapshot should populate 1 link.");
@@ -108,7 +108,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dispatcher = new ImmediateDispatcherService();
 
             var vm = CreateLegacyVisualizerViewModel(engine, dialog, dispatcher);
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
 
             vm.SearchText = "Node1";
             TestHarness.AssertEqual(1, vm.VisibleNodes.Count, "Only Node1 should match search.");
@@ -159,7 +159,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Assert(vm.AvailableViewModes[4].StartsWith("Mode 4", StringComparison.Ordinal),
                 "Mode 4 — Live Reasoning should be appended as the fifth view mode.");
             TestHarness.AssertEqual(vm.AvailableViewModes[0], vm.ViewMode, "Standard graph view should remain the default.");
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(5, vm.VisibleNodes.Count, "Standard view should preserve existing visibility behavior.");
 
             vm.ViewMode = vm.AvailableViewModes[1];
@@ -229,13 +229,13 @@ namespace OPEN_LRD.Desktop.Tests
                 new ImmediateDispatcherService());
 
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 2", StringComparison.Ordinal));
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             int trustedNodeCount = vm.TotalGraphNodes;
             int trustedLinkCount = vm.TotalGraphLinks;
             TestHarness.Assert(vm.IsTensorViewMode, "Mode 2 should reveal its tensor-summary controls.");
             TestHarness.Assert(vm.LoadTensorProjectionCommand.CanExecute(null),
                 "A loaded model should enable tensor projection.");
-            vm.LoadTensorProjectionCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.LoadTensorProjectionCommand.ExecuteOrThrow();
 
             TestHarness.AssertEqual(72, vm.VisibleNodes.Count,
                 "Projection should include the architecture hub, layer hubs, tensors, and at most 64 persisted vocabulary hubs.");
@@ -267,7 +267,7 @@ namespace OPEN_LRD.Desktop.Tests
                 .OrderBy(link => link.Label, StringComparer.Ordinal)
                 .Select(link => link.AssertionId)
                 .ToArray();
-            vm.LoadTensorProjectionCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.LoadTensorProjectionCommand.ExecuteOrThrow();
             Guid[] repeatedVocabularyHubIds = vm.VisibleNodes
                 .Where(node => node.TargetKind == "VocabularyCluster")
                 .OrderBy(node => node.ClusterKey, StringComparer.Ordinal)
@@ -326,13 +326,13 @@ namespace OPEN_LRD.Desktop.Tests
                 new TensorStatistics("token_embd", "int8", 64, 128, 8_192, 10_000, 0.3, 0.01f, 0.02f, 0.015f, false, 0, 0)
             });
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 1", StringComparison.Ordinal));
 
             TestHarness.Assert(vm.IsSemanticViewMode, "Mode 1 should enable the virtual layer-hub projection controls.");
             TestHarness.Assert(vm.ProjectLayerHubsCommand.CanExecute(null),
                 "A loaded model should enable the on-demand layer-hub projection.");
-            vm.ProjectLayerHubsCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ProjectLayerHubsCommand.ExecuteOrThrow();
 
             VisualizerNodeDto[] layerHubs = vm.VisibleNodes
                 .Where(node => node.TargetKind == "ModelLayer")
@@ -350,7 +350,7 @@ namespace OPEN_LRD.Desktop.Tests
                 "The projection status should report the created layer hubs.");
 
             Guid[] firstProjectionIds = layerHubs.Select(node => node.Id).ToArray();
-            vm.ProjectLayerHubsCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ProjectLayerHubsCommand.ExecuteOrThrow();
             Guid[] secondProjectionIds = vm.VisibleNodes
                 .Where(node => node.TargetKind == "ModelLayer")
                 .OrderBy(node => node.Label, StringComparer.Ordinal)
@@ -413,7 +413,7 @@ namespace OPEN_LRD.Desktop.Tests
             };
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             int trustedNodeCount = vm.TotalGraphNodes;
             int trustedLinkCount = vm.TotalGraphLinks;
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 1", StringComparison.Ordinal));
@@ -422,7 +422,7 @@ namespace OPEN_LRD.Desktop.Tests
                 "A selected persisted Model token in Mode 1 should enable attribution projection.");
 
             vm.MinWeightThreshold = 0.5;
-            vm.ProjectTokenLayerAttributionCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ProjectTokenLayerAttributionCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(42, requestedTokenId,
                 "ProjectionNorms should be requested for the selected token ID.");
             TestHarness.AssertEqual(1, vm.VisibleLinks.Count(link =>
@@ -493,13 +493,13 @@ namespace OPEN_LRD.Desktop.Tests
             };
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 1", StringComparison.Ordinal));
             vm.MinWeightThreshold = 0.8;
             TestHarness.Assert(vm.ProjectClusterLayerAttributionCommand.CanExecute(null),
                 "A loaded model in Mode 1 should enable the bounded cluster attribution action.");
 
-            vm.ProjectClusterLayerAttributionCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ProjectClusterLayerAttributionCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(64, requestedTokenIds.Count,
                 "Cluster layer attribution should query up to the 64-token safety budget.");
             TestHarness.Assert(requestedTokenIds.SequenceEqual(Enumerable.Range(200, 64)),
@@ -516,7 +516,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             requestedTokenIds.Clear();
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
-            vm.ProjectClusterLayerAttributionCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ProjectClusterLayerAttributionCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(4, requestedTokenIds.Count,
                 "Focused cluster attribution should query only the visible Model tokens in that bucket.");
             TestHarness.Assert(requestedTokenIds.All(tokenId => tokenId is >= 200 and < 204),
@@ -530,7 +530,7 @@ namespace OPEN_LRD.Desktop.Tests
         {
             var engine = new MockCoreEngineService();
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
 
             TestHarness.Assert(vm.AvailableClusterFocus.Any(option => option.IsOverview),
                 "The focus picker should include an overview option.");
@@ -568,7 +568,7 @@ namespace OPEN_LRD.Desktop.Tests
                 largeEngine,
                 new MockDialogService(),
                 new ImmediateDispatcherService());
-            largeVm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            largeVm.RefreshSnapshotCommand.ExecuteOrThrow();
             largeVm.ClusterNodeBudget = 500;
             largeVm.SelectedClusterFocus = largeVm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
             TestHarness.AssertEqual(500, largeVm.VisibleNodes.Count,
@@ -613,7 +613,7 @@ namespace OPEN_LRD.Desktop.Tests
                 "remote-neighbor-39", "remote-neighbor-38", "remote-only-link", "Reasoning"));
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
             TestHarness.AssertEqual(1, vm.VisibleNodes.Count,
                 "Without an inspected focused node, cross-cluster neighbors should remain hidden.");
@@ -673,7 +673,7 @@ namespace OPEN_LRD.Desktop.Tests
             engine.MockSnapshotLinks.Add(Link(thirdId, fourthId, 0.4, "below-threshold-third-hop"));
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
             vm.Inspector.SelectedNode = vm.VisibleNodes.Single(node => node.Id == anchorId);
             vm.MinWeightThreshold = 0.5;
@@ -746,7 +746,7 @@ namespace OPEN_LRD.Desktop.Tests
             }
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
             vm.Inspector.SelectedNode = vm.VisibleNodes.Single(node => node.Id == anchorId);
             int expansions = 0;
@@ -808,7 +808,7 @@ namespace OPEN_LRD.Desktop.Tests
                 "semantic-shortcut", "Reasoning"));
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 3", StringComparison.Ordinal));
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
             vm.Inspector.SelectedNode = vm.VisibleNodes.Single(node => node.Id == anchorId);
@@ -865,7 +865,7 @@ namespace OPEN_LRD.Desktop.Tests
                 "token-0", "outside-parent-bucket", "other-primary-bucket", "Reasoning"));
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(2_000, vm.ClusterNodeBudget,
                 "The default reveal budget should match the accepted B21 value.");
             VisualizerClusterFocusOption subwordC = vm.AvailableClusterFocus.Single(option =>
@@ -940,7 +940,7 @@ namespace OPEN_LRD.Desktop.Tests
                 sentenceNodeId, wordNodeId, "ContainsWord", 1.0, Guid.NewGuid(), "Node2", "Node1", "staged", "StagedContainment", IsVisualOnly: true));
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(2, vm.MacroHubBadges.Count,
                 "Overview should create one loaded-count badge for each populated primary layout bucket.");
             TestHarness.AssertEqual(2, vm.MacroLandmarks.Count,
@@ -1006,7 +1006,7 @@ namespace OPEN_LRD.Desktop.Tests
             };
             var boundedVm = CreateLegacyVisualizerViewModel(
                 boundedEngine, new MockDialogService(), new ImmediateDispatcherService());
-            boundedVm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            boundedVm.RefreshSnapshotCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(64, boundedVm.MacroHubBadges.Count,
                 "The macro overview should cap rendered hub badges at the accepted 64-sphere limit.");
             TestHarness.AssertEqual(256, boundedVm.MacroInterClusterLinks.Count,
@@ -1027,7 +1027,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dispatcher = new ImmediateDispatcherService();
 
             var vm = CreateLegacyVisualizerViewModel(engine, dialog, dispatcher);
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
 
             // 1. Search Node by Node ID (GUID) without clicking in 3D
             vm.SelectedSearchParameter = "Node: Node ID (GUID)";
@@ -1060,7 +1060,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dispatcher = new ImmediateDispatcherService();
 
             var vm = CreateLegacyVisualizerViewModel(engine, dialog, dispatcher);
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
 
             // 1. Search Link by Assertion ID (GUID)
             vm.SelectedSearchParameter = "Link: Assertion ID (GUID)";
@@ -1096,7 +1096,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dispatcher = new ImmediateDispatcherService();
 
             var vm = CreateLegacyVisualizerViewModel(engine, dialog, dispatcher);
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
 
             // 1. Unknown Node Label
             vm.SelectedSearchParameter = "Node: Label";
@@ -1130,7 +1130,7 @@ namespace OPEN_LRD.Desktop.Tests
                 new MockCoreEngineService(),
                 new MockDialogService(),
                 new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
 
             TestHarness.Assert(!vm.ShowLayoutOverlay, "Layout overlay should default to off.");
             vm.ShowLayoutOverlay = true;
@@ -1178,7 +1178,7 @@ namespace OPEN_LRD.Desktop.Tests
                 new ImmediateDispatcherService());
 
             TestHarness.Assert(!vm.ShowStagedContainmentLinks, "Staged containment links should default to off.");
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(1, vm.VisibleLinks.Count, "Visual-only links should be hidden by default.");
             TestHarness.AssertEqual(1, vm.TotalGraphLinks, "Visual-only links must not change trusted graph totals.");
 
@@ -1253,7 +1253,7 @@ namespace OPEN_LRD.Desktop.Tests
                 source, target, "ContainsWord", 0.0, Guid.NewGuid(), "Node1", "Node2", "staged", "StagedContainment", IsVisualOnly: true));
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(4, vm.TotalGraphLinks,
                 "Trusted graph link totals should exclude only the visual-only staged link.");
             TestHarness.AssertEqual(4, vm.VisibleLinks.Count,
@@ -1317,7 +1317,7 @@ namespace OPEN_LRD.Desktop.Tests
             };
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 3", StringComparison.Ordinal));
             vm.TopKNeighbors = 2;
             vm.MinWeightThreshold = 0.8;
@@ -1325,7 +1325,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Assert(vm.ProjectTokenSimilaritiesCommand.CanExecute(null),
                 "Selecting a Model token in a similarity-capable mode should enable projection.");
 
-            vm.ProjectTokenSimilaritiesCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ProjectTokenSimilaritiesCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(10, requestedTokenId, "Projection should query the selected token ID.");
             TestHarness.AssertEqual(3, requestedTopK,
                 "The query token is included by the inspector, so projection asks for TopK plus one then removes self.");
@@ -1395,14 +1395,14 @@ namespace OPEN_LRD.Desktop.Tests
             };
 
             var vm = CreateLegacyVisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 3", StringComparison.Ordinal));
             vm.TopKNeighbors = 2;
             vm.MinWeightThreshold = 0.8;
             TestHarness.Assert(vm.ProjectClusterSimilaritiesCommand.CanExecute(null),
                 "A loaded model and a similarity-capable view should enable bounded cluster projection.");
 
-            vm.ProjectClusterSimilaritiesCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ProjectClusterSimilaritiesCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(8, requestedTokens.Count,
                 "Cluster-wide work should query no more than the eight-seed safety budget.");
             TestHarness.Assert(requestedTokens.Select(item => item.TokenId).SequenceEqual(Enumerable.Range(100, 8)),
@@ -1424,7 +1424,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             requestedTokens.Clear();
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
-            vm.ProjectClusterSimilaritiesCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ProjectClusterSimilaritiesCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(4, requestedTokens.Count,
                 "Focusing a primary bucket should project only its visible persisted Model-token seeds.");
             TestHarness.Assert(requestedTokens.All(item => item.TokenId is >= 100 and < 104),
@@ -1467,7 +1467,7 @@ namespace OPEN_LRD.Desktop.Tests
             }
 
             var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
 
             TestHarness.Assert(vm.ShowClusterSpheres, "Sphere-first mode should be on by default.");
             TestHarness.Assert(vm.IsSphereFirstOverview, "Default overview selection should be sphere-first.");
@@ -1528,7 +1528,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.LeafNodeCeiling = 100;
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
 
             WaitUntil(() => vm.ScopeLoadedNodeCount == 100, "The leaf ceiling should bound the first scope page to 100 nodes.");
@@ -1539,7 +1539,7 @@ namespace OPEN_LRD.Desktop.Tests
                 "Truncated leaf status should report Showing N of M.");
             TestHarness.Assert(vm.LoadMoreLeafCommand.CanExecute(null), "Load more should be enabled while the leaf is truncated.");
 
-            vm.LoadMoreLeafCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.LoadMoreLeafCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(150, vm.ScopeLoadedNodeCount, "Load more should append the next scope page.");
             TestHarness.AssertEqual(150, vm.VisibleNodes.Count, "All leaf nodes should be visible after loading the remainder.");
             TestHarness.Assert(!vm.IsScopeTruncated, "A fully loaded leaf should no longer report truncation.");
@@ -1564,7 +1564,7 @@ namespace OPEN_LRD.Desktop.Tests
             engine.MockSnapshotNodes.Add(SphereNode(Guid.NewGuid(), "sentence-outside", "Sentence:untrusted"));
 
             var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
 
             TestHarness.AssertEqual(65, vm.AvailableClusterFocus.Count(option => option.IsSubCluster),
                 "Every sub-cluster should remain in the focus list even beyond the render cap.");
@@ -1600,7 +1600,7 @@ namespace OPEN_LRD.Desktop.Tests
             }
 
             var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
             WaitUntil(() => vm.ScopeLoadedNodeCount == 1, "Scoped leaf should load only the anchor bucket node.");
             TestHarness.AssertEqual(1, vm.VisibleNodes.Count, "Scoped leaf should start with only its own nodes visible.");
@@ -1640,7 +1640,7 @@ namespace OPEN_LRD.Desktop.Tests
             };
 
             var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
             vm.ReturnToOverviewCommand.Execute(null);
 

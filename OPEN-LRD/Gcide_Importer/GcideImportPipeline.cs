@@ -34,6 +34,15 @@ namespace OPEN_LRD.Gcide_Importer
         /// <summary>Normalized SHA-256 of the A12 vocabulary source used for overlap analysis.</summary>
         public string A12SourceSha256 { get; init; } = string.Empty;
 
+        /// <summary>
+        /// SHA-256 over the parsed entry sample (headwords and definitions in order). Resume refuses a
+        /// checkpoint whose sample differs, so a changed sampling seed or parser cannot silently continue.
+        /// </summary>
+        public string EntrySampleSha256 { get; init; } = string.Empty;
+
+        /// <summary>Whether the run applied the GCIDE-to-A12 cross-link pass. A verified checkpoint must then contain its links.</summary>
+        public bool CrossLinkApplied { get; init; }
+
         /// <summary>Deterministic shared GCIDE sense identifier.</summary>
         public Guid SharedSenseId { get; init; }
 
@@ -247,6 +256,7 @@ namespace OPEN_LRD.Gcide_Importer
             string normalizedGcideSha = A12DeterministicIds.NormalizeSha256(gcideSourceSha256);
             ValidateEntries(entries);
             cancellationToken.ThrowIfCancellationRequested();
+            string entrySampleSha256 = ComputeEntrySampleSha256(entries);
 
             string[] allHeadwords = entries.SelectMany(entry => entry.Headwords)
                 .Select(headword => headword.Text)
@@ -284,7 +294,8 @@ namespace OPEN_LRD.Gcide_Importer
                         overlap.A12FileSha256,
                         sourceId,
                         entries.Count,
-                        batchSize);
+                        batchSize,
+                        entrySampleSha256);
                     for (int index = 0; index < nextEntryIndex; index++) processed.Add(entries[index]);
                     core.StreamTrustedDictionariesFromDisk(storePath, replaceExisting: true, preloadAllIntoMemory: true);
                     loadedCheckpoint = true;
@@ -313,7 +324,6 @@ namespace OPEN_LRD.Gcide_Importer
                 EnsureSource(core, sourceId);
             }
 
-            GcideImportManifest finalManifest;
             IDisposable presentationScope = core.SuspendPresentationRecalculation();
             try
             {
@@ -350,40 +360,43 @@ namespace OPEN_LRD.Gcide_Importer
                         batchSize,
                         nextEntryIndex,
                         lastCompletedBatchIndex,
-                        completedGroupCount);
+                        completedGroupCount,
+                        entrySampleSha256,
+                        crossLinkApplied: false);
                     WriteManifestAtomically(fullManifestPath, checkpoint);
                     progress?.Report(new GcideImportProgress(batchIndex, nextEntryIndex, entries.Count));
                     stageObserver?.Invoke(GcideImportStage.Batch, Environment.WorkingSet);
-                }
-
-                if (entries.Count == 0)
-                {
-                    core.StreamTrustedDictionariesToDisk(storePath);
-                }
-                finalManifest = CreateManifest(
-                    totals,
-                    processed,
-                    entries.Count,
-                    overlap,
-                    normalizedGcideSha,
-                    sharedSenseId,
-                    sourceId,
-                    batchSize,
-                    nextEntryIndex,
-                    lastCompletedBatchIndex,
-                    completedGroupCount);
-                WriteManifestAtomically(fullManifestPath, finalManifest);
-                if (autoCrossLink)
-                {
-                    crossLinker.CrossLink(core, cancellationToken: cancellationToken);
                 }
                 stageObserver?.Invoke(GcideImportStage.BeforePresentation, Environment.WorkingSet);
             }
             finally
             {
+                // Runs the single deferred presentation pass over everything imported so far.
                 presentationScope.Dispose();
             }
             stageObserver?.Invoke(GcideImportStage.AfterPresentation, Environment.WorkingSet);
+            if (autoCrossLink)
+            {
+                crossLinker.CrossLink(core, cancellationToken: cancellationToken);
+            }
+            // The per-batch checkpoints were written while presentations were suspended and before the
+            // cross-link pass, so the final store is written again here; otherwise both are lost.
+            core.StreamTrustedDictionariesToDisk(storePath);
+            GcideImportManifest finalManifest = CreateManifest(
+                totals,
+                processed,
+                entries.Count,
+                overlap,
+                normalizedGcideSha,
+                sharedSenseId,
+                sourceId,
+                batchSize,
+                nextEntryIndex,
+                lastCompletedBatchIndex,
+                completedGroupCount,
+                entrySampleSha256,
+                crossLinkApplied: autoCrossLink);
+            WriteManifestAtomically(fullManifestPath, finalManifest);
             return finalManifest;
         }
 
@@ -541,7 +554,9 @@ namespace OPEN_LRD.Gcide_Importer
             int batchSize,
             int nextEntryIndex,
             int lastCompletedBatchIndex,
-            int groupCount)
+            int groupCount,
+            string entrySampleSha256,
+            bool crossLinkApplied)
         {
             Guid[] groupIds = Enumerable.Range(0, groupCount)
                 .Select(batchIndex => StableId(gcideSha, "group", batchIndex.ToString(System.Globalization.CultureInfo.InvariantCulture)))
@@ -551,6 +566,8 @@ namespace OPEN_LRD.Gcide_Importer
             {
                 GcideSourceSha256 = gcideSha,
                 A12SourceSha256 = overlap.A12FileSha256,
+                EntrySampleSha256 = entrySampleSha256,
+                CrossLinkApplied = crossLinkApplied,
                 SharedSenseId = senseId,
                 SourceId = sourceId,
                 GroupIds = Array.AsReadOnly(groupIds),
@@ -580,18 +597,23 @@ namespace OPEN_LRD.Gcide_Importer
             string expectedA12Sha,
             Guid expectedSourceId,
             int expectedEntryCount,
-            int expectedBatchSize)
+            int expectedBatchSize,
+            string expectedEntrySampleSha256)
         {
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(manifestPath));
             JsonElement root = document.RootElement;
+            bool sampleMatches = root.TryGetProperty("EntrySampleSha256", out JsonElement sampleElement) &&
+                sampleElement.ValueKind == JsonValueKind.String &&
+                string.Equals(sampleElement.GetString(), expectedEntrySampleSha256, StringComparison.Ordinal);
             if (root.GetProperty("SchemaVersion").GetInt32() != 1 ||
                 !string.Equals(root.GetProperty("GcideSourceSha256").GetString(), expectedGcideSha, StringComparison.Ordinal) ||
                 !string.Equals(root.GetProperty("A12SourceSha256").GetString(), expectedA12Sha, StringComparison.Ordinal) ||
                 root.GetProperty("SourceId").GetGuid() != expectedSourceId ||
                 root.GetProperty("ParsedEntryCount").GetInt32() != expectedEntryCount ||
-                root.GetProperty("BatchSize").GetInt32() != expectedBatchSize)
+                root.GetProperty("BatchSize").GetInt32() != expectedBatchSize ||
+                !sampleMatches)
             {
-                throw new InvalidDataException("The GCIDE checkpoint manifest does not match the current source, entries, or batch size.");
+                throw new InvalidDataException("The GCIDE checkpoint manifest does not match the current source, entry sample, or batch size.");
             }
 
             int nextEntryIndex = root.GetProperty("NextEntryIndex").GetInt32();
@@ -662,7 +684,9 @@ namespace OPEN_LRD.Gcide_Importer
             UsageBox? existing = core.GetTrustedUsageBox(usageId);
             if (existing is not null)
             {
-                if (!existing.GetDefinitions().SequenceEqual(definitions, StringComparer.Ordinal))
+                // UsageBox stores definitions de-duplicated, so compare against the distinct input list;
+                // otherwise a repeated <def> makes every replay or resume of this entry fail.
+                if (!existing.GetDefinitions().SequenceEqual(definitions.Distinct(StringComparer.Ordinal), StringComparer.Ordinal))
                 {
                     throw new InvalidDataException($"Conflicting definitions for deterministic GCIDE usage {usageId}.");
                 }
@@ -824,6 +848,24 @@ namespace OPEN_LRD.Gcide_Importer
         {
             string normalizedSha = A12DeterministicIds.NormalizeSha256(gcideSourceSha256);
             return StableId(normalizedSha, "sense", "shared-gcide");
+        }
+
+        private static string ComputeEntrySampleSha256(IReadOnlyList<GcideParsedEntry> entries)
+        {
+            using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            Span<byte> separator = stackalloc byte[1];
+            foreach (GcideParsedEntry entry in entries)
+            {
+                foreach (GcideParsedHeadword headword in entry.Headwords) AppendText(hash, headword.Text, separator);
+                foreach (string definition in entry.Definitions) AppendText(hash, definition, separator);
+            }
+            return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+
+            static void AppendText(IncrementalHash hash, string text, ReadOnlySpan<byte> separator)
+            {
+                hash.AppendData(Encoding.UTF8.GetBytes(text));
+                hash.AppendData(separator);
+            }
         }
 
         private static void WriteManifestAtomically(string path, GcideImportManifest manifest)

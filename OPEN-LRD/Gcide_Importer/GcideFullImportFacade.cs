@@ -98,6 +98,9 @@ namespace OPEN_LRD.Gcide_Importer
         /// <summary>Gets the number of definitions verified across GCIDE usages.</summary>
         public long VerifiedDefinitionCount { get; internal set; }
 
+        /// <summary>Gets the number of persisted GCIDE-to-A12 cross-links found in the reopened store.</summary>
+        public int CrossLinkCount { get; internal set; }
+
         /// <summary>Gets whether the store reopened and passed checksum validation.</summary>
         public bool StoreReopened { get; internal set; }
 
@@ -499,6 +502,30 @@ namespace OPEN_LRD.Gcide_Importer
             result.VerifiedDefinitionCount = definitions;
             if (definitions != manifest.StoredDefinitionCount)
                 throw new InvalidDataException($"GCIDE definition count {definitions} does not match manifest {manifest.StoredDefinitionCount}.");
+
+            // The cross-link pass runs after the last batch checkpoint, so a store without its links is a
+            // silently lost final pass. Only checked when the manifest says the pass was requested.
+            if (manifest.CrossLinkApplied)
+            {
+                int crossLinks = 0;
+                foreach (NodeLink link in core.GetAllTrustedLinks(
+                             relationFilter: NodeRelationType.Synonym, originFilter: NodeLinkOrigin.Import))
+                {
+                    if (link.Label is null) continue;
+                    if (link.Label.StartsWith("lexicon_match:", StringComparison.Ordinal) ||
+                        link.Label.StartsWith("tokenizes_to:", StringComparison.Ordinal))
+                    {
+                        crossLinks++;
+                    }
+                }
+                result.CrossLinkCount = crossLinks;
+                if (crossLinks == 0)
+                {
+                    throw new InvalidDataException(
+                        "The store has no GCIDE-to-A12 cross-links although the manifest records the cross-link pass; " +
+                        "the final cross-link write was not persisted.");
+                }
+            }
 
             var random = new Random(42);
             for (int i = 0; i < 100 && words.Count > 0; i++)

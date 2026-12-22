@@ -384,46 +384,47 @@ namespace OPEN_LRD.Reasoning
             }
 
             List<int> generated = new List<int>();
-            var completion = new StringBuilder();
             var stopMatcher = new StopSequenceMatcher(config.StopSequences);
-            // Sliding window over the decoded output. Every new token is checked against it, so a rule split across
-            // tokens is caught as soon as it completes. The window is at least as long as any rule can match.
-            StringBuilder window = new StringBuilder();
             string finish = "length";
             var repetition = new RepetitionGuard();
+            string completion = string.Empty;
             while (generated.Count < limit)
             {
                 int next = sampler.Sample(logits, config.Temperature, config.TopP);
-                if ((config.EndOfTurnToken is int eot && next == eot) || config.ExtraStopTokens.Contains(next))
+                if (config.EndOfTurnToken is int eot && next == eot || config.ExtraStopTokens.Contains(next))
                 {
                     finish = "end";
                     break;
                 }
                 generated.Add(next);
-                string piece = tokenizer.Decode(new[] { next });
-                completion.Append(piece);
-                if (stopMatcher.TryFind(completion.ToString(), out int stopAt, out _))
+                // Decode the whole generated sequence: a single token can hold only part of a UTF-8
+                // character, so decoding tokens one at a time would corrupt split characters.
+                completion = tokenizer.Decode(generated);
+                // '}' is ASCII and can never be split across tokens, so the piece check is safe for the
+                // boxed-answer early exit.
+                bool pieceClosesBrace = tokenizer.Decode(new[] { next }).Contains('}');
+                if (stopMatcher.TryFind(completion, out int stopAt, out _))
                 {
-                    completion.Length = stopAt;
+                    completion = completion.Substring(0, stopAt);
                     finish = "stop-sequence";
                     break;
                 }
-                window.Append(piece);
-                if (window.Length > gate.Window) window.Remove(0, window.Length - gate.Window);
-                gate.Check(window.ToString(), path, generated.Count - 1, next);
+                // Sliding window over the decoded output. Every new token is checked against it, so a rule split
+                // across tokens is caught as soon as it completes.
+                string window = completion.Length > gate.Window ? completion.Substring(completion.Length - gate.Window) : completion;
+                gate.Check(window, path, generated.Count - 1, next);
                 if (repetition.Observe(next))
                 {
                     finish = "repetition";
                     break;
                 }
 
-                if (onProgress is not null && (generated.Count == 1 || generated.Count % 2 == 0 || piece.Contains('}')))
+                if (onProgress is not null && (generated.Count == 1 || generated.Count % 2 == 0 || pieceClosesBrace))
                 {
-                    onProgress(new RcProgressUpdate(roundNumber, config.MaxTurns, kind, false, prompt.Length, generated.Count, limit, tokenizer.Decode(generated), null));
+                    onProgress(new RcProgressUpdate(roundNumber, config.MaxTurns, kind, false, prompt.Length, generated.Count, limit, completion, null));
                 }
 
-                if (stopOnBoxed && piece.Contains('}') &&
-                    ExtractLastBoxed(tokenizer.Decode(generated)) != null)
+                if (stopOnBoxed && pieceClosesBrace && ExtractLastBoxed(completion) != null)
                 {
                     finish = "boxed";
                     break;
@@ -432,7 +433,7 @@ namespace OPEN_LRD.Reasoning
                 logits = model.Forward(next, model.Length);
             }
 
-            return new Generation(completion.ToString(), prompt.Length, generated.Count, finish);
+            return new Generation(completion, prompt.Length, generated.Count, finish);
         }
     }
 }

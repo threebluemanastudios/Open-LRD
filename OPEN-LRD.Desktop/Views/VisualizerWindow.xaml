@@ -623,12 +623,16 @@
                                             </StackPanel>
                                         </Grid>
                                         <CheckBox Content="Apply model chat framing" IsChecked="{Binding LiveUseChatTemplate}" Margin="0,0,0,4" />
-                                        <TextBlock Text="Sampling settings are read when you start or reset the session."
+                                        <TextBlock Text="Sampling settings are read when you start or reset the session. Apply Sampling updates temperature, top-P, and top-K on the active session without restarting it; the seed is fixed per session."
                                                    Foreground="#71717A" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,8" />
                                         <WrapPanel Margin="0,0,0,8">
                                             <Button Command="{Binding StartLiveReasoningCommand}"
                                                     Content="Start / Reset Live Session"
                                                     Style="{DynamicResource PrimaryButtonStyle}"
+                                                    Padding="10,5"
+                                                    Margin="0,0,6,6" />
+                                            <Button Command="{Binding ApplyLiveSamplingCommand}"
+                                                    Content="Apply Sampling"
                                                     Padding="10,5"
                                                     Margin="0,0,6,6" />
                                             <Button Command="{Binding StepLiveReasoningCommand}"
@@ -637,6 +641,14 @@
                                                     Margin="0,0,6,6" />
                                             <Button Command="{Binding CloseLiveReasoningSessionCommand}"
                                                     Content="Close Session"
+                                                    Padding="10,5"
+                                                    Margin="0,0,6,6" />
+                                            <Button Command="{Binding ExportLiveSessionCommand}"
+                                                    Content="Save Session..."
+                                                    Padding="10,5"
+                                                    Margin="0,0,6,6" />
+                                            <Button Command="{Binding ReplayLiveSessionCommand}"
+                                                    Content="Replay Saved..."
                                                     Padding="10,5"
                                                     Margin="0,0,6,6" />
                                         </WrapPanel>
@@ -660,6 +672,25 @@
                                 <Border Background="#27272A" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="6" Padding="12">
                                     <StackPanel>
                                         <TextBlock Text="NEXT-TOKEN CANDIDATES" FontSize="11" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                        <DockPanel Margin="0,0,0,4">
+                                            <Button DockPanel.Dock="Right"
+                                                    Command="{Binding SearchLiveCandidatesCommand}"
+                                                    Content="Search"
+                                                    Padding="8,2"
+                                                    Margin="6,0,0,0" />
+                                            <Button DockPanel.Dock="Right"
+                                                    Command="{Binding ClearLiveCandidateSearchCommand}"
+                                                    Content="Clear"
+                                                    Padding="8,2"
+                                                    Margin="6,0,0,0" />
+                                            <TextBox Text="{Binding LiveCandidateSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                                     ToolTip="Search the full vocabulary by token id or decoded text; matches replace the candidate list until the next step." />
+                                        </DockPanel>
+                                        <TextBlock Text="{Binding LiveCandidateSearchStatus}"
+                                                   Foreground="#71717A"
+                                                   FontSize="11"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,0,0,6" />
                                         <ListBox ItemsSource="{Binding LiveCandidates}"
                                                  SelectedItem="{Binding SelectedLiveCandidate}"
                                                  DisplayMemberPath="RowText"
@@ -716,10 +747,12 @@
                                             <Button Command="{Binding ForkActiveBranchCommand}" Content="Fork Active Branch" Padding="8,4" Margin="0,0,6,6" />
                                             <Button Command="{Binding ActivateSelectedLiveBranchCommand}" Content="Activate Selected" Padding="8,4" Margin="0,0,6,6" />
                                             <Button Command="{Binding DiscardSelectedLiveBranchCommand}" Content="Discard Selected" Padding="8,4" Margin="0,0,6,6" />
+                                            <Button Command="{Binding DiffSelectedLiveBranchCommand}" Content="Diff vs Active" Padding="8,4" Margin="0,0,6,6" />
                                             <Button Command="{Binding AdoptPreviewBranchCommand}" Content="Adopt Preview" Padding="8,4" Margin="0,0,6,6" />
                                             <Button Command="{Binding DiscardPreviewBranchCommand}" Content="Discard Preview" Padding="8,4" Margin="0,0,6,6" />
                                         </WrapPanel>
                                         <TextBlock Text="{Binding LivePreviewSummary}" Foreground="#A1A1AA" FontSize="11" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding LiveBranchDiffStatus}" Foreground="#71717A" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0" />
                                     </StackPanel>
                                 </Border>
 

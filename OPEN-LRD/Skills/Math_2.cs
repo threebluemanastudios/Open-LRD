@@ -798,8 +798,14 @@ namespace OPEN_LRD.Skills
         public static double CalculateTriangleAreaHeron(double sideA, double sideB, double sideC)
         {
             EnsureTriangleInequality(sideA, sideB, sideC);
-            double semiPerimeter = (sideA + sideB + sideC) / 2.0;
-            return Math.Sqrt(semiPerimeter * (semiPerimeter - sideA) * (semiPerimeter - sideB) * (semiPerimeter - sideC));
+            // Kahan's stable ordering of Heron's formula: with a >= b >= c the factors avoid the
+            // catastrophic cancellation that (s-a)(s-b)(s-c) suffers for thin triangles.
+            double a = Math.Max(sideA, Math.Max(sideB, sideC));
+            double c = Math.Min(sideA, Math.Min(sideB, sideC));
+            double b = sideA + sideB + sideC - a - c;
+            if (!(a > 0.0)) return 0.0;
+            double product = (a + (b + c)) * (c - (a - b)) * (c + (a - b)) * (a + (b - c));
+            return 0.25 * Math.Sqrt(Math.Max(0.0, product));
         }
 
         /// <summary>

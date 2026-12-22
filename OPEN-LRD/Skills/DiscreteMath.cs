@@ -978,22 +978,39 @@ namespace OPEN_LRD.Skills
         }
 
         /// <summary>
-        /// Recursively appends the prime factors of value to factors, using Pollard's rho to split composites.
+        /// Appends the prime factors of value to factors, using Pollard's rho to split composites. An explicit
+        /// work stack is used instead of recursion, and factors of two are stripped in bulk, so a value such as
+        /// 2^100000 neither overflows the call stack nor re-runs the primality test for every bit.
         /// </summary>
         private static void FactorRecursive(BigInteger value, List<BigInteger> factors)
         {
-            if (value == BigInteger.One)
+            Stack<BigInteger> pending = new Stack<BigInteger>();
+            pending.Push(value);
+            while (pending.Count > 0)
             {
-                return;
+                BigInteger current = pending.Pop();
+                if (current == BigInteger.One)
+                {
+                    continue;
+                }
+                while (current.IsEven)
+                {
+                    factors.Add(2);
+                    current /= 2;
+                }
+                if (current == BigInteger.One)
+                {
+                    continue;
+                }
+                if (IsProbablePrime(current, 20, new Random((int)(current % int.MaxValue))))
+                {
+                    factors.Add(current);
+                    continue;
+                }
+                BigInteger divisor = PollardRho(current);
+                pending.Push(current / divisor);
+                pending.Push(divisor);
             }
-            if (IsProbablePrime(value, 20, new Random((int)(value % int.MaxValue))))
-            {
-                factors.Add(value);
-                return;
-            }
-            BigInteger divisor = PollardRho(value);
-            FactorRecursive(divisor, factors);
-            FactorRecursive(value / divisor, factors);
         }
 
         /// <summary>

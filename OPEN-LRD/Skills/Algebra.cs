@@ -682,8 +682,11 @@ namespace OPEN_LRD.Skills
                 return new[] { -b / (2.0 * a) };
             }
             double root = Math.Sqrt(discriminant);
-            double first = (-b + root) / (2.0 * a);
-            double second = (-b - root) / (2.0 * a);
+            // Stable form: add the same-signed pair so no cancellation occurs, then get the other
+            // root from c/q. The naive (-b +/- root)/(2a) loses all digits when b*b >> 4ac.
+            double q = -0.5 * (b + Math.CopySign(root, b));
+            double first = q / a;
+            double second = q == 0.0 ? 0.0 : c / q;
             return first <= second ? new[] { first, second } : new[] { second, first };
         }
 
@@ -702,11 +705,12 @@ namespace OPEN_LRD.Skills
             }
             Complex discriminant = b * b - 4.0 * a * c;
             Complex root = Complex.Sqrt(discriminant);
-            return new[]
-            {
-                (-b + root) / (2.0 * a),
-                (-b - root) / (2.0 * a)
-            };
+            // Same cancellation-avoiding form as the real solver: pick the sign that grows the sum.
+            Complex signedRoot = (b + root).Magnitude >= (b - root).Magnitude ? root : -root;
+            Complex q = -0.5 * (b + signedRoot);
+            Complex first = q / a;
+            Complex second = q == Complex.Zero ? Complex.Zero : c / q;
+            return new[] { first, second };
         }
 
         /// <summary>

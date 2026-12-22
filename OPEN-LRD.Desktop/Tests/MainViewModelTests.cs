@@ -47,7 +47,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             var vm = new MainViewModel(engine, nav, dialog, dispatcher);
 
-            vm.LaunchCoreCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.LaunchCoreCommand.ExecuteOrThrow();
 
             TestHarness.Assert(engine.LastEnableOutputGateArg, "Launch should pass enableOutputGate = true by default.");
             TestHarness.Assert(vm.IsInitialized, "IsInitialized should be true after launch.");
@@ -72,7 +72,7 @@ namespace OPEN_LRD.Desktop.Tests
             var vm = new MainViewModel(engine, nav, dialog, dispatcher);
             vm.EnableOutputGate = false;
 
-            vm.LaunchCoreCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.LaunchCoreCommand.ExecuteOrThrow();
 
             TestHarness.Assert(!engine.LastEnableOutputGateArg, "Launch should pass enableOutputGate = false when unchecked.");
             TestHarness.Assert(vm.IsInitialized, "Core should initialize in fallback mode.");
@@ -108,7 +108,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             var vm = new MainViewModel(engine, nav, dialog, dispatcher);
 
-            vm.ResetCoreCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ResetCoreCommand.ExecuteOrThrow();
 
             TestHarness.Assert(engine.IsInitialized, "Engine should remain initialized if confirmation cancelled.");
             TestHarness.Assert(vm.IsInitialized, "ViewModel should remain initialized.");
@@ -123,7 +123,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             var vm = new MainViewModel(engine, nav, dialog, dispatcher);
 
-            vm.ResetCoreCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ResetCoreCommand.ExecuteOrThrow();
 
             TestHarness.Assert(!engine.IsInitialized, "Engine should be reset.");
             TestHarness.Assert(!vm.IsInitialized, "ViewModel should reflect uninitialized state.");
@@ -146,7 +146,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             var vm = new MainViewModel(engine, nav, dialog, dispatcher);
 
-            vm.LaunchCoreCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.LaunchCoreCommand.ExecuteOrThrow();
 
             TestHarness.Assert(!vm.IsInitialized, "IsInitialized should remain false on failure.");
             TestHarness.Assert(vm.StatusMessage.Contains("Initialization Failed"), "Status message should report failure.");

@@ -251,6 +251,28 @@ namespace OPEN_LRD.Desktop.Services
             bool persistent = false,
             CancellationToken cancellationToken = default);
 
+        /// <summary>
+        /// Changes the active session's sampling parameters and rebuilds the current distribution from the stored
+        /// logits without rerunning the model. The session seed is fixed at creation and is not changed.
+        /// </summary>
+        Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningSamplingAsync(
+            double temperature,
+            double topP,
+            int topK,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Searches the active live session's full vocabulary by token id or decoded text.</summary>
+        /// <param name="query">Token id text or a non-empty decoded-text fragment.</param>
+        /// <param name="limit">Maximum number of matches, at least 1.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        Task<IReadOnlyList<LiveTokenCandidateDto>> SearchLiveReasoningCandidatesAsync(
+            string query,
+            int limit = 32,
+            CancellationToken cancellationToken = default);
+
+        /// <summary>Exports the active live reasoning session's prompt, options, sampling state, and branch tree.</summary>
+        Task<LiveReasoningSessionExportDto> ExportLiveReasoningSessionAsync(CancellationToken cancellationToken = default);
+
         /// <summary>Forks the active live reasoning branch using copy-on-write KV blocks.</summary>
         Task<LiveReasoningSnapshotDto> ForkLiveReasoningBranchAsync(
             bool activate = true,
@@ -268,6 +290,12 @@ namespace OPEN_LRD.Desktop.Services
 
         /// <summary>Closes the active live reasoning session and releases its KV blocks.</summary>
         void CloseLiveReasoningSession();
+
+        /// <summary>
+        /// Closes the active live reasoning session only if no step is currently using it, and returns whether
+        /// it was closed. Callers that cannot block (window teardown) use this and defer the close otherwise.
+        /// </summary>
+        bool TryCloseLiveReasoningSession();
 
         /// <summary>Stages a boxed answer for an existing RcSession under OutputGate enforcement.</summary>
         Task<Guid> StageRcAnswerAsync(Guid sessionId, string boxedAnswer, CancellationToken cancellationToken = default);

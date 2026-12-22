@@ -114,6 +114,19 @@ namespace OPEN_LRD.ModelFormats.A12
             return ReadVerified(path, trailer);
         }
 
+        // Reads a header scalar, converting truncation into the documented format exception.
+        private static uint ReadUInt32(BinaryReader reader)
+        {
+            try
+            {
+                return reader.ReadUInt32();
+            }
+            catch (EndOfStreamException e)
+            {
+                throw new ModelFormatException("A12 header is truncated.", e);
+            }
+        }
+
         private static A12Header ReadVerified(string path, A12TrailerResult trailer)
         {
             using FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
@@ -122,9 +135,9 @@ namespace OPEN_LRD.ModelFormats.A12
             byte[] magic = r.ReadBytes(Magic.Length);
             if (magic.Length != Magic.Length || !magic.AsSpan().SequenceEqual(Magic))
                 throw new ModelFormatException("Not an A1.2 weight file (bad magic).");
-            uint version = r.ReadUInt32();
+            uint version = ReadUInt32(r);
             if (version != 1) throw new ModelFormatException($"Unsupported A1.2 version {version}.");
-            uint headerLen = r.ReadUInt32();
+            uint headerLen = ReadUInt32(r);
             long dataStart = Magic.Length + 8L + headerLen;
             if (headerLen == 0 || headerLen > Limits.MaxA12HeaderBytes || dataStart > trailer.PayloadBytes)
                 throw new ModelFormatException("A12 header length is out of range.");
@@ -161,7 +174,15 @@ namespace OPEN_LRD.ModelFormats.A12
             if (header.Tensors is null) throw new ModelFormatException("A12 header is missing the tensor table.");
             var tensors = new List<A12Tensor>(header.Tensors.Count);
             long expectedOffset = dataStart;
-            long expectedCount = checked(9L * config.Layers + 2);
+            long expectedCount;
+            try
+            {
+                expectedCount = checked(9L * config.Layers + 2);
+            }
+            catch (OverflowException e)
+            {
+                throw new ModelFormatException("A12 layer count is too large.", e);
+            }
             if (header.Tensors.Count != expectedCount)
                 throw new ModelFormatException("A12 tensor table does not match the model shape.");
             foreach (TensorDto t in header.Tensors)
@@ -169,13 +190,41 @@ namespace OPEN_LRD.ModelFormats.A12
                 if (t.Name is null || t.Kind is null) throw new ModelFormatException("A12 tensor entry is incomplete.");
                 if (t.Offset != expectedOffset) throw new ModelFormatException($"A12 tensor '{t.Name}' has a non-contiguous offset.");
                 if (t.Bytes <= 0) throw new ModelFormatException($"A12 tensor '{t.Name}' has a non-positive size.");
+                // The table must describe exactly the payload it indexes: kind, shape, and byte size have to agree,
+                // so a crafted header cannot make consumers allocate or seek outside the tensor.
+                long derivedBytes;
+                if (t.Kind == "int8")
+                {
+                    if (t.Rows <= 0 || t.Cols <= 0 || t.Cols % GroupSize != 0)
+                        throw new ModelFormatException($"A12 int8 tensor '{t.Name}' has invalid dimensions.");
+                    derivedBytes = (long)t.Rows * t.Cols + (long)t.Rows * (t.Cols / GroupSize) * sizeof(float);
+                }
+                else if (t.Kind == "f32")
+                {
+                    if (t.Count <= 0)
+                        throw new ModelFormatException($"A12 f32 tensor '{t.Name}' has an invalid element count.");
+                    derivedBytes = (long)t.Count * sizeof(float);
+                }
+                else
+                {
+                    throw new ModelFormatException($"A12 tensor '{t.Name}' has unsupported kind '{t.Kind}'.");
+                }
+                if (t.Bytes != derivedBytes)
+                    throw new ModelFormatException($"A12 tensor '{t.Name}' size does not match its kind and shape.");
                 var tensor = new A12Tensor
                 {
                     Name = t.Name, Kind = t.Kind, Rows = t.Rows, Cols = t.Cols, Count = t.Count,
                     Offset = t.Offset, Bytes = t.Bytes,
                 };
                 tensors.Add(tensor);
-                expectedOffset = checked(expectedOffset + t.Bytes);
+                try
+                {
+                    expectedOffset = checked(expectedOffset + t.Bytes);
+                }
+                catch (OverflowException e)
+                {
+                    throw new ModelFormatException($"A12 tensor '{t.Name}' offset overflows.", e);
+                }
             }
             if (expectedOffset != trailer.PayloadBytes) throw new ModelFormatException("A12 data section length does not match the tensor table.");
 

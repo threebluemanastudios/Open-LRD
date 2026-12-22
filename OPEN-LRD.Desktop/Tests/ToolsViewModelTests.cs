@@ -92,7 +92,7 @@ namespace OPEN_LRD.Desktop.Tests
             var vm = new FileImportViewModel(engine, dialog, dispatcher, topic);
 
             vm.FilePath = "";
-            vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ImportFileCommand.ExecuteOrThrow();
             TestHarness.AssertEqual("Choose a text file first.", vm.StatusMessage, "Empty path status mismatch.");
 
             vm.FilePath = "C:\\does-not-exist.csv";
@@ -101,7 +101,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Assert(vm.DetectedFormatText.Contains("JSON (override; extension suggests CSV)"), "Format override note should show.");
             vm.FormatOverride = "Auto-Detect";
 
-            vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ImportFileCommand.ExecuteOrThrow();
             TestHarness.AssertEqual("The selected text file no longer exists.", vm.StatusMessage, "Missing file status mismatch.");
 
             string tempFile = Path.GetTempFileName();
@@ -110,17 +110,17 @@ namespace OPEN_LRD.Desktop.Tests
                 vm.FilePath = tempFile;
 
                 vm.SourceIdText = "invalid-source";
-                vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.ImportFileCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual("Source ID must be a non-empty GUID, or blank.", vm.StatusMessage, "Bad source status mismatch.");
                 vm.SourceIdText = "";
 
                 vm.MaxFileMb = "0";
-                vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.ImportFileCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual("Max file MB must be a positive whole number.", vm.StatusMessage, "Bad MB status mismatch.");
                 vm.MaxFileMb = "500";
 
                 vm.MaxChunks = "-5";
-                vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.ImportFileCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual("Max chunks must be a positive whole number.", vm.StatusMessage, "Bad chunks status mismatch.");
                 vm.MaxChunks = "10000";
             }
@@ -148,7 +148,7 @@ namespace OPEN_LRD.Desktop.Tests
                 vm.FilePath = tempFile;
                 vm.IsDryRun = false;
 
-                vm.ImportFileCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.ImportFileCommand.ExecuteOrThrow();
 
                 TestHarness.AssertEqual(100.0, vm.ProgressPercent, "Progress should reach 100%.");
                 TestHarness.Assert(vm.StatusMessage.Contains("1 ingested", StringComparison.Ordinal), "Status should report 1 ingested.");
@@ -209,7 +209,7 @@ namespace OPEN_LRD.Desktop.Tests
 
             vm.InputText = new string('a', 1001);
             TestHarness.Assert(vm.IngestDirectCommand.CanExecute(null), "Non-empty input enables command.");
-            vm.IngestDirectCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.IngestDirectCommand.ExecuteOrThrow();
             TestHarness.Assert(vm.StatusMessage.Contains("1,000 characters"), "Should report 1,000 character limit.");
 
             vm.ClearTextCommand.Execute(null);
@@ -229,11 +229,11 @@ namespace OPEN_LRD.Desktop.Tests
 
             vm.InputText = "Alice lives in Wonderland.";
             vm.IsDryRun = true;
-            vm.IngestDirectCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.IngestDirectCommand.ExecuteOrThrow();
             TestHarness.Assert(vm.StatusMessage.Contains("Dry run: 1 sentence"), "Dry run status mismatch.");
 
             vm.IsDryRun = false;
-            vm.IngestDirectCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.IngestDirectCommand.ExecuteOrThrow();
             TestHarness.Assert(vm.StatusMessage.Contains("1 ingested"), "Real run should report 1 ingested.");
             TestHarness.Assert(log.Contains("Direct text ingested."), "Log report should note direct ingestion.");
         }
@@ -254,19 +254,19 @@ namespace OPEN_LRD.Desktop.Tests
                 vm.BrowseDirectoryCommand.Execute(null);
                 TestHarness.AssertEqual(tempDir, vm.CheckpointDirectory, "BrowseDirectoryCommand should set CheckpointDirectory.");
 
-                vm.StreamCheckpointsCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.StreamCheckpointsCommand.ExecuteOrThrow();
                 TestHarness.Assert(vm.DiagnosticsSummary.Contains("Partitions: 16"), "Diagnostics should report 16 partitions.");
                 TestHarness.Assert(vm.OperationStatus.Contains("Exported checkpoint", StringComparison.Ordinal),
                     "Checkpoint export should report its completion status.");
                 TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Checkpoint export should finish at 100%.");
 
-                vm.OpenDiskStoreCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.OpenDiskStoreCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual("Disk-Paged Read-Only", vm.StorageMode, "OpenDiskStore should transition to Disk-Paged Read-Only.");
                 TestHarness.Assert(vm.OperationStatus.Contains("Opened disk-paged store", StringComparison.Ordinal),
                     "Opening a paged store should report its completion status.");
                 TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Opening a paged store should finish at 100%.");
 
-                vm.MaterializeCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.MaterializeCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual("In-Memory Mutable", vm.StorageMode, "Materialize should transition back to In-Memory Mutable.");
                 TestHarness.Assert(vm.OperationStatus.Contains("Materialized", StringComparison.Ordinal),
                     "Materializing a paged store should report its completion status.");
@@ -274,16 +274,16 @@ namespace OPEN_LRD.Desktop.Tests
 
                 vm.ReplaceExisting = false;
                 vm.IncomingLayoutWins = true;
-                vm.ImportCheckpointCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.ImportCheckpointCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Checkpoint import should finish at 100%.");
 
-                vm.FlushCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.FlushCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Flush should finish at 100%.");
-                vm.CompactCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.CompactCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Compact should finish at 100%.");
-                vm.ValidateCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.ValidateCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Validate should finish at 100%.");
-                vm.UpgradeLegacyCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.UpgradeLegacyCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(100.0, vm.OperationProgressPercent, "Upgrade should finish at 100%.");
             }
             finally
@@ -304,7 +304,7 @@ namespace OPEN_LRD.Desktop.Tests
             var dialog = new MockDialogService();
             var vm = new CheckpointViewModel(engine, dialog, new ImmediateDispatcherService());
 
-            vm.MaterializeCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.MaterializeCommand.ExecuteOrThrow();
             TestHarness.Assert(dialog.Errors.Count == 1, "An over-budget materialize should show one error dialog.");
             TestHarness.Assert(vm.OperationStatus.Contains("blocked", StringComparison.OrdinalIgnoreCase),
                 "An over-budget materialize should report that it was blocked.");
@@ -318,7 +318,7 @@ namespace OPEN_LRD.Desktop.Tests
                 progress?.Report(new DiskStoreMaterializeProgressDto("Loading senses", 1, 1));
                 throw new OperationCanceledException(ct);
             };
-            vm.MaterializeCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.MaterializeCommand.ExecuteOrThrow();
             TestHarness.Assert(vm.OperationStatus.Contains("canceled", StringComparison.OrdinalIgnoreCase),
                 "A canceled materialize should report cancellation.");
             TestHarness.AssertEqual("Disk-Paged Read-Only", vm.StorageMode,
@@ -357,15 +357,15 @@ namespace OPEN_LRD.Desktop.Tests
             var vm = new StagingReviewViewModel(engine, new TopicSelectionViewModel(engine));
             vm.RefreshAsync().GetAwaiter().GetResult();
 
-            vm.CalculateMetricsCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.CalculateMetricsCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(engine.MockStagedSentenceId, engine.LastMetricsTargetId!.Value, "Metrics should target the selected sentence.");
             TestHarness.AssertEqual("Sentence", engine.LastMetricsTargetKind, "Metrics should carry the staged target kind.");
             TestHarness.Assert(vm.MetricsSummary.Contains("Occurrences: 3"), "Calculated metric summary should be visible.");
 
             int sensesBefore = vm.Senses.Count;
             int usagesBefore = vm.Usages.Count;
-            vm.CreateSenseCommand.ExecuteAsync().GetAwaiter().GetResult();
-            vm.CreateUsageCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.CreateSenseCommand.ExecuteOrThrow();
+            vm.CreateUsageCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(sensesBefore + 1, vm.Senses.Count, "Created SenseBox should be added to trusted catalog.");
             TestHarness.AssertEqual(usagesBefore + 1, vm.Usages.Count, "Created UsageBox should be added to trusted catalog.");
             TestHarness.Assert(vm.SelectedSense is not null && !vm.SelectedSense.IsPlaceholder, "New trusted sense should be selected.");
@@ -382,16 +382,16 @@ namespace OPEN_LRD.Desktop.Tests
             vm.RefreshAsync().GetAwaiter().GetResult();
 
             vm.SelectedItem = vm.StagedItems.First(item => item.Kind == "Symbol");
-            vm.ApplyEditsCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ApplyEditsCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(engine.MockStagedSymbolId, engine.LastUpdatedSymbolId!.Value, "Symbol placeholder edit should use async service mutation.");
 
             vm.SelectedItem = vm.StagedItems.First(item => item.Kind == "Sentence");
-            vm.ApplyEditsCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ApplyEditsCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(engine.MockStagedSentenceId, engine.LastUpdatedSentenceId!.Value, "Sentence sense should be updated through service.");
             TestHarness.AssertEqual(engine.MockStagedWordId, engine.LastUpdatedWordId!.Value, "Sentence token should be updated through service.");
             TestHarness.AssertEqual("Value", engine.LastUpdatedPartOfSpeech, "Token suggestion should be applied as POS.");
 
-            vm.PromoteCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.PromoteCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(engine.MockStagedSentenceId, engine.LastPromotedSentenceId!.Value, "Selected sentence should be promoted.");
             TestHarness.AssertEqual(topic.ResolvedGroupId!.Value, engine.LastPromotionGroupId!.Value, "Promotion must use TopicSelection.ResolvedGroupId.");
             TestHarness.Assert(vm.StatusMessage.Contains("Promoted"), "Successful promotion should be reported.");
@@ -431,7 +431,7 @@ namespace OPEN_LRD.Desktop.Tests
                 return Task.FromResult(expected);
             };
 
-            vm.ImportVocabularyCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.ImportVocabularyCommand.ExecuteOrThrow();
             TestHarness.Assert(vm.VocabularyImportStatus.Contains("20 tokens (18 added, 2 reused)", StringComparison.Ordinal),
                 "Tools import status should summarize token counts.");
             TestHarness.Assert(vm.VocabularyImportStatus.Contains("9 merges (18 links added, 0 skipped)", StringComparison.Ordinal),
@@ -467,7 +467,7 @@ namespace OPEN_LRD.Desktop.Tests
                 return Task.FromResult(expected);
             };
 
-            vm.CrossLinkGcideCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.CrossLinkGcideCommand.ExecuteOrThrow();
             TestHarness.Assert(vm.CrossLinkStatus.Contains("120 GCIDE words", StringComparison.Ordinal),
                 "Cross-link status should summarize the GCIDE word count.");
             TestHarness.Assert(vm.CrossLinkStatus.Contains("80 exact, 30 variant, 20 subword", StringComparison.Ordinal),

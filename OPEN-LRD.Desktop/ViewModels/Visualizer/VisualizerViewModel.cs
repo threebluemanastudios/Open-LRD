@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
@@ -199,6 +201,10 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         private readonly List<VisualizerNodeDto> liveNodes = new();
         private readonly List<VisualizerLinkDto> liveLinks = new();
         private LiveReasoningSnapshotDto? liveSnapshot;
+        // Loaded saved session shown read-only; null while a live session (or nothing) is shown.
+        private LiveReasoningSessionExportDto? liveReplay;
+        // True once the live view was closed; late replies from in-flight commands are then dropped.
+        private bool liveViewClosed;
         private bool isLiveReasoningBusy;
         private bool hasLiveReasoningSession;
         private bool isLiveSessionCompleted;
@@ -225,12 +231,15 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         private string liveTokenBiasDeltaText = "0.5";
         private bool liveTokenControlsPersistent;
         private string liveTokenControlsStatus = "No candidate token controls staged.";
+        private string liveCandidateSearchText = string.Empty;
+        private string liveCandidateSearchStatus = "Showing the current step's top-K candidates.";
         private readonly Dictionary<int, double> liveLogitBiases = new();
         private readonly HashSet<int> liveSuppressedTokens = new();
         private LiveReasoningBranchItem? selectedLiveBranch;
         private int? previewBranchId;
         private int? previewParentBranchId;
         private string livePreviewSummary = "No unadopted preview branch.";
+        private string liveBranchDiffStatus = "Select a branch and diff it against the active one.";
 
         // Sphere-first scoped leaf state (S1-S6): nodes/links loaded on demand for the
         // focused leaf, plus neighbors appended by explicit per-hop reveal.
@@ -1306,6 +1315,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Gets the command to discard the selected non-active live branch.</summary>
         public AsyncRelayCommand DiscardSelectedLiveBranchCommand { get; }
 
+        /// <summary>Gets the command to compare the selected branch with the active branch.</summary>
+        public RelayCommand DiffSelectedLiveBranchCommand { get; }
+
         /// <summary>Gets the command to add the bias delta to the selected next-token candidate.</summary>
         public AsyncRelayCommand BiasSelectedCandidateUpCommand { get; }
 
@@ -1318,6 +1330,24 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Gets the command to clear all candidate logit biases and suppressions.</summary>
         public AsyncRelayCommand ClearLiveTokenControlsCommand { get; }
 
+        /// <summary>Gets the command to apply the sampling fields to the active live session without restarting it.</summary>
+        public AsyncRelayCommand ApplyLiveSamplingCommand { get; }
+
+        /// <summary>Gets the command to search the full vocabulary and show the matches in the candidate list.</summary>
+        public AsyncRelayCommand SearchLiveCandidatesCommand { get; }
+
+        /// <summary>Gets the command to restore the current step's top-K candidate list after a search.</summary>
+        public RelayCommand ClearLiveCandidateSearchCommand { get; }
+
+        /// <summary>Gets the command to save the active live session as JSON.</summary>
+        public AsyncRelayCommand ExportLiveSessionCommand { get; }
+
+        /// <summary>Gets the command to load a saved live session for read-only replay.</summary>
+        public AsyncRelayCommand ReplayLiveSessionCommand { get; }
+
+        /// <summary>Gets whether a saved session is currently loaded for read-only replay.</summary>
+        public bool IsLiveReplayActive => liveReplay is not null;
+
         /// <summary>Gets selectable live branches for the active session.</summary>
         public ObservableCollection<LiveReasoningBranchItem> LiveBranches { get; } = new();
 
@@ -1329,6 +1359,11 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             {
                 if (SetProperty(ref selectedLiveBranch, value))
                 {
+                    // In replay mode the branch list is the only navigation, so show its text.
+                    if (liveReplay is not null)
+                    {
+                        LiveContinuationText = value?.Text ?? string.Empty;
+                    }
                     RaiseLiveCommandStates();
                 }
             }
@@ -1443,11 +1478,38 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             private set => SetProperty(ref liveTokenControlsStatus, value);
         }
 
+        /// <summary>Gets or sets the full-vocabulary candidate search text (token id or decoded text).</summary>
+        public string LiveCandidateSearchText
+        {
+            get => liveCandidateSearchText;
+            set
+            {
+                if (SetProperty(ref liveCandidateSearchText, value))
+                {
+                    RaiseLiveCommandStates();
+                }
+            }
+        }
+
+        /// <summary>Gets the candidate search status line.</summary>
+        public string LiveCandidateSearchStatus
+        {
+            get => liveCandidateSearchStatus;
+            private set => SetProperty(ref liveCandidateSearchStatus, value);
+        }
+
         /// <summary>Gets the preview-branch status description.</summary>
         public string LivePreviewSummary
         {
             get => livePreviewSummary;
             private set => SetProperty(ref livePreviewSummary, value);
+        }
+
+        /// <summary>Gets the summary comparing the selected branch with the active branch.</summary>
+        public string LiveBranchDiffStatus
+        {
+            get => liveBranchDiffStatus;
+            private set => SetProperty(ref liveBranchDiffStatus, value);
         }
 
         /// <summary>Gets whether an unadopted preview branch is active.</summary>
@@ -1514,6 +1576,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 DiscardSelectedLiveBranchAsync,
                 () => HasLiveReasoningSession && !IsLiveReasoningBusy && SelectedLiveBranch is { IsActive: false } &&
                       !(HasPreviewBranch && SelectedLiveBranch.Id == previewParentBranchId));
+            DiffSelectedLiveBranchCommand = new RelayCommand(
+                DiffSelectedLiveBranch,
+                () => SelectedLiveBranch is not null && (liveSnapshot is not null || liveReplay is not null));
             BiasSelectedCandidateUpCommand = new AsyncRelayCommand(
                 BiasSelectedCandidateUpAsync,
                 () => HasLiveReasoningSession && !IsLiveReasoningBusy && !IsLiveSessionCompleted &&
@@ -1530,6 +1595,23 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 ClearLiveTokenControlsAsync,
                 () => HasLiveReasoningSession && !IsLiveReasoningBusy &&
                       (liveSnapshot?.HasTokenControls == true || liveLogitBiases.Count > 0 || liveSuppressedTokens.Count > 0));
+            ApplyLiveSamplingCommand = new AsyncRelayCommand(
+                ApplyLiveSamplingAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && !IsLiveSessionCompleted &&
+                      liveSnapshot?.Distribution is not null);
+            SearchLiveCandidatesCommand = new AsyncRelayCommand(
+                SearchLiveCandidatesAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && !IsLiveSessionCompleted &&
+                      liveSnapshot?.Distribution is not null && !string.IsNullOrWhiteSpace(LiveCandidateSearchText));
+            ClearLiveCandidateSearchCommand = new RelayCommand(
+                ClearLiveCandidateSearch,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy && liveSnapshot?.Distribution is not null);
+            ExportLiveSessionCommand = new AsyncRelayCommand(
+                ExportLiveSessionAsync,
+                () => HasLiveReasoningSession && !IsLiveReasoningBusy);
+            ReplayLiveSessionCommand = new AsyncRelayCommand(
+                ReplayLiveSessionAsync,
+                () => !IsLiveReasoningBusy && !HasLiveReasoningSession);
             LoadTensorProjectionCommand = new AsyncRelayCommand(
                 LoadTensorProjectionAsync,
                 () => engineService.IsModelLoaded && !IsTensorProjectionBusy);
@@ -1628,11 +1710,24 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Detaches service and inspector handlers when the Visualizer window closes.</summary>
         public void Dispose()
         {
+            liveViewClosed = true;
             try
             {
-                if (engineService.HasActiveLiveReasoningSession)
+                // Try the immediate close first; it is only deferred when a step is in flight, because
+                // closing waits for that step to release the session lock and must not block the UI thread.
+                if (engineService.HasActiveLiveReasoningSession && !engineService.TryCloseLiveReasoningSession())
                 {
-                    engineService.CloseLiveReasoningSession();
+                    _ = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        try
+                        {
+                            engineService.CloseLiveReasoningSession();
+                        }
+                        catch
+                        {
+                            // Teardown must not throw; the engine stays consistent either way.
+                        }
+                    });
                 }
             }
             catch
@@ -3820,6 +3915,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 await dispatcherService.InvokeAsync(() =>
                 {
                     if (!IsLiveViewMode) ViewMode = LiveReasoningViewMode;
+                    liveViewClosed = false;
                     ApplyLiveSnapshot(snapshot);
                     LiveReasoningStatus = snapshot.Distribution is null
                         ? $"Live session ready: {snapshot.PromptTokenCount:N0} prompt token(s), branch {snapshot.ActiveBranch.Id}, no candidates available."
@@ -3952,6 +4048,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
 
         private void ClearLiveSessionView(string status)
         {
+            liveViewClosed = true;
+            liveReplay = null;
+            OnPropertyChanged(nameof(IsLiveReplayActive));
             liveSnapshot = null;
             OnPropertyChanged(nameof(LiveSnapshot));
             HasLiveReasoningSession = false;
@@ -3974,6 +4073,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             LiveInterventionStatus = "No intervention staged.";
             LiveTraceStatus = "No step trace captured yet.";
             LiveTokenControlsStatus = "No candidate token controls staged.";
+            LiveBranchDiffStatus = "Select a branch and diff it against the active one.";
             SetPreviewTracking(null, null);
             liveNodes.Clear();
             liveLinks.Clear();
@@ -4001,6 +4101,12 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             BiasSelectedCandidateDownCommand?.RaiseCanExecuteChanged();
             SuppressSelectedCandidateCommand?.RaiseCanExecuteChanged();
             ClearLiveTokenControlsCommand?.RaiseCanExecuteChanged();
+            ApplyLiveSamplingCommand?.RaiseCanExecuteChanged();
+            SearchLiveCandidatesCommand?.RaiseCanExecuteChanged();
+            ClearLiveCandidateSearchCommand?.RaiseCanExecuteChanged();
+            ExportLiveSessionCommand?.RaiseCanExecuteChanged();
+            ReplayLiveSessionCommand?.RaiseCanExecuteChanged();
+            DiffSelectedLiveBranchCommand?.RaiseCanExecuteChanged();
         }
 
         private async Task EnsureLiveTraceLayerAsync(CancellationToken cancellationToken)
@@ -4013,12 +4119,11 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             }
         }
 
-        private bool TryParseLiveSettings(out double temperature, out double topP, out int topK, out ulong seed)
+        private bool TryParseLiveSampling(out double temperature, out double topP, out int topK)
         {
             temperature = 0.0;
             topP = 0.8;
             topK = 8;
-            seed = 1;
             if (!double.TryParse(LiveTemperatureText, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedTemperature) ||
                 !double.IsFinite(parsedTemperature) || parsedTemperature < 0.0)
             {
@@ -4034,13 +4139,23 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             {
                 return FailLiveSetting("Top-K must be an integer between 1 and 64.");
             }
+            temperature = parsedTemperature;
+            topP = parsedTopP;
+            topK = parsedTopK;
+            return true;
+        }
+
+        private bool TryParseLiveSettings(out double temperature, out double topP, out int topK, out ulong seed)
+        {
+            seed = 1;
+            if (!TryParseLiveSampling(out temperature, out topP, out topK))
+            {
+                return false;
+            }
             if (!ulong.TryParse(LiveSeedText, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsedSeed))
             {
                 return FailLiveSetting("Seed must be a non-negative integer.");
             }
-            temperature = parsedTemperature;
-            topP = parsedTopP;
-            topK = parsedTopK;
             seed = parsedSeed;
             return true;
         }
@@ -4054,6 +4169,11 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
 
         private void ApplyLiveSnapshot(LiveReasoningSnapshotDto snapshot, bool preserveCandidateSelection = false)
         {
+            // A step that was in flight when the session was closed must not resurrect the view state.
+            if (liveViewClosed)
+            {
+                return;
+            }
             int? previousSelectedTokenId = preserveCandidateSelection ? SelectedLiveCandidate?.TokenId : null;
             bool hadPendingIntervention = liveSnapshot?.HasPendingIntervention == true;
             bool hadPersistentIntervention = liveSnapshot?.IsInterventionPersistent == true;
@@ -4093,43 +4213,23 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 for (int head = 0; head < headCount; head++) LiveHeadGateRows.Add(new LiveHeadGateRow(head));
             }
 
-            LiveBranches.Clear();
-            foreach (LiveReasoningBranchDto branch in snapshot.Branches)
-            {
-                LiveBranches.Add(new LiveReasoningBranchItem(
-                    branch.Id,
-                    branch.ParentBranchId,
-                    branch.GeneratedTokens.Count,
-                    branch.IsActive,
-                    branch.IsCompleted,
-                    branch.Text,
-                    DescribeLiveBranch(branch)));
-            }
+            PopulateLiveBranches(snapshot.Branches);
             SelectedLiveBranch = LiveBranches.FirstOrDefault(branch => branch.IsActive);
             if (previewBranchId is int previewId && snapshot.Branches.All(branch => branch.Id != previewId))
             {
                 SetPreviewTracking(null, null);
             }
 
-            LiveCandidates.Clear();
             if (snapshot.Distribution is { } distribution)
             {
-                foreach (LiveTokenCandidateDto candidate in distribution.TopCandidates)
-                {
-                    LiveCandidates.Add(new LiveReasoningCandidateRow(
-                        candidate.TokenId,
-                        candidate.Rank,
-                        candidate.DecodedText,
-                        candidate.DisplayText,
-                        candidate.Logit,
-                        candidate.RawProbability,
-                        candidate.SamplingProbability,
-                        candidate.IncludedInSampling));
-                }
+                PopulateLiveCandidates(distribution, previousSelectedTokenId);
             }
-            SelectedLiveCandidate = previousSelectedTokenId is int selectedTokenId
-                ? LiveCandidates.FirstOrDefault(row => row.TokenId == selectedTokenId)
-                : null;
+            else
+            {
+                LiveCandidates.Clear();
+                SelectedLiveCandidate = null;
+            }
+            LiveCandidateSearchStatus = "Showing the current step's top-K candidates.";
 
             if (snapshot.HasPendingIntervention)
             {
@@ -4178,6 +4278,82 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             RebuildLiveReasoningProjection(snapshot);
             ApplyFilters();
             RaiseLiveCommandStates();
+        }
+
+        private void PopulateLiveBranches(IReadOnlyList<LiveReasoningBranchDto> branches)
+        {
+            LiveBranches.Clear();
+            var byId = new Dictionary<int, LiveReasoningBranchDto>();
+            foreach (LiveReasoningBranchDto branch in branches) byId.TryAdd(branch.Id, branch);
+            foreach (LiveReasoningBranchDto branch in branches)
+            {
+                // Indent forks under their parent so the flat list reads as a tree. The depth is
+                // capped at the branch count so a malformed saved file with a parent cycle stops.
+                int depth = 0;
+                int? parent = branch.ParentBranchId;
+                while (parent is int parentId && depth < branches.Count &&
+                       byId.TryGetValue(parentId, out LiveReasoningBranchDto? parentBranch))
+                {
+                    depth++;
+                    parent = parentBranch.ParentBranchId;
+                }
+                string indent = depth > 0 ? new string(' ', depth * 2) + "\u2514 " : string.Empty;
+                LiveBranches.Add(new LiveReasoningBranchItem(
+                    branch.Id,
+                    branch.ParentBranchId,
+                    branch.GeneratedTokens.Count,
+                    branch.IsActive,
+                    branch.IsCompleted,
+                    branch.Text,
+                    indent + DescribeLiveBranch(branch)));
+            }
+        }
+
+        private void DiffSelectedLiveBranch()
+        {
+            if (SelectedLiveBranch is not { } selected) return;
+            IReadOnlyList<LiveReasoningBranchDto>? branches = liveSnapshot?.Branches ?? liveReplay?.Branches;
+            int activeId = liveSnapshot?.ActiveBranch.Id ?? liveReplay?.ActiveBranchId ?? -1;
+            if (branches is null) return;
+            LiveReasoningBranchDto? branch = branches.FirstOrDefault(entry => entry.Id == selected.Id);
+            LiveReasoningBranchDto? active = branches.FirstOrDefault(entry => entry.Id == activeId);
+            if (branch is null || active is null) return;
+            if (branch.Id == active.Id)
+            {
+                LiveBranchDiffStatus = $"Branch {branch.Id} is the active branch.";
+                return;
+            }
+            int shared = 0;
+            while (shared < branch.GeneratedTokens.Count && shared < active.GeneratedTokens.Count &&
+                   branch.GeneratedTokens[shared].TokenId == active.GeneratedTokens[shared].TokenId)
+            {
+                shared++;
+            }
+            int textShared = 0;
+            while (textShared < branch.Text.Length && textShared < active.Text.Length &&
+                   branch.Text[textShared] == active.Text[textShared])
+            {
+                textShared++;
+            }
+            string commonText = SharedTextPrefix(branch.Text, active.Text, 24)
+                .Replace("\r", "\\r", StringComparison.Ordinal)
+                .Replace("\n", "\\n", StringComparison.Ordinal);
+            LiveBranchDiffStatus =
+                $"Branch {branch.Id} vs active {active.Id}: {shared:N0} shared token(s), " +
+                $"{branch.GeneratedTokens.Count - shared:N0} only in {branch.Id}, " +
+                $"{active.GeneratedTokens.Count - shared:N0} only in {active.Id}; " +
+                $"text agrees for {textShared:N0} char(s)" +
+                (commonText.Length > 0 ? $" ('{commonText}')" : string.Empty) + ".";
+        }
+
+        private static string SharedTextPrefix(string first, string second, int maximum)
+        {
+            int length = 0;
+            while (length < maximum && length < first.Length && length < second.Length && first[length] == second[length])
+            {
+                length++;
+            }
+            return first.Substring(0, length);
         }
 
         private static string DescribeLiveBranch(LiveReasoningBranchDto branch)
@@ -4527,6 +4703,211 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             {
                 IsLiveReasoningBusy = false;
             }
+        }
+
+        private async Task ApplyLiveSamplingAsync(CancellationToken cancellationToken)
+        {
+            if (!HasLiveReasoningSession) return;
+            if (!TryParseLiveSampling(out double temperature, out double topP, out int topK))
+            {
+                return;
+            }
+            IsLiveReasoningBusy = true;
+            try
+            {
+                LiveReasoningSnapshotDto snapshot = await engineService.ConfigureLiveReasoningSamplingAsync(
+                    temperature, topP, topK, cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    // The seed is fixed for the session, so the rebuilt distribution keeps the same sample state.
+                    ApplyLiveSnapshot(snapshot, preserveCandidateSelection: true);
+                    LiveReasoningStatus =
+                        $"Sampling updated for the active session: temperature {snapshot.Temperature:G}, top-P {snapshot.TopP:G}, top-K {snapshot.TopK}.";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveReasoningStatus = "Applying sampling settings cancelled.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveReasoningStatus = $"Applying sampling settings failed: {ex.Message}";
+                    StatusMessage = LiveReasoningStatus;
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private async Task SearchLiveCandidatesAsync(CancellationToken cancellationToken)
+        {
+            if (!HasLiveReasoningSession) return;
+            string query = LiveCandidateSearchText.Trim();
+            if (query.Length == 0)
+            {
+                LiveCandidateSearchStatus = "Enter a token id or text to search.";
+                return;
+            }
+            IsLiveReasoningBusy = true;
+            try
+            {
+                IReadOnlyList<LiveTokenCandidateDto> matches = await engineService.SearchLiveReasoningCandidatesAsync(
+                    query, 32, cancellationToken);
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveCandidates.Clear();
+                    foreach (LiveTokenCandidateDto candidate in matches)
+                    {
+                        LiveCandidates.Add(ToLiveCandidateRow(candidate));
+                    }
+                    SelectedLiveCandidate = LiveCandidates.FirstOrDefault();
+                    LiveCandidateSearchStatus = matches.Count == 0
+                        ? $"No vocabulary token matches '{query}'."
+                        : $"Showing {matches.Count:N0} full-vocabulary match(es) for '{query}'.";
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                LiveCandidateSearchStatus = "Candidate search cancelled.";
+            }
+            catch (Exception ex)
+            {
+                await dispatcherService.InvokeAsync(() =>
+                {
+                    LiveCandidateSearchStatus = $"Candidate search failed: {ex.Message}";
+                });
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private void ClearLiveCandidateSearch()
+        {
+            if (liveSnapshot?.Distribution is not { } distribution) return;
+            PopulateLiveCandidates(distribution, SelectedLiveCandidate?.TokenId);
+            LiveCandidateSearchStatus = "Showing the current step's top-K candidates.";
+        }
+
+        private void PopulateLiveCandidates(LiveDistributionDto distribution, int? selectedTokenId)
+        {
+            LiveCandidates.Clear();
+            foreach (LiveTokenCandidateDto candidate in distribution.TopCandidates)
+            {
+                LiveCandidates.Add(ToLiveCandidateRow(candidate));
+            }
+            SelectedLiveCandidate = selectedTokenId is int id
+                ? LiveCandidates.FirstOrDefault(row => row.TokenId == id)
+                : null;
+        }
+
+        private static LiveReasoningCandidateRow ToLiveCandidateRow(LiveTokenCandidateDto candidate) =>
+            new(candidate.TokenId,
+                candidate.Rank,
+                candidate.DecodedText,
+                candidate.DisplayText,
+                candidate.Logit,
+                candidate.RawProbability,
+                candidate.SamplingProbability,
+                candidate.IncludedInSampling);
+
+        private async Task ExportLiveSessionAsync(CancellationToken cancellationToken)
+        {
+            if (!HasLiveReasoningSession) return;
+            string? path = dialogService.SaveFileDialog(
+                "Live reasoning session (*.json)|*.json|All files (*.*)|*.*", ".json");
+            if (string.IsNullOrWhiteSpace(path)) return;
+            IsLiveReasoningBusy = true;
+            try
+            {
+                LiveReasoningSessionExportDto export = await engineService.ExportLiveReasoningSessionAsync(cancellationToken);
+                string json = JsonSerializer.Serialize(export, new JsonSerializerOptions { WriteIndented = true });
+                await File.WriteAllTextAsync(path, json, cancellationToken);
+                LiveReasoningStatus = $"Saved live session ({export.Branches.Count:N0} branch(es)) to {path}.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (OperationCanceledException)
+            {
+                LiveReasoningStatus = "Saving the live session cancelled.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (Exception ex)
+            {
+                LiveReasoningStatus = $"Saving the live session failed: {ex.Message}";
+                StatusMessage = LiveReasoningStatus;
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private async Task ReplayLiveSessionAsync(CancellationToken cancellationToken)
+        {
+            string? path = dialogService.OpenFileDialog(
+                "Live reasoning session (*.json)|*.json|All files (*.*)|*.*", ".json");
+            if (string.IsNullOrWhiteSpace(path)) return;
+            IsLiveReasoningBusy = true;
+            try
+            {
+                string json = await File.ReadAllTextAsync(path, cancellationToken);
+                LiveReasoningSessionExportDto? export = JsonSerializer.Deserialize<LiveReasoningSessionExportDto>(
+                    json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                if (export is null || export.SchemaVersion != 1)
+                {
+                    throw new InvalidDataException("The file is not a live reasoning session (expected schema 1).");
+                }
+                await dispatcherService.InvokeAsync(() => ApplyLiveReplay(export, path));
+            }
+            catch (OperationCanceledException)
+            {
+                LiveReasoningStatus = "Loading the saved session cancelled.";
+                StatusMessage = LiveReasoningStatus;
+            }
+            catch (Exception ex)
+            {
+                LiveReasoningStatus = $"Loading the saved session failed: {ex.Message}";
+                StatusMessage = LiveReasoningStatus;
+            }
+            finally
+            {
+                IsLiveReasoningBusy = false;
+            }
+        }
+
+        private void ApplyLiveReplay(LiveReasoningSessionExportDto export, string path)
+        {
+            if (engineService.HasActiveLiveReasoningSession || hasLiveReasoningSession)
+            {
+                LiveReasoningStatus = "Close the active live session before replaying a saved one.";
+                StatusMessage = LiveReasoningStatus;
+                return;
+            }
+            liveViewClosed = false;
+            liveReplay = export;
+            OnPropertyChanged(nameof(IsLiveReplayActive));
+            liveSnapshot = null;
+            OnPropertyChanged(nameof(LiveSnapshot));
+            LiveCandidates.Clear();
+            SelectedLiveCandidate = null;
+            PopulateLiveBranches(export.Branches);
+            SelectedLiveBranch = LiveBranches.FirstOrDefault(branch => branch.Id == export.ActiveBranchId)
+                ?? LiveBranches.FirstOrDefault();
+            HasLiveReasoningSession = false;
+            IsLiveSessionCompleted = false;
+            LiveContinuationText = SelectedLiveBranch?.Text ?? string.Empty;
+            LiveSessionSummary =
+                $"Replay of saved session: {export.Branches.Count:N0} branch(es), seed {export.Seed}, saved {export.ExportedUtc:u}.";
+            LiveReasoningStatus = $"Replaying saved session {path} read-only. Start a new live session to continue generating.";
+            StatusMessage = LiveReasoningStatus;
+            RaiseLiveCommandStates();
         }
 
         private async Task<bool> PushLiveTokenControlsAsync(

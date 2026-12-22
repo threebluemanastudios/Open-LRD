@@ -40,12 +40,18 @@ namespace OPEN_LRD.Desktop.Services
         private string? loadedModelPath;
         private string? loadedAdapterPath;
         private readonly object liveSessionSync = new();
+        // The loaded Decoder and its KV sequence are not thread-safe, so only one inference run may use
+        // them at a time. RcReasoningViewModel and DirectPromptViewModel each track only their own IsBusy,
+        // so this engine-level gate is what actually serializes them.
+        private readonly SemaphoreSlim inferenceGate = new SemaphoreSlim(1, 1);
         private bool liveSessionActive;
         private int activeInferenceUsers;
         private int modelMaintenanceUsers;
         private TokenStepSession? liveStepSession;
         private ByteLevelTokenizer? liveSessionTokenizer;
         private WeightModel? liveSessionWeightModel;
+        private string? liveSessionPromptText;
+        private LiveReasoningOptionsDto? liveSessionOptions;
 
         /// <inheritdoc/>
         public event Action? StateChanged;
@@ -71,6 +77,11 @@ namespace OPEN_LRD.Desktop.Services
                 : text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
 
         private const string ExpectedToolAllowlistSha256 = "2bb37c72ed3ee6b8443939ed37aa7765bc86f2785e5b84734e9dc000431ab693";
+        /// <summary>
+        /// SHA-256 of the shipped <c>output-gate.json</c>. The same pin is held by <c>tools/QualityGate</c> and the
+        /// shipped-config test; all copies must be updated together whenever the gate rules change.
+        /// </summary>
+        internal const string ExpectedOutputGateSha256 = "df17540567ad8bd5f9a3e7997bce1d3e3533843dcf1b6eff4b7368152932f325";
         private const long MaterializeMemoryReserveBytes = 2L * 1024 * 1024 * 1024;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -200,20 +211,31 @@ namespace OPEN_LRD.Desktop.Services
             }
         }
 
-        private void BeginModelInference()
+        private void BeginModelInference(CancellationToken cancellationToken)
         {
-            lock (modelSync)
+            // Serialize inference runs: wait for any other run (RC or Direct Prompt) to finish. The wait is
+            // cancellable, so a canceled queued run never touches the decoder.
+            inferenceGate.Wait(cancellationToken);
+            try
             {
-                if (liveSessionActive)
+                lock (modelSync)
                 {
-                    throw new InvalidOperationException(
-                        "Close the live reasoning session before running Direct Prompt or RC inference on the loaded model.");
+                    if (liveSessionActive)
+                    {
+                        throw new InvalidOperationException(
+                            "Close the live reasoning session before running Direct Prompt or RC inference on the loaded model.");
+                    }
+                    if (modelMaintenanceUsers > 0)
+                    {
+                        throw new InvalidOperationException("The loaded model is being loaded or reconfigured. Wait for that operation to finish.");
+                    }
+                    activeInferenceUsers++;
                 }
-                if (modelMaintenanceUsers > 0)
-                {
-                    throw new InvalidOperationException("The loaded model is being loaded or reconfigured. Wait for that operation to finish.");
-                }
-                activeInferenceUsers++;
+            }
+            catch
+            {
+                inferenceGate.Release();
+                throw;
             }
         }
 
@@ -223,6 +245,7 @@ namespace OPEN_LRD.Desktop.Services
             {
                 activeInferenceUsers--;
             }
+            inferenceGate.Release();
         }
 
         private void BeginModelMaintenance(string operation)
@@ -263,10 +286,11 @@ namespace OPEN_LRD.Desktop.Services
                 }
 
                 string gatePath = ResolveOutputGatePath();
-                byte[] gateBytes = File.ReadAllBytes(gatePath);
+                // Without a caller-supplied pin the shipped-file pin is used. It is never derived from the file
+                // being validated, so a tampered gate file cannot vouch for itself.
                 string sha256 = !string.IsNullOrWhiteSpace(expectedOutputGateSha256)
                     ? expectedOutputGateSha256.Trim()
-                    : Convert.ToHexString(SHA256.HashData(gateBytes));
+                    : ExpectedOutputGateSha256;
 
                 Core.InitializeCoreWithOutputGate(gatePath, sha256);
                 NotifyStateChanged();
@@ -1708,7 +1732,7 @@ namespace OPEN_LRD.Desktop.Services
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                BeginModelInference();
+                BeginModelInference(cancellationToken);
                 try
                 {
                 string trimmedProblem = NormalizePrompt(problemPrompt);
@@ -1796,6 +1820,10 @@ namespace OPEN_LRD.Desktop.Services
                     options.EnableTrustTools || options.EnableCodingTools || template.ToolSubset.Count > 0;
                 IDisposable? codingScope = null;
                 IDisposable? trustScope = null;
+                // The trust handler is process-global: the setup below can throw, so the disposing
+                // finally must cover it, not just the run.
+                try
+                {
                 ToolRunner? tools = useTools
                     ? LoadKnowledgeTools(options.EnableStageTools, options.EnableTrustTools,
                         options.EnableScratchpadTool, includeGeneralTools, options.EnableCodingWrites, out trustScope)
@@ -1919,6 +1947,7 @@ namespace OPEN_LRD.Desktop.Services
                         Array.Empty<CandidateDisplayRow>(),
                         blockedTurns);
                 }
+                }
                 finally
                 {
                     codingScope?.Dispose();
@@ -1942,7 +1971,7 @@ namespace OPEN_LRD.Desktop.Services
             return Task.Run(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                BeginModelInference();
+                BeginModelInference(cancellationToken);
                 try
                 {
                 string trimmedPrompt = NormalizePrompt(prompt);
@@ -2029,11 +2058,10 @@ namespace OPEN_LRD.Desktop.Services
 
                 var sampler = new Sampler(options.Seed);
                 var generated = new List<int>();
-                var completion = new StringBuilder();
-                var window = new StringBuilder();
                 var repetition = new RepetitionGuard();
                 string path = "direct-prompt";
                 string? stopReason = null;
+                string completionText = string.Empty;
 
                 try
                 {
@@ -2047,17 +2075,18 @@ namespace OPEN_LRD.Desktop.Services
                         }
 
                         generated.Add(next);
-                        string piece = tokenizer.Decode(new[] { next });
-                        completion.Append(piece);
-                        if (stopMatcher.TryFind(completion.ToString(), out int stopAt, out _))
+                        // Decode the whole sequence: one token can hold only part of a UTF-8 character.
+                        completionText = tokenizer.Decode(generated);
+                        if (stopMatcher.TryFind(completionText, out int stopAt, out _))
                         {
-                            completion.Length = stopAt;
+                            completionText = completionText.Substring(0, stopAt);
                             stopReason = "stop-sequence";
                             break;
                         }
-                        window.Append(piece);
-                        if (window.Length > gate.Window) window.Remove(0, window.Length - gate.Window);
-                        gate.Check(window.ToString(), path, generated.Count - 1, next);
+                        string window = completionText.Length > gate.Window
+                            ? completionText.Substring(completionText.Length - gate.Window)
+                            : completionText;
+                        gate.Check(window, path, generated.Count - 1, next);
                         if (repetition.Observe(next))
                         {
                             stopReason = "repetition";
@@ -2066,10 +2095,9 @@ namespace OPEN_LRD.Desktop.Services
 
                         if (streamProgress is not null && (generated.Count == 1 || generated.Count % 2 == 0))
                         {
-                            string partial = tokenizer.Decode(generated);
                             streamProgress.Report(new InferenceStreamUpdateDto(
                                 $"Direct Prompt: generating {generated.Count}/{options.MaxTokens} tok...",
-                                partial,
+                                completionText,
                                 null));
                         }
 
@@ -2077,7 +2105,7 @@ namespace OPEN_LRD.Desktop.Services
                         logits = cancellable.Forward(next, cancellable.Length);
                     }
 
-                    string fullText = (stopReason == "stop-sequence" ? completion.ToString() : tokenizer.Decode(generated)).Trim();
+                    string fullText = (stopReason == "stop-sequence" ? completionText : tokenizer.Decode(generated)).Trim();
                     string firstLine = fullText.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? fullText;
                     if (firstLine.Length > 140) firstLine = firstLine[..140] + "...";
 
@@ -2227,6 +2255,8 @@ namespace OPEN_LRD.Desktop.Services
                         liveStepSession = session;
                         liveSessionTokenizer = tokenizer;
                         liveSessionWeightModel = weightModel;
+                        liveSessionPromptText = trimmedPrompt;
+                        liveSessionOptions = options;
                         return BuildLiveSnapshot(session, tokenizer, weightModel);
                     }
                     catch
@@ -2234,6 +2264,8 @@ namespace OPEN_LRD.Desktop.Services
                         liveStepSession = null;
                         liveSessionTokenizer = null;
                         liveSessionWeightModel = null;
+                        liveSessionPromptText = null;
+                        liveSessionOptions = null;
                         lock (modelSync)
                         {
                             liveSessionActive = false;
@@ -2361,6 +2393,96 @@ namespace OPEN_LRD.Desktop.Services
         }
 
         /// <inheritdoc/>
+        public Task<LiveReasoningSnapshotDto> ConfigureLiveReasoningSamplingAsync(
+            double temperature,
+            double topP,
+            int topK,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (liveSessionSync)
+                {
+                    TokenStepSession session = RequireLiveSession();
+                    ByteLevelTokenizer tokenizer = liveSessionTokenizer!;
+                    WeightModel weightModel = liveSessionWeightModel!;
+                    session.ConfigureSampling(temperature, topP, topK);
+                    return BuildLiveSnapshot(session, tokenizer, weightModel);
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<LiveTokenCandidateDto>> SearchLiveReasoningCandidatesAsync(
+            string query,
+            int limit = 32,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.Run<IReadOnlyList<LiveTokenCandidateDto>>(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (liveSessionSync)
+                {
+                    TokenStepSession session = RequireLiveSession();
+                    ByteLevelTokenizer tokenizer = liveSessionTokenizer!;
+                    IReadOnlyList<StepCandidate> matches = session.SearchCandidates(query, limit);
+                    var rows = new List<LiveTokenCandidateDto>(matches.Count);
+                    foreach (StepCandidate candidate in matches)
+                    {
+                        string decoded = tokenizer.DecodeSingleToken(candidate.TokenId);
+                        rows.Add(new LiveTokenCandidateDto(
+                            candidate.TokenId,
+                            candidate.Rank,
+                            decoded,
+                            EscapeLiveTokenDisplay(decoded),
+                            candidate.Logit,
+                            candidate.RawProbability,
+                            candidate.SamplingProbability,
+                            candidate.IncludedInSampling));
+                    }
+                    return rows;
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
+        public Task<LiveReasoningSessionExportDto> ExportLiveReasoningSessionAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (liveSessionSync)
+                {
+                    TokenStepSession session = RequireLiveSession();
+                    ByteLevelTokenizer tokenizer = liveSessionTokenizer!;
+                    WeightModel weightModel = liveSessionWeightModel!;
+                    int activeId = session.ActiveBranch.Id;
+                    var branches = new List<LiveReasoningBranchDto>(session.Branches.Count);
+                    foreach (TokenStepBranch branch in session.Branches)
+                    {
+                        branches.Add(BuildLiveBranchDto(branch, activeId, tokenizer));
+                    }
+                    ModelConfig config = weightModel.Weights.Config;
+                    return new LiveReasoningSessionExportDto(
+                        1,
+                        LoadedModelSummary,
+                        liveSessionPromptText ?? string.Empty,
+                        liveSessionOptions ?? new LiveReasoningOptionsDto(),
+                        session.Seed,
+                        activeId,
+                        branches,
+                        DateTime.UtcNow)
+                    {
+                        LayerCount = config.Layers,
+                        HeadCount = config.Heads,
+                        VocabSize = config.Vocab,
+                    };
+                }
+            }, cancellationToken);
+        }
+
+        /// <inheritdoc/>
         public Task<LiveReasoningSnapshotDto> ForkLiveReasoningBranchAsync(
             bool activate = true,
             CancellationToken cancellationToken = default)
@@ -2424,20 +2546,47 @@ namespace OPEN_LRD.Desktop.Services
         {
             lock (liveSessionSync)
             {
-                TokenStepSession? session = liveStepSession;
-                liveStepSession = null;
-                liveSessionTokenizer = null;
-                liveSessionWeightModel = null;
-                try
+                CloseLiveReasoningSessionCore();
+            }
+        }
+
+        /// <inheritdoc/>
+        public bool TryCloseLiveReasoningSession()
+        {
+            // A step holds liveSessionSync for its whole forward pass. Never wait for it here: this is
+            // called from window teardown on the UI thread.
+            if (!Monitor.TryEnter(liveSessionSync))
+            {
+                return false;
+            }
+            try
+            {
+                CloseLiveReasoningSessionCore();
+                return true;
+            }
+            finally
+            {
+                Monitor.Exit(liveSessionSync);
+            }
+        }
+
+        private void CloseLiveReasoningSessionCore()
+        {
+            TokenStepSession? session = liveStepSession;
+            liveStepSession = null;
+            liveSessionTokenizer = null;
+            liveSessionWeightModel = null;
+            liveSessionPromptText = null;
+            liveSessionOptions = null;
+            try
+            {
+                session?.Dispose();
+            }
+            finally
+            {
+                lock (modelSync)
                 {
-                    session?.Dispose();
-                }
-                finally
-                {
-                    lock (modelSync)
-                    {
-                        liveSessionActive = false;
-                    }
+                    liveSessionActive = false;
                 }
             }
         }
@@ -2531,20 +2680,7 @@ namespace OPEN_LRD.Desktop.Services
             LiveReasoningBranchDto? activeDto = null;
             foreach (TokenStepBranch branch in branches)
             {
-                var pieces = new List<LiveTokenPieceDto>();
-                foreach (int tokenId in branch.GeneratedTokens)
-                {
-                    pieces.Add(DecodeLiveTokenPiece(tokenizer, tokenId));
-                }
-                var dto = new LiveReasoningBranchDto(
-                    branch.Id,
-                    branch.ParentBranchId,
-                    branch.ForkGeneratedCount,
-                    branch.Id == activeId,
-                    branch.IsCompleted,
-                    branch.StopReason,
-                    branch.Text,
-                    pieces);
+                var dto = BuildLiveBranchDto(branch, activeId, tokenizer);
                 branchDtos.Add(dto);
                 if (branch.Id == activeId) activeDto = dto;
             }
@@ -2617,6 +2753,27 @@ namespace OPEN_LRD.Desktop.Services
                 HasTokenControls = session.HasTokenControls,
                 IsTokenControlsPersistent = session.IsTokenControlsPersistent,
             };
+        }
+
+        private static LiveReasoningBranchDto BuildLiveBranchDto(
+            TokenStepBranch branch,
+            int activeId,
+            ByteLevelTokenizer tokenizer)
+        {
+            var pieces = new List<LiveTokenPieceDto>();
+            foreach (int tokenId in branch.GeneratedTokens)
+            {
+                pieces.Add(DecodeLiveTokenPiece(tokenizer, tokenId));
+            }
+            return new LiveReasoningBranchDto(
+                branch.Id,
+                branch.ParentBranchId,
+                branch.ForkGeneratedCount,
+                branch.Id == activeId,
+                branch.IsCompleted,
+                branch.StopReason,
+                branch.Text,
+                pieces);
         }
 
         private static LiveStepTraceDto? BuildLiveTrace(StepTrace? trace)
@@ -3158,142 +3315,163 @@ namespace OPEN_LRD.Desktop.Services
             CancellationToken cancellationToken,
             IProgress<VisualizerSnapshotProgressDto>? progress)
         {
+            long epoch = CurrentGraphEpoch;
+            VisualizerGraphIndex? cached;
+            lock (visualizerIndexSync) cached = visualizerIndex;
+            if (cached is not null && cached.Epoch == epoch)
+            {
+                return cached;
+            }
+
+            // Build outside the lock: NotifyStateChanged only needs the lock to invalidate the cache and
+            // must never wait for a full-store index build on the UI thread.
+            VisualizerGraphIndex built = BuildVisualizerIndex(epoch, cancellationToken, progress);
+            long latestEpoch = CurrentGraphEpoch;
             lock (visualizerIndexSync)
             {
-                long epoch = CurrentGraphEpoch;
-                if (visualizerIndex is not null && visualizerIndex.Epoch == epoch)
+                // Cache only when no state change happened while building; the snapshot is internally
+                // consistent either way, so it is returned regardless.
+                if (latestEpoch == epoch)
                 {
-                    return visualizerIndex;
+                    visualizerIndex = built;
                 }
+                return built;
+            }
+        }
 
-                cancellationToken.ThrowIfCancellationRequested();
-                progress?.Report(new VisualizerSnapshotProgressDto(10, "Building sphere-first graph index"));
-                var presentations = Core.GetNodePresentations();
-                progress?.Report(new VisualizerSnapshotProgressDto(25, "Fetched node presentations"));
-                var derivations = Core.GetNodeDerivationSnapshots();
-                var layout = Core.GetNodeLayoutSnapshot(derivations);
-                progress?.Report(new VisualizerSnapshotProgressDto(45, "Calculated node layout"));
+        private VisualizerGraphIndex BuildVisualizerIndex(
+            long epoch,
+            CancellationToken cancellationToken,
+            IProgress<VisualizerSnapshotProgressDto>? progress)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            progress?.Report(new VisualizerSnapshotProgressDto(10, "Building sphere-first graph index"));
+            var presentations = Core.GetNodePresentations();
+            progress?.Report(new VisualizerSnapshotProgressDto(25, "Fetched node presentations"));
+            var derivations = Core.GetNodeDerivationSnapshots();
+            var layout = Core.GetNodeLayoutSnapshot(derivations);
+            progress?.Report(new VisualizerSnapshotProgressDto(45, "Calculated node layout"));
 
-                var presentationsByNodeId = new Dictionary<Guid, NodeRepresentation>(presentations.Count);
-                foreach (NodeRepresentation repr in presentations.Values)
+            var presentationsByNodeId = new Dictionary<Guid, NodeRepresentation>(presentations.Count);
+            foreach (NodeRepresentation repr in presentations.Values)
+            {
+                presentationsByNodeId[repr.GetNodeID()] = repr;
+            }
+
+            var bucketLists = new Dictionary<string, List<Guid>>(StringComparer.Ordinal);
+            foreach (KeyValuePair<Guid, string> assignment in layout.NodeBuckets)
+            {
+                if (!bucketLists.TryGetValue(assignment.Value, out List<Guid>? list))
                 {
-                    presentationsByNodeId[repr.GetNodeID()] = repr;
+                    list = new List<Guid>();
+                    bucketLists[assignment.Value] = list;
                 }
+                list.Add(assignment.Key);
+            }
 
-                var bucketLists = new Dictionary<string, List<Guid>>(StringComparer.Ordinal);
-                foreach (KeyValuePair<Guid, string> assignment in layout.NodeBuckets)
+            var bucketNodeIds = new Dictionary<string, Guid[]>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, List<Guid>> entry in bucketLists)
+            {
+                entry.Value.Sort();
+                bucketNodeIds[entry.Key] = entry.Value.ToArray();
+            }
+
+            var subClusterLists = new Dictionary<(string BucketKey, string ClusterKey), List<Guid>>();
+            foreach (KeyValuePair<string, Guid[]> entry in bucketNodeIds)
+            {
+                foreach (Guid nodeId in entry.Value)
                 {
-                    if (!bucketLists.TryGetValue(assignment.Value, out List<Guid>? list))
+                    if (!presentationsByNodeId.TryGetValue(nodeId, out NodeRepresentation? repr)) continue;
+                    string? clusterKey = repr.GetClusterKey();
+                    if (string.IsNullOrWhiteSpace(clusterKey)) continue;
+                    var key = (entry.Key, clusterKey);
+                    if (!subClusterLists.TryGetValue(key, out List<Guid>? list))
                     {
                         list = new List<Guid>();
-                        bucketLists[assignment.Value] = list;
+                        subClusterLists[key] = list;
                     }
-                    list.Add(assignment.Key);
+                    list.Add(nodeId);
                 }
+            }
+            var subClusterNodeIds = subClusterLists.ToDictionary(
+                entry => entry.Key, entry => entry.Value.ToArray());
 
-                var bucketNodeIds = new Dictionary<string, Guid[]>(StringComparer.Ordinal);
-                foreach (KeyValuePair<string, List<Guid>> entry in bucketLists)
+            // Distinct trusted assertions (deduped like the layout calculator), bucket
+            // link counts, and aggregated cross-bucket counts for the overview rows.
+            var bucketLinkCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var aggregates = new Dictionary<(string Source, string Target), (int Count, double Confidence)>();
+            var countedAssertions = new HashSet<(Guid AssertionId, Guid First, Guid Second)>();
+            int totalLinkCount = 0;
+            int visited = 0;
+            foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in derivations.OrderBy(pair => pair.Key))
+            {
+                if ((++visited & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                Guid sourceId = entry.Key;
+                if (!layout.NodeBuckets.TryGetValue(sourceId, out string? sourceBucket)) continue;
+                foreach (NodeDerivationLink link in entry.Value.Links)
                 {
-                    entry.Value.Sort();
-                    bucketNodeIds[entry.Key] = entry.Value.ToArray();
-                }
-
-                var subClusterLists = new Dictionary<(string BucketKey, string ClusterKey), List<Guid>>();
-                foreach (KeyValuePair<string, Guid[]> entry in bucketNodeIds)
-                {
-                    foreach (Guid nodeId in entry.Value)
+                    Guid otherId = link.OtherNodeId;
+                    if (otherId == sourceId) continue;
+                    Guid first = sourceId.CompareTo(otherId) < 0 ? sourceId : otherId;
+                    Guid second = sourceId.CompareTo(otherId) < 0 ? otherId : sourceId;
+                    if (!countedAssertions.Add((link.AssertionId, first, second))) continue;
+                    totalLinkCount++;
+                    if (!layout.NodeBuckets.TryGetValue(otherId, out string? targetBucket)) continue;
+                    if (string.Equals(sourceBucket, targetBucket, StringComparison.Ordinal))
                     {
-                        if (!presentationsByNodeId.TryGetValue(nodeId, out NodeRepresentation? repr)) continue;
-                        string? clusterKey = repr.GetClusterKey();
-                        if (string.IsNullOrWhiteSpace(clusterKey)) continue;
-                        var key = (entry.Key, clusterKey);
-                        if (!subClusterLists.TryGetValue(key, out List<Guid>? list))
-                        {
-                            list = new List<Guid>();
-                            subClusterLists[key] = list;
-                        }
-                        list.Add(nodeId);
+                        bucketLinkCounts[sourceBucket] = bucketLinkCounts.GetValueOrDefault(sourceBucket) + 1;
+                        continue;
                     }
-                }
-                var subClusterNodeIds = subClusterLists.ToDictionary(
-                    entry => entry.Key, entry => entry.Value.ToArray());
 
-                // Distinct trusted assertions (deduped like the layout calculator), bucket
-                // link counts, and aggregated cross-bucket counts for the overview rows.
-                var bucketLinkCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-                var aggregates = new Dictionary<(string Source, string Target), (int Count, double Confidence)>();
-                var countedAssertions = new HashSet<(Guid AssertionId, Guid First, Guid Second)>();
-                int totalLinkCount = 0;
-                int visited = 0;
-                foreach (KeyValuePair<Guid, NodeDerivationSnapshot> entry in derivations.OrderBy(pair => pair.Key))
-                {
-                    if ((++visited & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
-                    Guid sourceId = entry.Key;
-                    if (!layout.NodeBuckets.TryGetValue(sourceId, out string? sourceBucket)) continue;
-                    foreach (NodeDerivationLink link in entry.Value.Links)
+                    string aggregateSource = sourceBucket;
+                    string aggregateTarget = targetBucket;
+                    if (string.CompareOrdinal(aggregateSource, aggregateTarget) > 0)
                     {
-                        Guid otherId = link.OtherNodeId;
-                        if (otherId == sourceId) continue;
-                        Guid first = sourceId.CompareTo(otherId) < 0 ? sourceId : otherId;
-                        Guid second = sourceId.CompareTo(otherId) < 0 ? otherId : sourceId;
-                        if (!countedAssertions.Add((link.AssertionId, first, second))) continue;
-                        totalLinkCount++;
-                        if (!layout.NodeBuckets.TryGetValue(otherId, out string? targetBucket)) continue;
-                        if (string.Equals(sourceBucket, targetBucket, StringComparison.Ordinal))
-                        {
-                            bucketLinkCounts[sourceBucket] = bucketLinkCounts.GetValueOrDefault(sourceBucket) + 1;
-                            continue;
-                        }
-
-                        string aggregateSource = sourceBucket;
-                        string aggregateTarget = targetBucket;
-                        if (string.CompareOrdinal(aggregateSource, aggregateTarget) > 0)
-                        {
-                            (aggregateSource, aggregateTarget) = (aggregateTarget, aggregateSource);
-                        }
-                        var aggregateKey = (aggregateSource, aggregateTarget);
-                        aggregates.TryGetValue(aggregateKey, out (int Count, double Confidence) current);
-                        double confidence = double.IsFinite(link.Weight) ? Math.Max(0.0, link.Weight) : 0.0;
-                        aggregates[aggregateKey] = (current.Count + 1, current.Confidence + confidence);
+                        (aggregateSource, aggregateTarget) = (aggregateTarget, aggregateSource);
                     }
+                    var aggregateKey = (aggregateSource, aggregateTarget);
+                    aggregates.TryGetValue(aggregateKey, out (int Count, double Confidence) current);
+                    double confidence = double.IsFinite(link.Weight) ? Math.Max(0.0, link.Weight) : 0.0;
+                    aggregates[aggregateKey] = (current.Count + 1, current.Confidence + confidence);
                 }
+            }
 
-                var overviewBuckets = layout.Buckets
-                    .Select(bucket =>
-                    {
-                        IReadOnlyList<VisualizerOverviewSubClusterDto> subClusters = subClusterNodeIds
-                            .Where(pair => string.Equals(pair.Key.BucketKey, bucket.Key, StringComparison.Ordinal))
-                            .OrderBy(pair => pair.Key.ClusterKey, StringComparer.Ordinal)
-                            .Select(pair => new VisualizerOverviewSubClusterDto(pair.Key.ClusterKey, pair.Value.Length))
-                            .ToArray();
-                        return new VisualizerOverviewBucketDto(
-                            bucket.Key,
-                            bucket.TargetKind.ToString(),
-                            bucket.IsTrusted,
-                            bucket.Center.X,
-                            bucket.Center.Y,
-                            bucket.Center.Z,
-                            bucket.Radius,
-                            bucketNodeIds.TryGetValue(bucket.Key, out Guid[]? ids) ? ids.Length : 0,
-                            bucketLinkCounts.GetValueOrDefault(bucket.Key),
-                            subClusters);
-                    })
-                    .ToArray();
+            var overviewBuckets = layout.Buckets
+                .Select(bucket =>
+                {
+                    IReadOnlyList<VisualizerOverviewSubClusterDto> subClusters = subClusterNodeIds
+                        .Where(pair => string.Equals(pair.Key.BucketKey, bucket.Key, StringComparison.Ordinal))
+                        .OrderBy(pair => pair.Key.ClusterKey, StringComparer.Ordinal)
+                        .Select(pair => new VisualizerOverviewSubClusterDto(pair.Key.ClusterKey, pair.Value.Length))
+                        .ToArray();
+                    return new VisualizerOverviewBucketDto(
+                        bucket.Key,
+                        bucket.TargetKind.ToString(),
+                        bucket.IsTrusted,
+                        bucket.Center.X,
+                        bucket.Center.Y,
+                        bucket.Center.Z,
+                        bucket.Radius,
+                        bucketNodeIds.TryGetValue(bucket.Key, out Guid[]? ids) ? ids.Length : 0,
+                        bucketLinkCounts.GetValueOrDefault(bucket.Key),
+                        subClusters);
+                })
+                .ToArray();
 
-                var overview = new VisualizerOverviewDto(
-                    overviewBuckets,
-                    aggregates
-                        .Select(pair => new VisualizerAggregatedInterClusterLinkDto(
-                            pair.Key.Source, pair.Key.Target, pair.Value.Count, pair.Value.Confidence))
-                        .OrderBy(link => link.SourceBucketKey, StringComparer.Ordinal)
-                        .ThenBy(link => link.TargetBucketKey, StringComparer.Ordinal)
-                        .ToArray(),
-                    overviewBuckets.Sum(bucket => bucket.NodeCount),
-                    totalLinkCount,
-                    BuildLayoutDto(layout));
+            var overview = new VisualizerOverviewDto(
+                overviewBuckets,
+                aggregates
+                    .Select(pair => new VisualizerAggregatedInterClusterLinkDto(
+                        pair.Key.Source, pair.Key.Target, pair.Value.Count, pair.Value.Confidence))
+                    .OrderBy(link => link.SourceBucketKey, StringComparer.Ordinal)
+                    .ThenBy(link => link.TargetBucketKey, StringComparer.Ordinal)
+                    .ToArray(),
+                overviewBuckets.Sum(bucket => bucket.NodeCount),
+                totalLinkCount,
+                BuildLayoutDto(layout));
 
-                progress?.Report(new VisualizerSnapshotProgressDto(60, "Sphere-first graph index ready"));
-                visualizerIndex = new VisualizerGraphIndex(
+            progress?.Report(new VisualizerSnapshotProgressDto(60, "Sphere-first graph index ready"));
+            return new VisualizerGraphIndex(
                     epoch,
                     presentations,
                     presentationsByNodeId,
@@ -3302,8 +3480,6 @@ namespace OPEN_LRD.Desktop.Services
                     bucketNodeIds,
                     subClusterNodeIds,
                     overview);
-                return visualizerIndex;
-            }
         }
 
         /// <inheritdoc/>

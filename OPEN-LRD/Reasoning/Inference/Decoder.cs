@@ -719,7 +719,9 @@ namespace OPEN_LRD.Reasoning.Inference
             cgate = new float[t * cfg.Ffn];
             cup = new float[t * cfg.Ffn];
             chid = new float[t * cfg.Ffn];
-            clogits = new float[t * cfg.Vocab];
+            // Only one token's logits are read at a time (HeadLogits), so the scratch is vocabulary-sized,
+            // not chunk-sized.
+            clogits = new float[cfg.Vocab];
         }
 
         // Hidden states for a chunk of t tokens at positions start..start+t-1, using the paged sequence.

@@ -665,20 +665,30 @@ namespace OPEN_LRD.Skills
         }
 
         /// <summary>Adds two measurements with compatible units and combines their uncertainties in quadrature.</summary>
+        /// <remarks>
+        /// Addition is only defined for linear units. Absolute values in affine units (for example °C or °F) cannot be
+        /// added; subtract them instead to obtain a difference. The result keeps the left unit.
+        /// </remarks>
         public static Measurement Add(Measurement left, Measurement right)
         {
             ValidateMeasurement(left, nameof(left));
             ValidateMeasurement(right, nameof(right));
             EnsureCompatible(left.Unit, right.Unit);
-            double leftBase = left.Value * left.Unit.Scale + left.Unit.Offset;
-            double rightBase = right.Value * right.Unit.Scale + right.Unit.Offset;
-            double value = (leftBase + rightBase - left.Unit.Offset) / left.Unit.Scale;
+            EnsureAdditiveUnit(left.Unit, nameof(left));
+            EnsureAdditiveUnit(right.Unit, nameof(right));
+            double leftBase = left.Value * left.Unit.Scale;
+            double rightBase = right.Value * right.Unit.Scale;
+            double value = (leftBase + rightBase) / left.Unit.Scale;
             double uncertainty = Math.Sqrt(Math.Pow(left.Uncertainty * left.Unit.Scale, 2.0)
                 + Math.Pow(right.Uncertainty * right.Unit.Scale, 2.0)) / left.Unit.Scale;
             return new Measurement(value, uncertainty, left.Unit);
         }
 
         /// <summary>Subtracts one measurement from another with compatible units and combines their uncertainties in quadrature.</summary>
+        /// <remarks>
+        /// The result is a <em>difference</em> expressed in the left unit, so the left unit's affine offset is not
+        /// re-applied: 30 °C − 20 °C is 10 (a ten-degree difference), not −263.15 °C.
+        /// </remarks>
         public static Measurement Subtract(Measurement left, Measurement right)
         {
             ValidateMeasurement(left, nameof(left));
@@ -686,7 +696,7 @@ namespace OPEN_LRD.Skills
             EnsureCompatible(left.Unit, right.Unit);
             double leftBase = left.Value * left.Unit.Scale + left.Unit.Offset;
             double rightBase = right.Value * right.Unit.Scale + right.Unit.Offset;
-            double value = (leftBase - rightBase - left.Unit.Offset) / left.Unit.Scale;
+            double value = (leftBase - rightBase) / left.Unit.Scale;
             double uncertainty = Math.Sqrt(Math.Pow(left.Uncertainty * left.Unit.Scale, 2.0)
                 + Math.Pow(right.Uncertainty * right.Unit.Scale, 2.0)) / left.Unit.Scale;
             return new Measurement(value, uncertainty, left.Unit);
@@ -950,6 +960,17 @@ namespace OPEN_LRD.Skills
             if (unit.Offset != 0.0)
             {
                 throw new ArgumentException("Affine units cannot be used in multiplication or division.", parameterName);
+            }
+        }
+
+        /// <summary>Throws if a unit has an affine offset, since absolute affine values cannot be added.</summary>
+        private static void EnsureAdditiveUnit(Unit unit, string parameterName)
+        {
+            if (unit.Offset != 0.0)
+            {
+                throw new ArgumentException(
+                    $"Absolute values in the affine unit '{unit.Symbol}' cannot be added; subtract them to get a difference.",
+                    parameterName);
             }
         }
 

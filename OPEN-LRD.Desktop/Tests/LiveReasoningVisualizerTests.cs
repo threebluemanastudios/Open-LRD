@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using OPEN_LRD.Desktop.Models;
@@ -18,6 +19,10 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Run("VisualizerViewModel stages live interventions and shows trace rows plus inspector details", LiveInterventionAndTraceTest);
             TestHarness.Run("VisualizerViewModel previews, adopts, discards, forks, activates, and discards live branches with lanes", LivePreviewAndBranchTest);
             TestHarness.Run("VisualizerViewModel applies, accumulates, rolls back, and clears candidate token controls", LiveTokenControlsTest);
+            TestHarness.Run("VisualizerViewModel reconfigures sampling on the active live session", LiveSamplingReconfigurationTest);
+            TestHarness.Run("VisualizerViewModel searches the full vocabulary and restores the top-K list", LiveCandidateSearchTest);
+            TestHarness.Run("VisualizerViewModel saves a live session and replays it read-only", LiveSessionExportReplayTest);
+            TestHarness.Run("VisualizerViewModel indents the branch tree and diffs a branch against the active one", LiveBranchTreeAndDiffTest);
         }
 
         private static LiveTokenPieceDto Piece(int id, string text) => new(id, text, text);
@@ -95,7 +100,7 @@ namespace OPEN_LRD.Desktop.Tests
             engine.OnCreateLiveReasoningSession = (prompt, options, _) => Task.FromResult(firstSnapshot);
 
             TestHarness.Assert(vm.StartLiveReasoningCommand.CanExecute(null), "Start should be enabled with a loaded model.");
-            vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StartLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.Assert(!snapshotBuilt, "Starting a live session must not build the graph snapshot.");
             TestHarness.AssertEqual("What is 6 * 7?", engine.LastLivePrompt, "Prompt should be forwarded to the service.");
             TestHarness.AssertNotNull(engine.LastLiveOptions, "Live options should be forwarded to the service.");
@@ -141,7 +146,7 @@ namespace OPEN_LRD.Desktop.Tests
                 secondBranch, new[] { secondBranch }, Distribution(secondCandidates, tail: 0.1), promptTail);
             engine.OnSampleLiveReasoningToken = _ =>
                 Task.FromResult(StepResult(secondSnapshot, 42, "Hello", true, false, null));
-            vm.StepLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StepLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(1, engine.LiveSampleCalls, "Sample & Step should call the service once.");
             TestHarness.AssertEqual("Hello", vm.LiveContinuationText, "Continuation text should include the sampled token.");
             TestHarness.Assert(vm.LiveReasoningStatus.Contains("Sampled", StringComparison.Ordinal),
@@ -165,7 +170,7 @@ namespace OPEN_LRD.Desktop.Tests
             vm.SelectedLiveCandidate = vm.LiveCandidates[1];
             TestHarness.Assert(vm.CommitSelectedLiveCandidateCommand.CanExecute(null),
                 "Force command should be enabled after selecting a candidate.");
-            vm.CommitSelectedLiveCandidateCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.CommitSelectedLiveCandidateCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(51, engine.LastLiveCommittedTokenId, "Force commit should pass the selected token id.");
             TestHarness.AssertEqual("Hello!", vm.LiveContinuationText, "Continuation text should include the forced token.");
             TestHarness.Assert(vm.LiveReasoningStatus.Contains("Forced", StringComparison.Ordinal),
@@ -182,7 +187,7 @@ namespace OPEN_LRD.Desktop.Tests
                 completedBranch, new[] { completedBranch }, null, promptTail);
             engine.OnSampleLiveReasoningToken = _ =>
                 Task.FromResult(StepResult(completedSnapshot, 25, "<stop>", true, true, "stop-token"));
-            vm.StepLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StepLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.Assert(vm.IsLiveSessionCompleted, "Completed branch should mark the session completed.");
             TestHarness.Assert(!vm.StepLiveReasoningCommand.CanExecute(null), "Completed branch should disable Sample & Step.");
             TestHarness.Assert(vm.LiveReasoningStatus.Contains("completed", StringComparison.OrdinalIgnoreCase),
@@ -227,7 +232,7 @@ namespace OPEN_LRD.Desktop.Tests
             };
             var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.ShowClusterSpheres = false;
-            vm.RefreshSnapshotCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(1, snapshotCalls, "Explicit refresh should build the graph snapshot once.");
             TestHarness.AssertNotNull(vm.Layout, "Graph mode should expose the snapshot layout.");
             TestHarness.AssertEqual(2, vm.VisibleNodes.Count, "Graph mode should show the snapshot nodes.");
@@ -246,7 +251,7 @@ namespace OPEN_LRD.Desktop.Tests
                 Distribution(new[] { Candidate(42, 0, "Hello", 1.0, 0.5) }),
                 Piece(9, "?"));
             engine.OnCreateLiveReasoningSession = (_, _, _) => Task.FromResult(snapshot);
-            vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StartLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.AssertEqual(2, vm.VisibleNodes.Count, "Live prompt anchor and one candidate should be visible.");
             TestHarness.Assert(vm.VisibleNodes.All(node => node.Class == "LiveReasoning"),
                 "Live mode should show only live reasoning nodes.");
@@ -287,33 +292,33 @@ namespace OPEN_LRD.Desktop.Tests
                 return Task.FromResult<LiveReasoningSnapshotDto>(null!);
             };
             vm.LivePromptText = "   ";
-            vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StartLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.Assert(!createCalled && vm.LiveReasoningStatus.Contains("prompt", StringComparison.OrdinalIgnoreCase),
                 "Blank prompt should be rejected before calling the service.");
             vm.LivePromptText = "Hello";
             vm.LiveTemperatureText = "-1";
-            vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StartLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.Assert(!createCalled && vm.LiveReasoningStatus.Contains("Temperature", StringComparison.Ordinal),
                 "Negative temperature should be rejected.");
             vm.LiveTemperatureText = "0.7";
             vm.LiveTopPText = "1.5";
-            vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StartLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.Assert(!createCalled && vm.LiveReasoningStatus.Contains("Top-P", StringComparison.Ordinal),
                 "Out-of-range top-p should be rejected.");
             vm.LiveTopPText = "0.8";
             vm.LiveTopKText = "0";
-            vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StartLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.Assert(!createCalled && vm.LiveReasoningStatus.Contains("Top-K", StringComparison.Ordinal),
                 "Out-of-range top-K should be rejected.");
             vm.LiveTopKText = "4";
             vm.LiveSeedText = "abc";
-            vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StartLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.Assert(!createCalled && vm.LiveReasoningStatus.Contains("Seed", StringComparison.Ordinal),
                 "Non-numeric seed should be rejected.");
             vm.LiveSeedText = "9";
 
             engine.OnCreateLiveReasoningSession = (_, _, _) => throw new InvalidOperationException("boom");
-            vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StartLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.Assert(!vm.HasLiveReasoningSession && !vm.IsLiveReasoningBusy,
                 "Failed start should leave the live session inactive.");
             TestHarness.Assert(vm.LiveReasoningStatus.Contains("boom", StringComparison.Ordinal),
@@ -328,10 +333,10 @@ namespace OPEN_LRD.Desktop.Tests
                 Distribution(new[] { Candidate(42, 0, "Hello", 1.0, 0.5) }),
                 Piece(9, "?"));
             engine.OnCreateLiveReasoningSession = (_, _, _) => Task.FromResult(snapshot);
-            vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StartLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.Assert(vm.HasLiveReasoningSession, "Successful start should activate the session.");
             engine.OnSampleLiveReasoningToken = _ => throw new InvalidOperationException("blocked token");
-            vm.StepLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+            vm.StepLiveReasoningCommand.ExecuteOrThrow();
             TestHarness.Assert(vm.LiveReasoningStatus.Contains("blocked token", StringComparison.Ordinal),
                 "Step failure should surface the service error.");
             TestHarness.Assert(vm.HasLiveReasoningSession && !vm.IsLiveReasoningBusy,
@@ -407,7 +412,7 @@ namespace OPEN_LRD.Desktop.Tests
             var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             try
             {
-                vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.StartLiveReasoningCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(2, vm.LiveLayerOptions.Count, "Layer options should match the model layer count.");
                 TestHarness.AssertEqual(0, vm.SelectedLiveLayer, "Default selected layer should be 0.");
                 TestHarness.AssertEqual(2, vm.LiveHeadGateRows.Count, "Head gate rows should match the model head count.");
@@ -447,7 +452,7 @@ namespace OPEN_LRD.Desktop.Tests
                 vm.LiveResidualTokenText = "7";
                 vm.LiveResidualStrengthText = "0.25";
                 vm.LiveInterventionPersistent = false;
-                vm.StageLiveInterventionCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.StageLiveInterventionCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(1, interventionCalls, "Staging should call the service once.");
                 TestHarness.AssertNotNull(lastIntervention, "Staged intervention should be forwarded.");
                 TestHarness.AssertEqual(1, lastIntervention!.Layer, "Intervention layer should be selected layer.");
@@ -467,31 +472,31 @@ namespace OPEN_LRD.Desktop.Tests
                     "Staging an intervention should preserve the selected candidate.");
 
                 vm.LiveHeadGateRows[0].GateText = "bad";
-                vm.StageLiveInterventionCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.StageLiveInterventionCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(1, interventionCalls, "Invalid gate text should not call the service.");
                 TestHarness.Assert(vm.LiveInterventionStatus.Contains("Head 0 gate", StringComparison.Ordinal),
                     "Invalid gate text should be reported.");
                 vm.LiveHeadGateRows[0].GateText = "0";
                 vm.LiveAttentionScaleText = "-1";
-                vm.StageLiveInterventionCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.StageLiveInterventionCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(1, interventionCalls, "Negative scale should not call the service.");
                 TestHarness.Assert(vm.LiveInterventionStatus.Contains("Attention scale", StringComparison.Ordinal),
                     "Negative scale should be reported.");
                 vm.LiveAttentionScaleText = "0.5";
                 vm.LiveResidualTokenText = "not-an-id";
-                vm.StageLiveInterventionCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.StageLiveInterventionCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(1, interventionCalls, "Invalid residual token should not call the service.");
                 TestHarness.Assert(vm.LiveInterventionStatus.Contains("Residual token id", StringComparison.Ordinal),
                     "Invalid residual token should be reported.");
                 vm.LiveResidualTokenText = "7";
 
                 vm.LiveInterventionPersistent = true;
-                vm.StageLiveInterventionCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.StageLiveInterventionCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(2, interventionCalls, "Persistent staging should call the service.");
                 TestHarness.Assert(lastPersistent == true, "Persistent flag should be forwarded.");
                 TestHarness.Assert(vm.LiveInterventionStatus.Contains("persistently", StringComparison.Ordinal),
                     "Persistent status should be disclosed.");
-                vm.ClearLiveInterventionCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.ClearLiveInterventionCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(3, interventionCalls, "Clear should call the service.");
                 TestHarness.AssertNull(lastIntervention, "Clear should send a null intervention.");
                 TestHarness.Assert(vm.LiveInterventionStatus.Contains("cleared", StringComparison.OrdinalIgnoreCase),
@@ -536,7 +541,7 @@ namespace OPEN_LRD.Desktop.Tests
                 };
                 engine.OnSampleLiveReasoningToken = _ =>
                     Task.FromResult(StepResult(steppedSnapshot, 42, "Hello", true, false, null));
-                vm.StepLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.StepLiveReasoningCommand.ExecuteOrThrow();
                 TestHarness.Assert(configuredLayer == 1, "Sampling should update the trace capture layer to the selected layer.");
                 TestHarness.AssertEqual(1, vm.SelectedLiveLayer, "Selected layer should remain 1 after sampling.");
                 TestHarness.AssertEqual(2, vm.LiveHeadTraceRows.Count, "Layer 1 head trace rows should remain visible.");
@@ -610,12 +615,12 @@ namespace OPEN_LRD.Desktop.Tests
             var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             try
             {
-                vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.StartLiveReasoningCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(1, vm.LiveBranches.Count, "Root session should have one branch.");
                 TestHarness.Assert(vm.SelectedLiveBranch is { Id: 0, IsActive: true }, "Root branch should be selected.");
                 vm.SelectedLiveCandidate = vm.LiveCandidates[0];
                 TestHarness.Assert(vm.PreviewSelectedCandidateCommand.CanExecute(null), "Preview should enable for a selected candidate.");
-                vm.PreviewSelectedCandidateCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.PreviewSelectedCandidateCommand.ExecuteOrThrow();
                 TestHarness.Assert(vm.HasPreviewBranch, "Preview should mark an unadopted preview branch.");
                 TestHarness.AssertEqual(1, vm.PreviewBranchId, "Preview branch id should be tracked.");
                 TestHarness.AssertEqual(0, vm.PreviewParentBranchId, "Preview parent branch id should be tracked.");
@@ -666,7 +671,7 @@ namespace OPEN_LRD.Desktop.Tests
                     TestHarness.AssertEqual(0, branchId, "Activate should pass the selected branch id.");
                     return Task.FromResult(activatedSnapshot);
                 };
-                vm.ActivateSelectedLiveBranchCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.ActivateSelectedLiveBranchCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(0, engine.LastLiveActivatedBranchId, "Activate should call the service with branch 0.");
                 TestHarness.Assert(vm.SelectedLiveBranch is { Id: 0, IsActive: true }, "Activated root branch should be selected.");
                 TestHarness.Assert(vm.LiveReasoningStatus.Contains("Activated live branch 0", StringComparison.Ordinal),
@@ -684,7 +689,7 @@ namespace OPEN_LRD.Desktop.Tests
                     TestHarness.AssertEqual(1, branchId, "Discard should pass the selected branch id.");
                     return Task.FromResult(singleBranchSnapshot);
                 };
-                vm.DiscardSelectedLiveBranchCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.DiscardSelectedLiveBranchCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(1, engine.LastLiveDiscardedBranchId, "Discard should call the service with branch 1.");
                 TestHarness.AssertEqual(1, vm.LiveBranches.Count, "Discarded branch should leave the branch list.");
                 TestHarness.Assert(vm.LiveReasoningStatus.Contains("Discarded live branch 1", StringComparison.Ordinal),
@@ -703,7 +708,7 @@ namespace OPEN_LRD.Desktop.Tests
                     return Task.FromResult(forkedSnapshot);
                 };
                 TestHarness.Assert(vm.ForkActiveBranchCommand.CanExecute(null), "Fork should enable for an open branch.");
-                vm.ForkActiveBranchCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.ForkActiveBranchCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(2, vm.LiveBranches.Count, "Fork should add a branch.");
                 TestHarness.Assert(vm.SelectedLiveBranch is { Id: 2, IsActive: true }, "Forked branch should become active.");
                 TestHarness.Assert(vm.LiveReasoningStatus.Contains("Forked branch 0 into new active branch 2", StringComparison.Ordinal),
@@ -763,9 +768,9 @@ namespace OPEN_LRD.Desktop.Tests
             var discardVm = new VisualizerViewModel(discardEngine, new MockDialogService(), new ImmediateDispatcherService());
             try
             {
-                discardVm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+                discardVm.StartLiveReasoningCommand.ExecuteOrThrow();
                 discardVm.SelectedLiveCandidate = discardVm.LiveCandidates[0];
-                discardVm.PreviewSelectedCandidateCommand.ExecuteAsync().GetAwaiter().GetResult();
+                discardVm.PreviewSelectedCandidateCommand.ExecuteOrThrow();
                 TestHarness.Assert(discardVm.HasPreviewBranch, "Discard flow should start with a preview branch.");
                 TestHarness.AssertEqual(4, discardVm.VisibleNodes.Count,
                     "Preview should render 2 active tokens + 1 candidate + 1 inactive parent lane token.");
@@ -774,7 +779,7 @@ namespace OPEN_LRD.Desktop.Tests
                 TestHarness.Assert(discardVm.VisibleNodes.Any(node => node.TargetKind == "LiveBranchToken" &&
                     node.Summary.Contains("Inactive branch 0", StringComparison.Ordinal)),
                     "Inactive parent branch history should render as a lane.");
-                discardVm.DiscardPreviewBranchCommand.ExecuteAsync().GetAwaiter().GetResult();
+                discardVm.DiscardPreviewBranchCommand.ExecuteOrThrow();
                 TestHarness.Assert(!discardVm.HasPreviewBranch, "Discard preview should clear preview tracking.");
                 TestHarness.AssertEqual(0, discardEngine.LastLiveActivatedBranchId, "Parent branch activation should be requested.");
                 TestHarness.AssertEqual(1, discardEngine.LastLiveDiscardedBranchId, "Preview branch discard should be requested.");
@@ -828,12 +833,12 @@ namespace OPEN_LRD.Desktop.Tests
             var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             try
             {
-                vm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.StartLiveReasoningCommand.ExecuteOrThrow();
                 vm.SelectedLiveCandidate = vm.LiveCandidates[0];
                 vm.LiveTokenBiasDeltaText = "0.5";
                 TestHarness.Assert(vm.BiasSelectedCandidateUpCommand.CanExecute(null), "Bias should enable for a selected candidate.");
                 TestHarness.Assert(vm.SuppressSelectedCandidateCommand.CanExecute(null), "Suppress should enable for a selected candidate.");
-                vm.BiasSelectedCandidateUpCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.BiasSelectedCandidateUpCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(1, configureCalls, "Bias should call the token-control service.");
                 TestHarness.Assert(engine.LastLiveTokenControls is not null &&
                                    engine.LastLiveTokenControls.LogitBiases is not null &&
@@ -847,12 +852,12 @@ namespace OPEN_LRD.Desktop.Tests
                     "Candidate selection should be preserved after applying a control.");
                 TestHarness.Assert(vm.ClearLiveTokenControlsCommand.CanExecute(null), "Clear controls should enable.");
                 vm.LiveTokenBiasDeltaText = "0.25";
-                vm.BiasSelectedCandidateDownCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.BiasSelectedCandidateDownCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(2, configureCalls, "Second bias should call the service.");
                 TestHarness.Assert(engine.LastLiveTokenControls!.LogitBiases is not null &&
                                    Math.Abs(engine.LastLiveTokenControls.LogitBiases[42] - 0.25) < 1e-12,
                     "Bias deltas should accumulate on the same token.");
-                vm.SuppressSelectedCandidateCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.SuppressSelectedCandidateCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(3, configureCalls, "Suppress should call the service.");
                 TestHarness.Assert(engine.LastLiveTokenControls is not null &&
                                    engine.LastLiveTokenControls.LogitBiases is null &&
@@ -866,7 +871,7 @@ namespace OPEN_LRD.Desktop.Tests
                 vm.LiveTokenControlsPersistent = true;
                 vm.SelectedLiveCandidate = vm.LiveCandidates[1];
                 vm.LiveTokenBiasDeltaText = "1";
-                vm.BiasSelectedCandidateUpCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.BiasSelectedCandidateUpCommand.ExecuteOrThrow();
                 TestHarness.AssertEqual(4, configureCalls, "Persistent bias should call the service.");
                 TestHarness.Assert(engine.LastLiveTokenControlsPersistent == true, "Persistent token controls flag forwarded.");
                 TestHarness.Assert(engine.LastLiveTokenControls!.LogitBiases is not null &&
@@ -880,7 +885,7 @@ namespace OPEN_LRD.Desktop.Tests
 
                 engine.OnConfigureLiveReasoningTokenControls = (_, _, _) =>
                     throw new InvalidOperationException("control failure");
-                vm.SuppressSelectedCandidateCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.SuppressSelectedCandidateCommand.ExecuteOrThrow();
                 TestHarness.Assert(vm.LiveTokenControlsStatus.Contains("control failure", StringComparison.Ordinal),
                     "Control failure should surface the service error.");
                 TestHarness.Assert(vm.ClearLiveTokenControlsCommand.CanExecute(null),
@@ -899,7 +904,7 @@ namespace OPEN_LRD.Desktop.Tests
                     });
                 };
                 vm.LiveTokenBiasDeltaText = "0.5";
-                vm.BiasSelectedCandidateUpCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.BiasSelectedCandidateUpCommand.ExecuteOrThrow();
                 TestHarness.Assert(engine.LastLiveTokenControls!.LogitBiases is not null &&
                                    Math.Abs(engine.LastLiveTokenControls.LogitBiases[43] - 1.5) < 1e-12,
                     "Failed suppression should be rolled back before the next bias.");
@@ -908,7 +913,7 @@ namespace OPEN_LRD.Desktop.Tests
                                    engine.LastLiveTokenControls.SuppressedTokenIds.Contains(42),
                     "Rollback should retain only the earlier suppressed token.");
 
-                vm.ClearLiveTokenControlsCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.ClearLiveTokenControlsCommand.ExecuteOrThrow();
                 TestHarness.AssertNull(engine.LastLiveTokenControls, "Clear controls should send null.");
                 TestHarness.Assert(engine.LastLiveTokenControlsPersistent == false, "Clear controls should not be persistent.");
                 TestHarness.Assert(vm.LiveTokenControlsStatus.Contains("cleared", StringComparison.OrdinalIgnoreCase),
@@ -917,7 +922,7 @@ namespace OPEN_LRD.Desktop.Tests
                     "Clear controls should disable after clearing.");
 
                 vm.LiveTokenBiasDeltaText = "bad";
-                vm.BiasSelectedCandidateUpCommand.ExecuteAsync().GetAwaiter().GetResult();
+                vm.BiasSelectedCandidateUpCommand.ExecuteOrThrow();
                 TestHarness.Assert(vm.LiveTokenControlsStatus.Contains("Bias delta", StringComparison.Ordinal),
                     "Invalid bias delta should be rejected before calling the service.");
             }
@@ -953,11 +958,11 @@ namespace OPEN_LRD.Desktop.Tests
             var consumedVm = new VisualizerViewModel(consumedEngine, new MockDialogService(), new ImmediateDispatcherService());
             try
             {
-                consumedVm.StartLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+                consumedVm.StartLiveReasoningCommand.ExecuteOrThrow();
                 consumedVm.SelectedLiveCandidate = consumedVm.LiveCandidates[0];
-                consumedVm.BiasSelectedCandidateUpCommand.ExecuteAsync().GetAwaiter().GetResult();
+                consumedVm.BiasSelectedCandidateUpCommand.ExecuteOrThrow();
                 TestHarness.Assert(consumedVm.ClearLiveTokenControlsCommand.CanExecute(null), "Control staged before step.");
-                consumedVm.StepLiveReasoningCommand.ExecuteAsync().GetAwaiter().GetResult();
+                consumedVm.StepLiveReasoningCommand.ExecuteOrThrow();
                 TestHarness.Assert(consumedVm.LiveTokenControlsStatus.Contains("applied and cleared after the last commit", StringComparison.Ordinal),
                     "One-step controls should report consumption after the committed step.");
                 TestHarness.Assert(!consumedVm.ClearLiveTokenControlsCommand.CanExecute(null),
@@ -966,6 +971,268 @@ namespace OPEN_LRD.Desktop.Tests
             finally
             {
                 consumedVm.Dispose();
+            }
+        }
+
+        private static void LiveSamplingReconfigurationTest()
+        {
+            var engine = new MockCoreEngineService
+            {
+                IsInitialized = true,
+                IsModelLoaded = true,
+                LoadedModelSummary = "Live Test Model (2L, Vocab 100)",
+            };
+            LiveReasoningBranchDto branch = Branch(0, true, false, null, string.Empty, Array.Empty<LiveTokenPieceDto>());
+            LiveReasoningSnapshotDto initial = Snapshot(
+                branch,
+                new[] { branch },
+                Distribution(new[] { Candidate(42, 0, "Hello", 0.6, 0.2) }),
+                Piece(9, "?"),
+                temperature: 0.7,
+                topP: 0.8,
+                topK: 4,
+                seed: 123);
+            engine.OnCreateLiveReasoningSession = (_, _, _) => Task.FromResult(initial);
+            int calls = 0;
+            engine.OnConfigureLiveReasoningSampling = (temperature, topP, topK, _) =>
+            {
+                calls++;
+                return Task.FromResult(initial with { Temperature = temperature, TopP = topP, TopK = topK });
+            };
+
+            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            try
+            {
+                vm.StartLiveReasoningCommand.ExecuteOrThrow();
+                TestHarness.Assert(vm.ApplyLiveSamplingCommand.CanExecute(null),
+                    "Apply sampling should be enabled during an active session.");
+
+                vm.SelectedLiveCandidate = vm.LiveCandidates[0];
+                int selectedToken = vm.SelectedLiveCandidate.TokenId;
+                vm.LiveTemperatureText = "0.25";
+                vm.LiveTopPText = "0.5";
+                vm.LiveTopKText = "2";
+                vm.LiveSeedText = "999";
+                vm.ApplyLiveSamplingCommand.ExecuteOrThrow();
+                TestHarness.AssertEqual(1, calls, "Apply sampling should call the service once.");
+                TestHarness.AssertNotNull(engine.LastLiveSampling, "Sampling values should be forwarded.");
+                TestHarness.AssertEqual(0.25, engine.LastLiveSampling!.Value.Temperature, "Temperature should be forwarded.");
+                TestHarness.AssertEqual(0.5, engine.LastLiveSampling.Value.TopP, "Top-P should be forwarded.");
+                TestHarness.AssertEqual(2, engine.LastLiveSampling.Value.TopK, "Top-K should be forwarded.");
+                TestHarness.AssertEqual(0.25, vm.LiveSnapshot!.Temperature, "Snapshot temperature should be updated.");
+                TestHarness.AssertEqual(0.5, vm.LiveSnapshot.TopP, "Snapshot top-P should be updated.");
+                TestHarness.AssertEqual(2, vm.LiveSnapshot.TopK, "Snapshot top-K should be updated.");
+                TestHarness.AssertEqual((ulong)123, vm.LiveSnapshot.Seed, "The session seed must not change.");
+                TestHarness.AssertEqual(selectedToken, vm.SelectedLiveCandidate!.TokenId,
+                    "Applying sampling should preserve the selected candidate.");
+                TestHarness.Assert(vm.LiveReasoningStatus.Contains("Sampling updated", StringComparison.Ordinal),
+                    "Status should confirm the sampling update.");
+
+                vm.LiveTopPText = "2.0";
+                vm.ApplyLiveSamplingCommand.ExecuteOrThrow();
+                TestHarness.AssertEqual(1, calls, "Invalid top-P should not call the service.");
+                TestHarness.Assert(vm.LiveReasoningStatus.Contains("Top-P", StringComparison.Ordinal),
+                    "Invalid top-P should be reported.");
+            }
+            finally
+            {
+                vm.Dispose();
+            }
+        }
+
+        private static void LiveCandidateSearchTest()
+        {
+            var engine = new MockCoreEngineService
+            {
+                IsInitialized = true,
+                IsModelLoaded = true,
+                LoadedModelSummary = "Live Test Model (2L, Vocab 100)",
+            };
+            LiveReasoningBranchDto branch = Branch(0, true, false, null, string.Empty, Array.Empty<LiveTokenPieceDto>());
+            LiveReasoningSnapshotDto snapshot = Snapshot(
+                branch,
+                new[] { branch },
+                Distribution(new[] { Candidate(42, 0, "Hello", 0.6, 0.2), Candidate(43, 1, "Hi", 0.3, 0.1) }),
+                Piece(9, "?"));
+            engine.OnCreateLiveReasoningSession = (_, _, _) => Task.FromResult(snapshot);
+            int searchCalls = 0;
+            engine.OnSearchLiveReasoningCandidates = (query, limit, _) =>
+            {
+                searchCalls++;
+                return Task.FromResult<IReadOnlyList<LiveTokenCandidateDto>>(
+                    query.Contains("hidden", StringComparison.OrdinalIgnoreCase)
+                        ? new[] { Candidate(7, 41, "hidden", 0.01, 0.001, included: false) }
+                        : Array.Empty<LiveTokenCandidateDto>());
+            };
+
+            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            try
+            {
+                vm.StartLiveReasoningCommand.ExecuteOrThrow();
+                TestHarness.Assert(!vm.SearchLiveCandidatesCommand.CanExecute(null),
+                    "Search should require non-empty search text.");
+                vm.LiveCandidateSearchText = "  hidden  ";
+                TestHarness.Assert(vm.SearchLiveCandidatesCommand.CanExecute(null),
+                    "Search should be enabled with text during an active session.");
+                vm.SearchLiveCandidatesCommand.ExecuteOrThrow();
+                TestHarness.AssertEqual(1, searchCalls, "Search should call the service once.");
+                TestHarness.AssertEqual("hidden", engine.LastLiveSearch!.Value.Query, "The query should be trimmed.");
+                TestHarness.AssertEqual(32, engine.LastLiveSearch.Value.Limit, "The default search limit should be 32.");
+                TestHarness.AssertEqual(1, vm.LiveCandidates.Count,
+                    "Search results should replace the candidate list, including tokens outside top-K.");
+                TestHarness.AssertEqual(7, vm.LiveCandidates[0].TokenId, "The searched token should be shown.");
+                TestHarness.AssertEqual(7, vm.SelectedLiveCandidate!.TokenId, "The first match should be selected.");
+                TestHarness.Assert(vm.LiveCandidateSearchStatus.Contains("full-vocabulary", StringComparison.Ordinal),
+                    "Status should disclose that the list is a full-vocabulary search.");
+                TestHarness.Assert(!vm.LiveCandidates[0].IncludedInSampling,
+                    "A token outside the top-p cutoff keeps its sampling flag in search results.");
+
+                vm.ClearLiveCandidateSearchCommand.Execute(null);
+                TestHarness.AssertEqual(2, vm.LiveCandidates.Count, "Clear should restore the top-K candidate list.");
+                TestHarness.AssertEqual(42, vm.LiveCandidates[0].TokenId, "Restored candidates keep rank order.");
+                TestHarness.Assert(vm.LiveCandidateSearchStatus.Contains("top-K", StringComparison.Ordinal),
+                    "Clear should restore the top-K status.");
+
+                vm.LiveCandidateSearchText = "nothing-matches";
+                vm.SearchLiveCandidatesCommand.ExecuteOrThrow();
+                TestHarness.AssertEqual(2, searchCalls, "A no-match search should still call the service.");
+                TestHarness.AssertEqual(0, vm.LiveCandidates.Count, "A no-match search should show no candidates.");
+                TestHarness.Assert(vm.LiveCandidateSearchStatus.Contains("No vocabulary token matches", StringComparison.Ordinal),
+                    "A no-match search should be reported.");
+            }
+            finally
+            {
+                vm.Dispose();
+            }
+        }
+
+        private static void LiveSessionExportReplayTest()
+        {
+            var engine = new MockCoreEngineService
+            {
+                IsInitialized = true,
+                IsModelLoaded = true,
+                LoadedModelSummary = "Live Test Model (2L, Vocab 100)",
+            };
+            LiveReasoningBranchDto root = Branch(0, true, false, null, string.Empty, Array.Empty<LiveTokenPieceDto>());
+            LiveReasoningSnapshotDto snapshot = Snapshot(
+                root,
+                new[] { root },
+                Distribution(new[] { Candidate(42, 0, "Hello", 0.6, 0.2) }),
+                Piece(9, "?"));
+            engine.OnCreateLiveReasoningSession = (_, _, _) => Task.FromResult(snapshot);
+            LiveReasoningBranchDto child = Branch(
+                1, false, false, null, "Hello", new[] { Piece(42, "Hello") }, parent: 0, fork: 0);
+            LiveReasoningSessionExportDto export = new(
+                1,
+                "Live Test Model (2L, Vocab 100)",
+                "What is 6 * 7?",
+                new LiveReasoningOptionsDto(0.7, 0.8, 4, 77),
+                77,
+                0,
+                new[] { root, child },
+                new DateTime(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc))
+            {
+                LayerCount = 2,
+                HeadCount = 2,
+                VocabSize = 100,
+            };
+            engine.OnExportLiveReasoningSession = _ => Task.FromResult(export);
+
+            string path = Path.Combine(Path.GetTempPath(), $"open-lrd-live-{Guid.NewGuid():N}.json");
+            var dialog = new MockDialogService { SaveFileDialogResult = path, OpenFileDialogResult = path };
+            var vm = new VisualizerViewModel(engine, dialog, new ImmediateDispatcherService());
+            try
+            {
+                vm.StartLiveReasoningCommand.ExecuteOrThrow();
+                TestHarness.Assert(vm.ExportLiveSessionCommand.CanExecute(null),
+                    "Save should be enabled during a live session.");
+                TestHarness.Assert(!vm.ReplayLiveSessionCommand.CanExecute(null),
+                    "Replay should be disabled while a live session is active.");
+                vm.ExportLiveSessionCommand.ExecuteOrThrow();
+                TestHarness.AssertEqual(1, engine.ExportCalls, "Save should export the session once.");
+                TestHarness.Assert(File.Exists(path), "Save should write the session file.");
+                string json = File.ReadAllText(path);
+                TestHarness.Assert(json.Contains("What is 6 * 7?", StringComparison.Ordinal),
+                    "The saved file should carry the prompt.");
+
+                vm.CloseLiveReasoningSessionCommand.Execute(null);
+                TestHarness.Assert(vm.ReplayLiveSessionCommand.CanExecute(null),
+                    "Replay should be enabled once the live session is closed.");
+                vm.ReplayLiveSessionCommand.ExecuteOrThrow();
+                TestHarness.Assert(vm.IsLiveReplayActive, "A loaded session should be marked as replay.");
+                TestHarness.Assert(!vm.HasLiveReasoningSession, "Replay must not pretend to be a live engine session.");
+                TestHarness.AssertEqual(2, vm.LiveBranches.Count, "Every saved branch should be listed.");
+                TestHarness.AssertEqual(string.Empty, vm.LiveContinuationText, "The active branch text should be shown.");
+                vm.SelectedLiveBranch = vm.LiveBranches.Single(branch => branch.Id == 1);
+                TestHarness.AssertEqual("Hello", vm.LiveContinuationText, "Selecting a branch should show its text.");
+                TestHarness.Assert(vm.LiveReasoningStatus.Contains("Replaying", StringComparison.Ordinal),
+                    "Status should say the session is a replay.");
+
+                vm.StartLiveReasoningCommand.ExecuteOrThrow();
+                TestHarness.Assert(!vm.IsLiveReplayActive, "Starting a new session should leave replay mode.");
+            }
+            finally
+            {
+                if (File.Exists(path)) File.Delete(path);
+                vm.Dispose();
+            }
+        }
+
+        private static void LiveBranchTreeAndDiffTest()
+        {
+            var engine = new MockCoreEngineService
+            {
+                IsInitialized = true,
+                IsModelLoaded = true,
+                LoadedModelSummary = "Live Test Model (2L, Vocab 100)",
+            };
+            LiveReasoningBranchDto root = Branch(0, false, false, null, string.Empty, Array.Empty<LiveTokenPieceDto>());
+            LiveReasoningBranchDto active = Branch(
+                1, true, false, null, "Hello world", new[] { Piece(10, "Hello"), Piece(12, " world") }, parent: 0, fork: 0);
+            LiveReasoningBranchDto fork = Branch(
+                2, false, false, null, "Hello world!", new[] { Piece(10, "Hello"), Piece(12, " world"), Piece(11, "!") },
+                parent: 1, fork: 2);
+            LiveReasoningBranchDto[] branches = { root, active, fork };
+            LiveReasoningSnapshotDto snapshot = Snapshot(
+                active,
+                branches,
+                Distribution(new[] { Candidate(42, 0, "Hello", 0.6, 0.2) }),
+                Piece(9, "?"));
+            engine.OnCreateLiveReasoningSession = (_, _, _) => Task.FromResult(snapshot);
+
+            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            try
+            {
+                vm.StartLiveReasoningCommand.ExecuteOrThrow();
+                TestHarness.AssertEqual(3, vm.LiveBranches.Count, "Every branch should be listed.");
+                TestHarness.Assert(vm.LiveBranches[0].DisplayName.StartsWith("Branch 0", StringComparison.Ordinal),
+                    "The root branch is not indented.");
+                TestHarness.Assert(vm.LiveBranches[1].DisplayName.StartsWith("  \u2514 Branch 1", StringComparison.Ordinal),
+                    "A child branch is indented one level.");
+                TestHarness.Assert(vm.LiveBranches[2].DisplayName.StartsWith("    \u2514 Branch 2", StringComparison.Ordinal),
+                    "A grandchild branch is indented two levels.");
+
+                vm.SelectedLiveBranch = vm.LiveBranches.Single(branch => branch.Id == 2);
+                TestHarness.Assert(vm.DiffSelectedLiveBranchCommand.CanExecute(null), "Diff should be enabled for a branch.");
+                vm.DiffSelectedLiveBranchCommand.Execute(null);
+                TestHarness.Assert(vm.LiveBranchDiffStatus.Contains("2 shared token(s)", StringComparison.Ordinal),
+                    $"The shared token prefix should be reported: {vm.LiveBranchDiffStatus}");
+                TestHarness.Assert(vm.LiveBranchDiffStatus.Contains("1 only in 2", StringComparison.Ordinal),
+                    "Tokens unique to the selected branch should be reported.");
+                TestHarness.Assert(vm.LiveBranchDiffStatus.Contains("0 only in 1", StringComparison.Ordinal),
+                    "Tokens unique to the active branch should be reported.");
+                TestHarness.Assert(vm.LiveBranchDiffStatus.Contains("text agrees for 11 char(s)", StringComparison.Ordinal),
+                    "The shared text prefix length should be reported.");
+
+                vm.SelectedLiveBranch = vm.LiveBranches.Single(branch => branch.Id == 1);
+                vm.DiffSelectedLiveBranchCommand.Execute(null);
+                TestHarness.Assert(vm.LiveBranchDiffStatus.Contains("is the active branch", StringComparison.Ordinal),
+                    "Diffing the active branch should say so.");
+            }
+            finally
+            {
+                vm.Dispose();
             }
         }
     }

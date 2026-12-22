@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using Complex = System.Numerics.Complex;
 
 namespace OPEN_LRD.SmokeTests
@@ -8,8 +9,28 @@ namespace OPEN_LRD.SmokeTests
         private static int passed;
         private static int failed;
 
+        // Per-test watchdog in seconds. A hung test terminates the process with exit code 1 instead of
+        // blocking the run forever. Override with OPEN_LRD_TEST_TIMEOUT_SECONDS.
+        private static readonly int TestTimeoutSeconds = ReadTimeoutSeconds();
+
+        private static int ReadTimeoutSeconds()
+        {
+            string? text = Environment.GetEnvironmentVariable("OPEN_LRD_TEST_TIMEOUT_SECONDS");
+            return int.TryParse(text, out int seconds) && seconds > 0 ? seconds : 600;
+        }
+
+        private static readonly string[] BenchmarkFlags =
+        {
+            "--store-bench", "--merge-bench", "--recalc-bench", "--link-path-bench",
+            "--layout-bench", "--graphlattice-bench", "--behavior-check", "--dispatch-diag",
+        };
+
         private static void Main(string[] args)
         {
+            if (Array.Exists(args, arg => Array.Exists(BenchmarkFlags, flag => string.Equals(arg, flag, StringComparison.OrdinalIgnoreCase))))
+            {
+                Console.WriteLine("[bench] benchmark/diagnostic mode: timings only, no assertions; the exit code does not indicate correctness.");
+            }
             if (Array.Exists(args, arg => string.Equals(arg, "--dispatch-diag", StringComparison.OrdinalIgnoreCase)))
             {
                 var caps = OPEN_LRD.Skills.MathFunctionDispatcher.GetFunctionCapabilities();
@@ -105,6 +126,7 @@ namespace OPEN_LRD.SmokeTests
             SmokeHarnessTests.RunAll();
             ToolFileParsingTests.RunAll();
             AlgebraTests.RunAll();
+            MathEdgeCaseTests.RunAll();
             AdvancedExpressionTests.RunAll();
             ExpressionAllowlistTests.RunAll();
             ExpressionExtensionTests.RunAll();
@@ -120,6 +142,7 @@ namespace OPEN_LRD.SmokeTests
             TransformsAndSignalsTests.RunAll();
             FinancialMathTests.RunAll();
             UnitsAndMeasurementTests.RunAll();
+            DefiniteIntegralTests.RunAll();
             BasicPhysicsTests.RunAll();
             ThermodynamicsTests.RunAll();
             FluidMechanicsTests.RunAll();
@@ -182,6 +205,12 @@ namespace OPEN_LRD.SmokeTests
 
         internal static void Run(string name, Action test)
         {
+            using var watchdog = new Timer(_ =>
+            {
+                Console.WriteLine($"FAIL {name}: timed out after {TestTimeoutSeconds} s");
+                Console.Out.Flush();
+                Environment.Exit(1);
+            }, null, TimeSpan.FromSeconds(TestTimeoutSeconds), Timeout.InfiniteTimeSpan);
             try
             {
                 test();
@@ -193,6 +222,10 @@ namespace OPEN_LRD.SmokeTests
                 failed++;
                 Console.WriteLine($"FAIL {name}: {exception.Message}");
                 Console.WriteLine(exception.StackTrace);
+            }
+            finally
+            {
+                watchdog.Change(Timeout.Infinite, Timeout.Infinite);
             }
         }
 
