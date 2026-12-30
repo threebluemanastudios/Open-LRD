@@ -43,6 +43,7 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Run("Visualizer sphere-first 64-sphere cap renders top sub-clusters by count then key", SphereFirstSubClusterSphereCapTest);
             TestHarness.Run("Visualizer sphere-first scoped neighbor reveal fetches on demand bounded at 32", SphereFirstScopedNeighborRevealTest);
             TestHarness.Run("Visualizer sphere-first focus change cancels stale scope loads", SphereFirstStaleScopeCancellationTest);
+            TestHarness.Run("Visualizer sphere-first drill-down shows one hierarchy level at a time with Back and stable leaf layout", SphereFirstHierarchyDrillDownTest);
         }
 
         /// <summary>Creates a VM in legacy snapshot mode (sphere-first off) for pre-S1 behavior tests.</summary>
@@ -1566,18 +1567,21 @@ namespace OPEN_LRD.Desktop.Tests
             var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
             vm.RefreshSnapshotCommand.ExecuteOrThrow();
 
+            TestHarness.AssertEqual(0, vm.VisibleSubClusterSpheres.Count,
+                "The root category level should not render any sub-cluster spheres.");
             TestHarness.AssertEqual(65, vm.AvailableClusterFocus.Count(option => option.IsSubCluster),
                 "Every sub-cluster should remain in the focus list even beyond the render cap.");
-            TestHarness.AssertEqual(62, vm.VisibleSubClusterSpheres.Count,
-                "Sub-cluster spheres plus the two primary spheres should respect the 64-sphere cap.");
+            vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
+            TestHarness.AssertEqual(64, vm.VisibleSubClusterSpheres.Count,
+                "A focused category should render at most the 64-sphere cap of child sub-clusters.");
             TestHarness.AssertEqual("zz-big", vm.VisibleSubClusterSpheres[0].ClusterKey,
                 "Cap slots should fill by node count descending before key order.");
-            TestHarness.Assert(vm.VisibleSubClusterSpheres.Any(sphere => sphere.ClusterKey == "c60"),
+            TestHarness.Assert(vm.VisibleSubClusterSpheres.Any(sphere => sphere.ClusterKey == "c62"),
                 "Singleton sub-clusters should fill remaining slots by ascending key.");
             TestHarness.Assert(!vm.VisibleSubClusterSpheres.Any(sphere =>
-                    sphere.ClusterKey is "c61" or "c62" or "c63"),
+                    sphere.ClusterKey is "c63" or "c64"),
                 "Sub-clusters past the cap should not render as spheres.");
-            TestHarness.Assert(vm.SubClusterSphereStatus.Contains("Showing 62 of 65 sub-cluster spheres", StringComparison.Ordinal),
+            TestHarness.Assert(vm.SubClusterSphereStatus.Contains("Showing 64 of 65 sub-cluster spheres", StringComparison.Ordinal),
                 "Cap status should report rendered versus total sub-cluster spheres.");
         }
 
@@ -1615,6 +1619,134 @@ namespace OPEN_LRD.Desktop.Tests
                 "Scoped neighbor fetch should keep the highest-confidence candidates deterministically.");
             TestHarness.Assert(vm.CrossClusterRevealStatus.StartsWith("Hop 1:", StringComparison.Ordinal),
                 "Scoped neighbor reveal should report the fetched hop.");
+        }
+
+        private static void SphereFirstHierarchyDrillDownTest()
+        {
+            var engine = new MockCoreEngineService();
+            engine.MockSnapshotNodes.Clear();
+            engine.MockSnapshotLinks.Clear();
+            for (int index = 0; index < 120; index++)
+            {
+                Guid nodeId = Guid.NewGuid();
+                engine.MockSnapshotNodes.Add(
+                    SphereNode(nodeId, $"cluster-a-{index}", "Word:trusted", "cluster-a") with
+                    {
+                        X = 250.0, Y = 250.0, Z = 250.0
+                    });
+            }
+            engine.MockSnapshotNodes.Add(
+                SphereNode(Guid.NewGuid(), "cluster-b-1", "Word:trusted", "cluster-b") with
+                {
+                    X = 250.0, Y = 250.0, Z = 250.0
+                });
+            engine.MockSnapshotNodes.Add(
+                SphereNode(Guid.NewGuid(), "sentence-leaf", "Sentence:untrusted") with
+                {
+                    X = 250.0, Y = 250.0, Z = 250.0
+                });
+
+            var vm = new VisualizerViewModel(engine, new MockDialogService(), new ImmediateDispatcherService());
+            vm.LeafNodeCeiling = 1;
+            vm.RefreshSnapshotCommand.ExecuteOrThrow();
+
+            VisualizerLayoutBucketDto wordBucket = vm.Layout!.Buckets.Single(bucket => bucket.Key == "Word:trusted");
+            VisualizerLayoutBucketDto sentenceBucket = vm.Layout.Buckets.Single(bucket => bucket.Key == "Sentence:untrusted");
+            TestHarness.Assert(vm.IsHierarchyScene, "Mode 0 should use the hierarchical sphere-first scene.");
+            TestHarness.Assert(vm.ShowPrimarySpheres, "The root level should render primary category shells.");
+            TestHarness.Assert(vm.ShowClusterArms, "The root level should render axial arms to the centre.");
+            TestHarness.AssertEqual(0, vm.VisibleSubClusterSpheres.Count, "Sub-category spheres must stay hidden at the root level.");
+            TestHarness.AssertEqual(0, vm.VisibleNodes.Count, "Nodes must stay hidden at the root level.");
+            TestHarness.AssertEqual(2, vm.MacroHubBadges.Count, "The root should label every populated category shell.");
+            TestHarness.AssertEqual(2, vm.VisiblePrimaryBuckets.Count, "Only populated primary category buckets should render at the root.");
+            TestHarness.Assert(!vm.CanGoBack, "Back should be unavailable at the root level.");
+
+            int rootFrame = vm.FrameAllRequestId;
+            vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Word:trusted");
+            VisualizerSubClusterSphereDto sphereA = vm.VisibleSubClusterSpheres.Single(sphere => sphere.ClusterKey == "cluster-a");
+            VisualizerSubClusterSphereDto sphereB = vm.VisibleSubClusterSpheres.Single(sphere => sphere.ClusterKey == "cluster-b");
+            TestHarness.Assert(vm.FrameAllRequestId > rootFrame, "Entering a category should reframe the selected contents.");
+            TestHarness.Assert(!vm.ShowPrimarySpheres && !vm.ShowClusterArms,
+                "Entering a category should hide every root shell and axial arm.");
+            TestHarness.AssertEqual(0, vm.VisibleNodes.Count, "A category with sub-categories should hide nodes until a leaf is opened.");
+            TestHarness.AssertEqual(2, vm.VisibleSubClusterSpheres.Count, "A focused category should show only its direct sub-category spheres.");
+            TestHarness.Assert(vm.VisibleSubClusterSpheres.All(sphere => sphere.ParentBucketKey == "Word:trusted"),
+                "Sibling categories and their sub-clusters must be hidden.");
+            TestHarness.AssertEqual("cluster-a", vm.VisibleSubClusterSpheres[0].ClusterKey,
+                "Sub-category spheres should be ordered by full node count descending.");
+            foreach (VisualizerSubClusterSphereDto sphere in vm.VisibleSubClusterSpheres)
+            {
+                double distance = Math.Sqrt(
+                    Math.Pow(sphere.CenterX - wordBucket.CenterX, 2) +
+                    Math.Pow(sphere.CenterY - wordBucket.CenterY, 2) +
+                    Math.Pow(sphere.CenterZ - wordBucket.CenterZ, 2));
+                TestHarness.Assert(distance + sphere.Radius <= wordBucket.Radius + 0.001,
+                    "Sub-category spheres should remain inside the selected category volume around its centre.");
+            }
+            TestHarness.Assert(vm.CanGoBack, "Back should be enabled after entering a category.");
+
+            int categoryFrame = vm.FrameAllRequestId;
+            double markerX = sphereA.CenterX;
+            double markerY = sphereA.CenterY;
+            double markerZ = sphereA.CenterZ;
+            vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == sphereA.FocusKey);
+            WaitUntil(() => vm.ScopeLoadedNodeCount == 100, "Sub-category leaf should load its first scoped page.");
+            VisualizerNodeDto firstLeafNode = vm.VisibleNodes[0];
+            TestHarness.Assert(vm.FrameAllRequestId > categoryFrame,
+                "Opening a leaf should frame it only after its scoped nodes are available.");
+            TestHarness.Assert(!vm.ShowPrimarySpheres && !vm.ShowClusterArms,
+                "A leaf level must not render parent shells or axial arms.");
+            TestHarness.AssertEqual(0, vm.VisibleSubClusterSpheres.Count,
+                "Selecting a sub-category should hide its shell and every sibling sub-category sphere.");
+            TestHarness.Assert(firstLeafNode.ClusterKey == "cluster-a",
+                "Only the selected sub-category's members should be visible.");
+            double localDistance = Math.Sqrt(
+                Math.Pow(firstLeafNode.X - markerX, 2) +
+                Math.Pow(firstLeafNode.Y - markerY, 2) +
+                Math.Pow(firstLeafNode.Z - markerZ, 2));
+            TestHarness.Assert(localDistance < 30.0,
+                "Leaf nodes should be expanded around the selected sphere centre instead of using parent-bucket coordinates.");
+            TestHarness.Assert(firstLeafNode.X != 250.0 || firstLeafNode.Y != 250.0 || firstLeafNode.Z != 250.0,
+                "Leaf display coordinates must replace the persisted parent-bucket positions.");
+
+            vm.LoadMoreLeafCommand.ExecuteOrThrow();
+            TestHarness.AssertEqual(120, vm.VisibleNodes.Count, "Load more should append the remaining leaf page.");
+            VisualizerNodeDto firstAfterPaging = vm.VisibleNodes.Single(node => node.Id == firstLeafNode.Id);
+            TestHarness.AssertEqual(firstLeafNode.X, firstAfterPaging.X,
+                "Loading another page must not move already-visible leaf nodes.");
+            TestHarness.AssertEqual(firstLeafNode.Y, firstAfterPaging.Y, "Paged leaf positions should remain stable on Y.");
+            TestHarness.AssertEqual(firstLeafNode.Z, firstAfterPaging.Z, "Paged leaf positions should remain stable on Z.");
+
+            vm.GoBackCommand.Execute(null);
+            TestHarness.AssertEqual(0, vm.VisibleNodes.Count, "Back from a sub-category leaf should hide its nodes.");
+            TestHarness.AssertEqual(2, vm.VisibleSubClusterSpheres.Count,
+                "Back from a sub-category leaf should restore all sibling sub-category spheres.");
+            vm.GoBackCommand.Execute(null);
+            TestHarness.Assert(vm.ShowPrimarySpheres && vm.ShowClusterArms,
+                "Back from a category should restore root category shells and axial arms.");
+            TestHarness.AssertEqual(0, vm.VisibleSubClusterSpheres.Count,
+                "Back at the root should remove all sub-category spheres.");
+            TestHarness.Assert(!vm.CanGoBack, "Back should disable again at the root.");
+
+            vm.SelectedClusterFocus = vm.AvailableClusterFocus.Single(option => option.Key == "Sentence:untrusted");
+            WaitUntil(() => vm.ScopeLoadedNodeCount == 1, "A leaf category without sub-clusters should load its nodes directly.");
+            VisualizerNodeDto directLeaf = vm.VisibleNodes.Single();
+            TestHarness.Assert(!vm.ShowPrimarySpheres && vm.VisibleSubClusterSpheres.Count == 0,
+                "A leaf category should hide every shell while its nodes are shown.");
+            TestHarness.Assert(Math.Sqrt(
+                    Math.Pow(directLeaf.X - sentenceBucket.CenterX, 2) +
+                    Math.Pow(directLeaf.Y - sentenceBucket.CenterY, 2) +
+                    Math.Pow(directLeaf.Z - sentenceBucket.CenterZ, 2)) < 12.0,
+                "Direct leaf nodes should expand around the category centre.");
+
+            int beforeModeFrame = vm.FrameAllRequestId;
+            vm.ViewMode = vm.AvailableViewModes.Single(mode => mode.StartsWith("Mode 2", StringComparison.Ordinal));
+            TestHarness.Assert(vm.SelectedClusterFocus.IsOverview, "Changing view mode should clear the drill-down stack.");
+            TestHarness.Assert(vm.FrameAllRequestId > beforeModeFrame, "Changing view mode should frame the new mode's full scene.");
+            TestHarness.Assert(!vm.IsHierarchyScene && !vm.ShowSceneClusterSpheres,
+                "Tensor mode must not render stale hierarchy spheres.");
+            TestHarness.Assert(!vm.ShowPrimarySpheres && !vm.ShowClusterArms,
+                "Tensor mode must not render root shells or arms.");
         }
 
         private static void SphereFirstStaleScopeCancellationTest()

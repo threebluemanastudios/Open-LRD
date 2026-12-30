@@ -36,6 +36,12 @@ namespace OPEN_LRD.Desktop.Views.Controls
             DependencyProperty.Register(nameof(LayoutSource), typeof(VisualizerLayoutDto), typeof(Graph3DControl),
                 new PropertyMetadata(null, OnLayoutOverlayChanged));
 
+        /// <summary>Identifies the hierarchy primary-category source dependency property.</summary>
+        public static readonly DependencyProperty PrimaryBucketsSourceProperty =
+            DependencyProperty.Register(nameof(PrimaryBucketsSource),
+                typeof(IEnumerable<VisualizerLayoutBucketDto>), typeof(Graph3DControl),
+                new PropertyMetadata(null, OnLayoutOverlayChanged));
+
         /// <summary>Identifies the persisted sub-cluster sphere overlay dependency property.</summary>
         public static readonly DependencyProperty SubClusterSpheresSourceProperty =
             DependencyProperty.Register(nameof(SubClusterSpheresSource), typeof(IEnumerable<VisualizerSubClusterSphereDto>),
@@ -65,6 +71,21 @@ namespace OPEN_LRD.Desktop.Views.Controls
         /// <summary>Identifies the ShowClusterSpheres dependency property (sphere-first solid spheres, S1).</summary>
         public static readonly DependencyProperty ShowClusterSpheresProperty =
             DependencyProperty.Register(nameof(ShowClusterSpheres), typeof(bool), typeof(Graph3DControl),
+                new PropertyMetadata(true, OnLayoutOverlayChanged));
+
+        /// <summary>Identifies the HierarchyScene dependency property (sphere-first drill-down presentation).</summary>
+        public static readonly DependencyProperty HierarchySceneProperty =
+            DependencyProperty.Register(nameof(HierarchyScene), typeof(bool), typeof(Graph3DControl),
+                new PropertyMetadata(false, OnLayoutOverlayChanged));
+
+        /// <summary>Identifies the ShowPrimarySpheres dependency property for the root hierarchy level.</summary>
+        public static readonly DependencyProperty ShowPrimarySpheresProperty =
+            DependencyProperty.Register(nameof(ShowPrimarySpheres), typeof(bool), typeof(Graph3DControl),
+                new PropertyMetadata(true, OnLayoutOverlayChanged));
+
+        /// <summary>Identifies the ShowClusterArms dependency property (root axial arms to the centre anchor).</summary>
+        public static readonly DependencyProperty ShowClusterArmsProperty =
+            DependencyProperty.Register(nameof(ShowClusterArms), typeof(bool), typeof(Graph3DControl),
                 new PropertyMetadata(true, OnLayoutOverlayChanged));
 
         /// <summary>Identifies the ShowSphereLabels dependency property (floating sphere labels, S1/S2).</summary>
@@ -227,6 +248,13 @@ namespace OPEN_LRD.Desktop.Views.Controls
             set => SetValue(LayoutSourceProperty, value);
         }
 
+        /// <summary>Gets or sets the populated primary category buckets rendered at the hierarchy root.</summary>
+        public IEnumerable<VisualizerLayoutBucketDto>? PrimaryBucketsSource
+        {
+            get => (IEnumerable<VisualizerLayoutBucketDto>?)GetValue(PrimaryBucketsSourceProperty);
+            set => SetValue(PrimaryBucketsSourceProperty, value);
+        }
+
         /// <summary>Gets or sets the persisted sub-cluster spheres shown with the layout overlay.</summary>
         public IEnumerable<VisualizerSubClusterSphereDto>? SubClusterSpheresSource
         {
@@ -267,6 +295,27 @@ namespace OPEN_LRD.Desktop.Views.Controls
         {
             get => (bool)GetValue(ShowClusterSpheresProperty);
             set => SetValue(ShowClusterSpheresProperty, value);
+        }
+
+        /// <summary>Gets or sets whether the control renders the hierarchical sphere-first scene.</summary>
+        public bool HierarchyScene
+        {
+            get => (bool)GetValue(HierarchySceneProperty);
+            set => SetValue(HierarchySceneProperty, value);
+        }
+
+        /// <summary>Gets or sets whether the root primary category spheres are rendered.</summary>
+        public bool ShowPrimarySpheres
+        {
+            get => (bool)GetValue(ShowPrimarySpheresProperty);
+            set => SetValue(ShowPrimarySpheresProperty, value);
+        }
+
+        /// <summary>Gets or sets whether root axial arms join category spheres to the centre anchor.</summary>
+        public bool ShowClusterArms
+        {
+            get => (bool)GetValue(ShowClusterArmsProperty);
+            set => SetValue(ShowClusterArmsProperty, value);
         }
 
         /// <summary>Gets or sets whether floating primary/sub-cluster sphere labels are drawn (S1).</summary>
@@ -871,6 +920,93 @@ namespace OPEN_LRD.Desktop.Views.Controls
             labelOverlay.InvalidateVisual();
         }
 
+        /// <summary>
+        /// Renders exactly one drill-down level: root category shells plus axial arms, or the
+        /// focused category's child spheres, or leaf nodes (handled by scene geometry only).
+        /// Expanded shells and parent arms are never emitted into this level's overlay.
+        /// </summary>
+        private void RebuildHierarchyLayoutOverlay()
+        {
+            if (LayoutSource is null) return;
+            var anchor = new Vector3(
+                (float)LayoutSource.AnchorX,
+                (float)LayoutSource.AnchorY,
+                (float)LayoutSource.AnchorZ);
+
+            if (ShowPrimarySpheres)
+            {
+                var armMesh = new MeshGeometry3D();
+                foreach (IGrouping<bool?, VisualizerLayoutBucketDto> trustGroup in
+                         GetHierarchyPrimaryBuckets().GroupBy(bucket => bucket.IsTrusted))
+                {
+                    var sphereMesh = new MeshGeometry3D();
+                    foreach (VisualizerLayoutBucketDto bucket in trustGroup)
+                    {
+                        if (!IsValidLayoutSphere(bucket)) continue;
+                        var center = new Vector3(
+                            (float)bucket.CenterX,
+                            (float)bucket.CenterY,
+                            (float)bucket.CenterZ);
+                        float radius = (float)bucket.Radius;
+                        AppendSolidSphere(sphereMesh, center, radius);
+                        if (ShowClusterArms) AppendBeam(armMesh, anchor, center, 0.035f);
+                        activePrimarySphereCount++;
+                    }
+
+                    Color color = trustGroup.Key switch
+                    {
+                        true => Color.FromRgb(74, 222, 128),
+                        false => Color.FromRgb(251, 191, 36),
+                        _ => Color.FromRgb(148, 163, 184)
+                    };
+                    AddFrozenMeshBatch(layoutOverlayGroup, sphereMesh, color);
+                }
+
+                if (ShowClusterArms)
+                {
+                    AddFrozenMeshBatch(layoutOverlayGroup, armMesh, Color.FromRgb(96, 165, 250), emissive: true);
+                    var anchorMesh = new MeshGeometry3D();
+                    AppendCube(anchorMesh, anchor, 0.3f);
+                    AddFrozenMeshBatch(layoutOverlayGroup, anchorMesh, Color.FromRgb(250, 250, 250), emissive: true);
+                }
+            }
+
+            Color[] palette =
+            {
+                Color.FromRgb(56, 189, 248),
+                Color.FromRgb(192, 132, 252),
+                Color.FromRgb(251, 191, 36),
+                Color.FromRgb(74, 222, 128),
+                Color.FromRgb(251, 113, 133),
+                Color.FromRgb(45, 212, 191)
+            };
+            foreach (IGrouping<int, VisualizerSubClusterSphereDto> paletteGroup in
+                     GetRenderableSubClusterSpheres()
+                     .Where(sphere => sphere.PaletteIndex >= 0 && sphere.PaletteIndex < palette.Length)
+                     .GroupBy(sphere => sphere.PaletteIndex)
+                     .OrderBy(group => group.Key))
+            {
+                var mesh = new MeshGeometry3D();
+                foreach (VisualizerSubClusterSphereDto sphere in paletteGroup)
+                {
+                    if (!double.IsFinite(sphere.Radius) || sphere.Radius <= 0.0 ||
+                        !double.IsFinite(sphere.CenterX) || !double.IsFinite(sphere.CenterY) ||
+                        !double.IsFinite(sphere.CenterZ))
+                    {
+                        continue;
+                    }
+                    AppendSolidSphere(
+                        mesh,
+                        new Vector3((float)sphere.CenterX, (float)sphere.CenterY, (float)sphere.CenterZ),
+                        (float)sphere.Radius,
+                        segments: 12,
+                        rings: 8);
+                    activeSubClusterSphereCount++;
+                }
+                AddFrozenMeshBatch(layoutOverlayGroup, mesh, palette[paletteGroup.Key]);
+            }
+        }
+
         private void RebuildLayoutOverlay()
         {
             layoutOverlayGroup.Children.Clear();
@@ -881,6 +1017,11 @@ namespace OPEN_LRD.Desktop.Views.Controls
             activeMacroLandmarkCount = 0;
             bool showSpheres = ShowClusterSpheres;
             bool showOverlay = ShowLayoutOverlay;
+            if (HierarchyScene && LayoutSource is not null)
+            {
+                RebuildHierarchyLayoutOverlay();
+                return;
+            }
             if ((!showSpheres && !showOverlay) || LayoutSource is null) return;
 
             var anchor = new Vector3(
@@ -1271,7 +1412,34 @@ namespace OPEN_LRD.Desktop.Views.Controls
                 Include(new Vector3((float)n.X, (float)n.Y, (float)n.Z), 0f);
             }
 
-            if (ShowLayoutOverlay || ShowClusterSpheres)
+            if (HierarchyScene)
+            {
+                if (ShowPrimarySpheres && LayoutSource is not null)
+                {
+                    foreach (VisualizerLayoutBucketDto bucket in GetHierarchyPrimaryBuckets())
+                    {
+                        if (!IsValidLayoutSphere(bucket)) continue;
+                        Include(
+                            new Vector3((float)bucket.CenterX, (float)bucket.CenterY, (float)bucket.CenterZ),
+                            (float)bucket.Radius);
+                    }
+                }
+
+                foreach (VisualizerSubClusterSphereDto sphere in GetRenderableSubClusterSpheres())
+                {
+                    if (!double.IsFinite(sphere.Radius) || sphere.Radius <= 0.0 ||
+                        !double.IsFinite(sphere.CenterX) || !double.IsFinite(sphere.CenterY) ||
+                        !double.IsFinite(sphere.CenterZ))
+                    {
+                        continue;
+                    }
+
+                    Include(
+                        new Vector3((float)sphere.CenterX, (float)sphere.CenterY, (float)sphere.CenterZ),
+                        (float)sphere.Radius);
+                }
+            }
+            else if (ShowLayoutOverlay || ShowClusterSpheres)
             {
                 var activeBucketKeys = currentNodes
                     .Where(node => !string.IsNullOrWhiteSpace(node.LayoutBucketKey))
@@ -1494,7 +1662,8 @@ namespace OPEN_LRD.Desktop.Views.Controls
         private string? FindClosestHitLayoutBucket(Point screenPt, out float closestHit)
         {
             closestHit = float.MaxValue;
-            if ((!ShowLayoutOverlay && !ShowClusterSpheres) || LayoutSource is null ||
+            if ((HierarchyScene && !ShowPrimarySpheres) ||
+                (!ShowLayoutOverlay && !ShowClusterSpheres) || LayoutSource is null ||
                 !TryBuildPickRay(screenPt, out Vector3 rayOrigin, out Vector3 rayDir))
             {
                 return null;
@@ -1502,7 +1671,10 @@ namespace OPEN_LRD.Desktop.Views.Controls
 
             float scale = (float)Math.Clamp(MeshScale, 0.1, 5.0);
             string? closestBucketKey = null;
-            foreach (VisualizerLayoutBucketDto bucket in LayoutSource.Buckets)
+            IEnumerable<VisualizerLayoutBucketDto> buckets = HierarchyScene
+                ? GetHierarchyPrimaryBuckets()
+                : LayoutSource.Buckets;
+            foreach (VisualizerLayoutBucketDto bucket in buckets)
             {
                 if (!double.IsFinite(bucket.Radius) || bucket.Radius <= 0.0 ||
                     !double.IsFinite(bucket.CenterX) || !double.IsFinite(bucket.CenterY) ||
@@ -1559,6 +1731,10 @@ namespace OPEN_LRD.Desktop.Views.Controls
             return closestFocusKey;
         }
 
+        private IEnumerable<VisualizerLayoutBucketDto> GetHierarchyPrimaryBuckets() =>
+            PrimaryBucketsSource ?? (IEnumerable<VisualizerLayoutBucketDto>?)LayoutSource?.Buckets
+            ?? Array.Empty<VisualizerLayoutBucketDto>();
+
         private IEnumerable<VisualizerSubClusterSphereDto> GetRenderableSubClusterSpheres()
         {
             if (SubClusterSpheresSource is null || LayoutSource is null)
@@ -1566,7 +1742,9 @@ namespace OPEN_LRD.Desktop.Views.Controls
                 return Array.Empty<VisualizerSubClusterSphereDto>();
             }
 
-            int primarySphereCount = LayoutSource.Buckets.Count(IsValidLayoutSphere);
+            int primarySphereCount = HierarchyScene
+                ? (ShowPrimarySpheres ? GetHierarchyPrimaryBuckets().Count(IsValidLayoutSphere) : 0)
+                : LayoutSource.Buckets.Count(IsValidLayoutSphere);
             int remainingSphereCount = Math.Max(0, MaximumClusterSpheres - primarySphereCount);
             return SubClusterSpheresSource.Take(remainingSphereCount);
         }
@@ -1874,6 +2052,7 @@ namespace OPEN_LRD.Desktop.Views.Controls
                 owner.lastRenderedSubClusterLabelCount = 0;
                 bool hasMacroHubs = owner.ShowSphereLabels &&
                                     (owner.ShowLayoutOverlay || owner.ShowClusterSpheres) &&
+                                    (!owner.HierarchyScene || owner.ShowPrimarySpheres) &&
                                     (owner.MacroHubBadgesSource?.Any() ?? false);
                 bool hasSubClusterLabels = owner.ShowSphereLabels &&
                                            (owner.ShowLayoutOverlay || owner.ShowClusterSpheres) &&
@@ -1996,6 +2175,7 @@ namespace OPEN_LRD.Desktop.Views.Controls
             private int DrawMacroHubBadges(DrawingContext dc, double dpi, List<Rect> placed)
             {
                 if (!owner.ShowSphereLabels ||
+                    (owner.HierarchyScene && !owner.ShowPrimarySpheres) ||
                     (!owner.ShowLayoutOverlay && !owner.ShowClusterSpheres) ||
                     owner.MacroHubBadgesSource is null) return 0;
 

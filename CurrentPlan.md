@@ -80,6 +80,7 @@ dotnet run --project OPEN-LRD.SmokeTests/OPEN-LRD.SmokeTests.csproj
 - Pass 53 (2026-12-05, `CurrentPlan_2.md` Behavior correction Phase 1): **554 passed, 0 failed** on the default smoke suite; `--scale-gate` not re-run. Added Phi chat framing (with ChatML fallback), the explicit Chat/Code direct-prompt templates, `StopSequenceMatcher`, code-mode stop sequences/defaults, and Desktop template/stop controls. Solution build: 0 warnings, 0 errors; Desktop tests compile-checked on WSL.
 - `OPEN-LRD.csproj` builds with `-p:EnableWindowsTargeting=true` on WSL.
 - 2026-12-17 (live-reasoning follow-ups and medium-queue remediation): default smoke **678 passed, 0 failed**; `--scale-gate` **680 passed, 0 failed**; Desktop.Tests **107 passed, 0 failed**; `OPEN-LRD.ModelFormats.Tests` **40 passed**; `tools/ModelInspector.Tests` **25 passed**; `tools/HardInspector.Tests` **16 passed**. Debug and Release solution builds: 0 warnings, 0 errors.
+- 2026-12-27 (Visualizer Mode 0 drill-down hierarchy): Desktop.Tests **109 passed, 0 failed**; Debug and Release solution builds: 0 warnings, 0 errors. `--scale-gate` and smoke were not rerun because no core or smoke-test sources changed.
 
 ## Summary
 
@@ -1915,6 +1916,21 @@ Source: `AdditionalTools.md` Sections 25-32. Status: done (Pass 57).
 
 Limits: 32 entries/run, 1,000 characters/entry, 4,000-character snapshot, 32 `Stage` calls/run, 8 calls/turn. Missing store, disabled toggle, or absent allowlist entry fails closed. No dictionary, graph, trust, store, or session persistence side effects.
 
+
+## Visualizer Mode 0 drill-down hierarchy (2026-12-27)
+
+The Mode 0 sphere-first visualizer now renders exactly one hierarchy level at a time instead of leaving ancestor shells active:
+
+- **Root level:** only populated primary category shells, their floating labels, the centre anchor, and axial arms to the centre. Sub-category shells, nodes, aggregate inter-category beams, and landmark halos are hidden. Empty layout buckets are omitted.
+- **Category level:** selecting a category shell removes every root shell and axial arm. A category with persisted sub-clusters shows only its direct sub-category shells, packed deterministically inside the selected category volume around its centre; a leaf category shows its nodes instead.
+- **Sub-category leaf level:** selecting a sub-category removes its shell and every same-level sibling, frames the selected sphere's centre, and maps leaf nodes and links into deterministic local coordinates around that centre. The leaf volume expands from its total node count/link count as needed, and nodes loaded by later pages keep stable positions. Persisted parent-bucket node coordinates are no longer rendered directly in a focused leaf.
+- **Navigation:** a toolbar `Back` button, the panel button, and Backspace pop one hierarchy level; `Reset View` remains separate and reframes the current level. Direct focus-list jumps build the parent path, and changing view mode clears the drill-down and frames the new mode's scene.
+- **Mode isolation:** hierarchy presentation and cluster shells are gated to sphere-first Standard/Semantic views. Modes 2-4 hide hierarchy shells and arms and frame only their own content.
+- **Rendering/picking:** `Graph3DControl` consumes explicit `HierarchyScene`, `ShowPrimarySpheres`, `ShowClusterArms`, and `PrimaryBucketsSource` inputs. Expanded shells are not emitted into the overlay and not included in raycasts; framing bounds are computed from the current level only.
+
+Changed files: `OPEN-LRD.Desktop/ViewModels/Visualizer/VisualizerViewModel.cs`, `OPEN-LRD.Desktop/Views/Controls/Graph3DControl.cs`, `OPEN-LRD.Desktop/Views/VisualizerWindow.xaml`, `OPEN-LRD.Desktop/Tests/VisualizerViewModelTests.cs`, and `OPEN-LRD.Desktop/Tests/WindowLifecycleTests.cs`.
+
+Verification: Desktop.Tests **109 passed, 0 failed**, including a new view-model drill-down test (level contents, hidden shells/arms, Back stack, local node containment, stable paging, mode reset) and a new STA control test (one-level rendering, centred framing, sub-category picking, and direct leaf-node picking without an active shell). Debug and Release solution builds: 0 warnings, 0 errors.
 
 ## Completed milestones moved from `CurrentPlan_2.md` (2026-12-17)
 

@@ -27,6 +27,7 @@ namespace OPEN_LRD.Desktop.Tests
         {
             TestHarness.Run("WPF Windows render macro hub badges and inter-cluster beams, pick spheres, and animate focus on STA thread", StaWindowAnd3DSceneVerificationTest);
             TestHarness.Run("Graph lattice viewer window renders snapshot sprites and picks nodes on STA thread", StaGraphLatticeViewerWindowTest);
+            TestHarness.Run("WPF hierarchy scene shows one level, frames its centre, and picks sub-categories and leaf nodes", StaHierarchySceneRenderingAndPickingTest);
         }
 
         private static void StaGraphLatticeViewerWindowTest()
@@ -355,6 +356,117 @@ namespace OPEN_LRD.Desktop.Tests
             TestHarness.Assert(enabledOverlayBatchCount > 0, "Opting in should build virtual spoke and sphere wireframe batches.");
             TestHarness.Assert(Graph3DControl.GetRelationColor("Synonym") != Graph3DControl.GetRelationColor("Antonym"),
                 "Distinct relation types should use distinct link colors.");
+        }
+
+        private static void StaHierarchySceneRenderingAndPickingTest()
+        {
+            Exception? caught = null;
+            int rootPrimaryCount = 0;
+            int rootSubClusterCount = 0;
+            bool categoryPrimaryHidden = false;
+            bool categorySubClusterFocused = false;
+            bool categoryCentered = false;
+            int categorySubClusterCount = 0;
+            bool leafNodePicked = false;
+            bool leafShellIgnored = false;
+
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    if (Application.Current is null)
+                    {
+                        _ = new App();
+                    }
+
+                    const string focusKey = "subcluster:Word:trusted:cluster-a";
+                    var host = new Graph3DControl
+                    {
+                        Width = 900,
+                        Height = 650,
+                        HierarchyScene = true,
+                        ShowClusterSpheres = true,
+                        ShowPrimarySpheres = true,
+                        ShowClusterArms = true,
+                        ShowSphereLabels = true,
+                        ShowLabels = true
+                    };
+                    host.LayoutSource = new VisualizerLayoutDto(
+                        new[] { new VisualizerLayoutBucketDto("Word:trusted", "Word", true, 20.0, 0.0, 0.0, 6.0) },
+                        0.0, 0.0, 0.0);
+                    var window = new Window { Content = host, Width = 900, Height = 650 };
+                    window.Show();
+                    PumpDispatcher();
+                    host.FrameAll();
+                    host.AdvanceCameraTransitionForTest(1.0);
+                    rootPrimaryCount = host.ActivePrimarySphereCount;
+                    rootSubClusterCount = host.ActiveSubClusterSphereCount;
+
+                    string? pickedFocusKey = null;
+                    host.FocusClusterCommand = new RelayCommand<string>(key => pickedFocusKey = key, _ => true);
+                    host.ShowPrimarySpheres = false;
+                    host.ShowClusterArms = false;
+                    host.SubClusterSpheresSource = new[]
+                    {
+                        new VisualizerSubClusterSphereDto(
+                            focusKey, "Word:trusted", "cluster-a", 2, 20.0, 0.0, 0.0, 2.0, 0)
+                    };
+                    PumpDispatcher();
+                    host.FrameAll();
+                    host.AdvanceCameraTransitionForTest(1.0);
+                    categoryPrimaryHidden = host.ActivePrimarySphereCount == 0;
+                    categorySubClusterCount = host.ActiveSubClusterSphereCount;
+                    if (host.TryProjectSubClusterSphereForTest(focusKey, out Point subScreenPoint))
+                    {
+                        categoryCentered = Math.Abs(subScreenPoint.X - host.ActualWidth * 0.5) < 2.0 &&
+                                           Math.Abs(subScreenPoint.Y - host.ActualHeight * 0.5) < 2.0;
+                        host.PerformPickForTest(subScreenPoint);
+                        categorySubClusterFocused = pickedFocusKey == focusKey;
+                    }
+
+                    Guid nodeId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+                    Guid? pickedNodeId = null;
+                    host.SelectNodeCommand = new RelayCommand<VisualizerNodeDto>(node => pickedNodeId = node?.Id);
+                    host.SubClusterSpheresSource = Array.Empty<VisualizerSubClusterSphereDto>();
+                    host.NodesSource = new[]
+                    {
+                        new VisualizerNodeDto(
+                            nodeId, "leaf-node", "Word", 20.0, 0.0, 0.0, 1.0, 0.8,
+                            80, 120, 180, Guid.NewGuid(), true, "None", 0.8,
+                            "Hierarchy leaf", LayoutBucketKey: "Word:trusted", ClusterKey: "cluster-a")
+                    };
+                    PumpDispatcher();
+                    host.FrameAll();
+                    host.AdvanceCameraTransitionForTest(1.0);
+                    pickedFocusKey = null;
+                    host.PerformPickForTest(new Point(host.ActualWidth * 0.5, host.ActualHeight * 0.5));
+                    leafNodePicked = pickedNodeId == nodeId;
+                    leafShellIgnored = pickedFocusKey is null;
+
+                    window.Close();
+                    PumpDispatcher();
+                }
+                catch (Exception ex)
+                {
+                    caught = ex;
+                }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            thread.Join();
+
+            if (caught is not null)
+            {
+                throw new InvalidOperationException($"STA hierarchy scene verification threw: {caught.Message}", caught);
+            }
+            TestHarness.AssertEqual(1, rootPrimaryCount, "Root level should render exactly one primary category shell.");
+            TestHarness.AssertEqual(0, rootSubClusterCount, "Root level should not render sub-category shells.");
+            TestHarness.Assert(categoryPrimaryHidden, "Category level should hide every primary category shell.");
+            TestHarness.AssertEqual(1, categorySubClusterCount, "Category level should render only the selected category's child spheres.");
+            TestHarness.Assert(categoryCentered, "Framing a category level should centre the selected content.");
+            TestHarness.Assert(categorySubClusterFocused, "Picking a visible sub-category sphere should focus that sphere's key.");
+            TestHarness.Assert(leafNodePicked, "A leaf node inside the former sub-category sphere should be directly pickable.");
+            TestHarness.Assert(leafShellIgnored, "An expanded category shell must not remain pickable in leaf mode.");
         }
 
         private static double Distance(Point3D left, Point3D right)

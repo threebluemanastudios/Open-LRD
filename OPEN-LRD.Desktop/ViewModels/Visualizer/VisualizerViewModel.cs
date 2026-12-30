@@ -245,6 +245,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         // focused leaf, plus neighbors appended by explicit per-hop reveal.
         private readonly List<VisualizerNodeDto> scopedNodes = new();
         private readonly Dictionary<Guid, VisualizerNodeDto> scopedNodeById = new();
+        private readonly Dictionary<Guid, VisualizerNodeDto> scopedDisplayNodeById = new();
         private readonly List<VisualizerLinkDto> scopedLinks = new();
         private readonly HashSet<(Guid AssertionId, Guid SourceId, Guid TargetId)> scopedLinkKeys = new();
         private readonly List<VisualizerNodeDto> scopedNeighborNodes = new();
@@ -371,6 +372,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             new VisualizerClusterFocusOption("__overview__", 0, isOverview: true)
         };
 
+        /// <summary>Gets populated primary category buckets rendered at the hierarchy root.</summary>
+        public ObservableCollection<VisualizerLayoutBucketDto> VisiblePrimaryBuckets { get; } = new();
+
         /// <summary>Gets bounded, deterministic sphere geometry for persisted sub-clusters in the current focus scope.</summary>
         public ObservableCollection<VisualizerSubClusterSphereDto> VisibleSubClusterSpheres { get; } = new();
 
@@ -391,16 +395,18 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             {
                 if (value is null || !SetProperty(ref selectedClusterFocus, value)) return;
                 ResetInspectedCrossClusterReveal();
-                OnPropertyChanged(nameof(IsClusterFocused));
-                OnPropertyChanged(nameof(IsSphereFirstOverview));
-                OnPropertyChanged(nameof(FocusedSphereKey));
+                NotifyHierarchyPresentationChanged();
                 BeginScopeLoad();
                 RebuildVisibleSubClusterSpheres();
                 RebuildMacroOverview();
                 ApplyFilters();
-                FrameAllRequestId++;
+                // Sphere-first leaves frame after their scoped nodes arrive; parent levels
+                // already have all sphere geometry and frame immediately.
+                bool deferFrameUntilScope = IsSphereFirstView && IsClusterLeafLevel;
+                if (!deferFrameUntilScope) FrameAllRequestId++;
                 UpdateClusterFocusStatus();
                 ReturnToOverviewCommand?.RaiseCanExecuteChanged();
+                GoBackCommand?.RaiseCanExecuteChanged();
             }
         }
 
@@ -439,8 +445,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             set
             {
                 if (!SetProperty(ref showClusterSpheres, value)) return;
-                OnPropertyChanged(nameof(IsSphereFirstOverview));
-                OnPropertyChanged(nameof(FocusedSphereKey));
+                NotifyHierarchyPresentationChanged();
                 if (!value)
                 {
                     CancelScopeLoad();
@@ -452,6 +457,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 }
                 RebuildVisibleSubClusterSpheres();
                 ApplyFilters();
+                FrameAllRequestId++;
                 LoadMoreLeafCommand?.RaiseCanExecuteChanged();
             }
         }
@@ -508,6 +514,24 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         /// <summary>Gets whether nodes/links are hidden behind spheres (overview or a primary sphere with sub-clusters).</summary>
         public bool IsSphereFirstOverview =>
             IsSphereFirstView && (SelectedClusterFocus.IsOverview || IsPrimaryWithSubClustersFocused);
+
+        /// <summary>Gets whether the 3D control should render the hierarchical sphere-first scene.</summary>
+        public bool IsHierarchyScene => IsSphereFirstView;
+
+        /// <summary>Gets whether cluster spheres are active in the current view mode.</summary>
+        public bool ShowSceneClusterSpheres => ShowClusterSpheres && IsSphereFirstView;
+
+        /// <summary>Gets whether the root primary category shells are the current hierarchy level.</summary>
+        public bool ShowPrimarySpheres => IsSphereFirstView && !IsClusterFocused;
+
+        /// <summary>Gets whether axial arms joining the root categories to the centre anchor are shown.</summary>
+        public bool ShowClusterArms => ShowPrimarySpheres;
+
+        /// <summary>Gets whether sphere-first cluster focus is at a leaf whose nodes are (or will be) shown.</summary>
+        public bool IsClusterLeafLevel => IsClusterFocused && (SelectedClusterFocus.IsSubCluster || !HasSubClusters(SelectedClusterFocus.Key));
+
+        /// <summary>Gets whether a Back action returns to a previous cluster hierarchy level.</summary>
+        public bool CanGoBack => IsClusterFocused;
 
         /// <summary>Gets the focused sphere key for the 3D control (bucket key or sub-cluster focus key), or null at overview.</summary>
         public string? FocusedSphereKey =>
@@ -654,8 +678,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             {
                 if (SetProperty(ref viewMode, value))
                 {
-                    OnPropertyChanged(nameof(IsSphereFirstOverview));
-                    OnPropertyChanged(nameof(FocusedSphereKey));
+                    ResetClusterFocusForModeChange();
+                    NotifyHierarchyPresentationChanged();
                     OnPropertyChanged(nameof(IsLiveViewMode));
                     OnPropertyChanged(nameof(Layout));
                     BeginScopeLoad();
@@ -676,6 +700,8 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                     OnPropertyChanged(nameof(IsClusterNavigationAvailable));
                     OnPropertyChanged(nameof(IsSimilarityProjectionView));
                     ReturnToOverviewCommand?.RaiseCanExecuteChanged();
+                    GoBackCommand?.RaiseCanExecuteChanged();
+                    FrameAllRequestId++;
                     ProjectLayerHubsCommand?.RaiseCanExecuteChanged();
                     ProjectTokenSimilaritiesCommand?.RaiseCanExecuteChanged();
                     ProjectClusterSimilaritiesCommand?.RaiseCanExecuteChanged();
@@ -1102,6 +1128,9 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
 
         /// <summary>Gets the command to return to the overview across all loaded layout buckets.</summary>
         public RelayCommand ReturnToOverviewCommand { get; }
+
+        /// <summary>Gets the command to navigate back one cluster hierarchy level.</summary>
+        public RelayCommand GoBackCommand { get; }
 
         /// <summary>Gets the command to reveal the next cross-cluster neighbor hop (snapshot or on-demand scoped fetch).</summary>
         public AsyncRelayCommand RevealNextCrossClusterHopCommand { get; }
@@ -1666,6 +1695,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             Inspector.PropertyChanged += inspectorPropertyChangedHandler;
             ResetFiltersCommand = new RelayCommand(ResetFilters);
             ReturnToOverviewCommand = new RelayCommand(ReturnToOverview, () => IsClusterFocused);
+            GoBackCommand = new RelayCommand(NavigateBack, () => CanGoBack);
             RevealNextCrossClusterHopCommand = new AsyncRelayCommand(
                 RevealNextCrossClusterHopAsync,
                 CanRevealNextCrossClusterHop);
@@ -2021,6 +2051,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             EnsureInspectedCrossClusterRevealState(
                 focusedBucketKey, focusedSubClusterKey, inspectedFocusNodeId);
             HashSet<Guid> crossClusterNeighborIds = GetVisibleInspectedCrossClusterNeighborIds();
+            bool useLeafDisplayCoordinates = IsSphereFirstView && IsClusterLeafLevel;
             int revealedClusterNodes = 0;
             int revealCap = EffectiveRevealCap;
 
@@ -2070,7 +2101,11 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                     continue;
                 }
 
-                VisibleNodes.Add(node);
+                VisualizerNodeDto renderedNode = useLeafDisplayCoordinates &&
+                                                   scopedDisplayNodeById.TryGetValue(node.Id, out VisualizerNodeDto? projectedNode)
+                    ? projectedNode
+                    : node;
+                VisibleNodes.Add(renderedNode);
                 visibleIds.Add(node.Id);
                 if (isFocusedClusterMember) revealedClusterNodes++;
             }
@@ -2217,10 +2252,11 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             selectedClusterFocus = AvailableClusterFocus.FirstOrDefault(option =>
                 !option.IsOverview && string.Equals(option.Key, selectedKey, StringComparison.Ordinal)) ?? overview;
             OnPropertyChanged(nameof(SelectedClusterFocus));
-            OnPropertyChanged(nameof(IsClusterFocused));
+            NotifyHierarchyPresentationChanged();
             RebuildVisibleSubClusterSpheres();
             RebuildMacroOverview();
             ReturnToOverviewCommand?.RaiseCanExecuteChanged();
+            GoBackCommand?.RaiseCanExecuteChanged();
             FocusClusterCommand?.RaiseCanExecuteChanged();
         }
 
@@ -2716,6 +2752,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         {
             scopedNodes.Clear();
             scopedNodeById.Clear();
+            scopedDisplayNodeById.Clear();
             scopedLinks.Clear();
             scopedLinkKeys.Clear();
             scopedNeighborNodes.Clear();
@@ -2773,6 +2810,7 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             {
                 scopedNodes.Clear();
                 scopedNodeById.Clear();
+                scopedDisplayNodeById.Clear();
                 scopedLinks.Clear();
                 scopedLinkKeys.Clear();
                 scopedNeighborNodes.Clear();
@@ -2802,12 +2840,106 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             scopeTotalLinkCount = scope.TotalLinkCount;
             IsScopeTruncated = scope.IsTruncated;
             scopeLoaded = true;
+            if (IsSphereFirstView && IsClusterLeafLevel)
+            {
+                ProjectScopedNodesForLeafDisplay();
+            }
             ScopeStatusText = $"Showing {scopeLoadedNodeCount:N0} of {scope.TotalNodeCount:N0} nodes" +
                               (scope.IsTruncated ? " (leaf ceiling reached; load more for the remainder)" : string.Empty);
             OnPropertyChanged(nameof(ScopeLoadedNodeCount));
             OnPropertyChanged(nameof(ScopeTotalNodeCount));
             LoadMoreLeafCommand?.RaiseCanExecuteChanged();
             ApplyFilters();
+            if (!append && IsSphereFirstView && IsClusterLeafLevel)
+            {
+                FrameAllRequestId++;
+            }
+        }
+
+        /// <summary>
+        /// Maps newly loaded scoped nodes into deterministic local coordinates around the
+        /// selected sphere centre. Positions depend only on the leaf key, stable node id,
+        /// and the leaf's total extent, so paging never moves already-visible nodes.
+        /// </summary>
+        private void ProjectScopedNodesForLeafDisplay()
+        {
+            if (!TryGetLeafDisplayFrame(out double centerX, out double centerY, out double centerZ, out double radius))
+            {
+                return;
+            }
+
+            string focusKey = SelectedClusterFocus.Key;
+            double fillRadius = radius * 0.82;
+            foreach (VisualizerNodeDto node in scopedNodes)
+            {
+                if (scopedDisplayNodeById.ContainsKey(node.Id)) continue;
+                (double u1, double u2, double u3) = StableUnitSample(focusKey, node.Id);
+                double radial = Math.Cbrt(u1);
+                double yUnit = 2.0 * u2 - 1.0;
+                double ring = Math.Sqrt(Math.Max(0.0, 1.0 - yUnit * yUnit));
+                double angle = Math.Tau * u3;
+                double distance = radial * fillRadius;
+                scopedDisplayNodeById[node.Id] = node with
+                {
+                    X = centerX + Math.Cos(angle) * ring * distance,
+                    Y = centerY + yUnit * distance,
+                    Z = centerZ + Math.Sin(angle) * ring * distance
+                };
+            }
+        }
+
+        private bool TryGetLeafDisplayFrame(
+            out double centerX,
+            out double centerY,
+            out double centerZ,
+            out double radius)
+        {
+            centerX = 0.0;
+            centerY = 0.0;
+            centerZ = 0.0;
+            radius = 6.0;
+            if (Layout is null || SelectedClusterFocus.IsOverview) return false;
+
+            double baseRadius;
+            if (SelectedClusterFocus.IsSubCluster)
+            {
+                VisualizerLayoutBucketDto? parent = Layout.Buckets.FirstOrDefault(bucket =>
+                    string.Equals(bucket.Key, SelectedClusterFocus.ParentBucketKey, StringComparison.Ordinal) &&
+                    IsFiniteLayoutBucket(bucket));
+                if (parent is null) return false;
+                VisualizerClusterFocusOption[] siblings = GetOrderedSubClusterOptions(parent.Key);
+                int index = Array.FindIndex(siblings, option =>
+                    string.Equals(option.Key, SelectedClusterFocus.Key, StringComparison.Ordinal));
+                if (index < 0 || siblings.Length == 0) return false;
+                (centerX, centerY, centerZ, baseRadius) = CalculateSubClusterMarker(parent, index, siblings.Length);
+            }
+            else
+            {
+                VisualizerLayoutBucketDto? bucket = Layout.Buckets.FirstOrDefault(candidate =>
+                    string.Equals(candidate.Key, SelectedClusterFocus.Key, StringComparison.Ordinal) &&
+                    IsFiniteLayoutBucket(candidate));
+                if (bucket is null) return false;
+                centerX = bucket.CenterX;
+                centerY = bucket.CenterY;
+                centerZ = bucket.CenterZ;
+                baseRadius = bucket.Radius;
+            }
+
+            int totalNodes = Math.Max(scopeTotalNodeCount, scopeLoadedNodeCount);
+            int totalLinks = Math.Max(0, scopeTotalLinkCount);
+            double capacityRadius = Math.Cbrt(Math.Max(1, totalNodes) * 12.0 + totalLinks * 3.0) * 2.05;
+            radius = Math.Max(baseRadius, capacityRadius);
+            return true;
+        }
+
+        private static (double U1, double U2, double U3) StableUnitSample(string focusKey, Guid nodeId)
+        {
+            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(focusKey + "|" + nodeId.ToString("N")));
+            uint first = (uint)(hash[0] | hash[1] << 8 | hash[2] << 16 | hash[3] << 24);
+            uint second = (uint)(hash[4] | hash[5] << 8 | hash[6] << 16 | hash[7] << 24);
+            uint third = (uint)(hash[8] | hash[9] << 8 | hash[10] << 16 | hash[11] << 24);
+            const double scale = 1.0 / 4294967296.0;
+            return ((first + 0.5) * scale, (second + 0.5) * scale, (third + 0.5) * scale);
         }
 
         private async Task LoadMoreLeafAsync(CancellationToken cancellationToken)
@@ -2828,15 +2960,50 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             totalSubClusterSphereCount = 0;
             OnPropertyChanged(nameof(SubClusterSphereStatus));
             if (Layout is null || ViewMode == TensorViewMode || SelectedClusterFocus.IsSubCluster) return;
+            if (!IsSphereFirstView)
+            {
+                RebuildLegacyVisibleSubClusterSpheres();
+                return;
+            }
+            if (SelectedClusterFocus.IsOverview || !HasSubClusters(SelectedClusterFocus.Key)) return;
 
-            int primarySphereCount = Layout.Buckets.Count(bucket =>
-                double.IsFinite(bucket.Radius) && bucket.Radius > 0.0 &&
-                double.IsFinite(bucket.CenterX) && double.IsFinite(bucket.CenterY) &&
-                double.IsFinite(bucket.CenterZ));
+            VisualizerLayoutBucketDto? bucket = Layout.Buckets.FirstOrDefault(candidate =>
+                string.Equals(candidate.Key, SelectedClusterFocus.Key, StringComparison.Ordinal) &&
+                IsFiniteLayoutBucket(candidate));
+            if (bucket is null) return;
+
+            // Only the focused category's children are displayed. They are distributed
+            // deterministically inside the selected category volume around its centre.
+            VisualizerClusterFocusOption[] candidates = GetOrderedSubClusterOptions(bucket.Key);
+            totalSubClusterSphereCount = candidates.Length;
+            int visibleCount = Math.Min(MaximumRenderedClusterSpheres, candidates.Length);
+            renderedSubClusterSphereCount = visibleCount;
+            OnPropertyChanged(nameof(SubClusterSphereStatus));
+
+            for (int index = 0; index < visibleCount; index++)
+            {
+                VisualizerClusterFocusOption cluster = candidates[index];
+                (double x, double y, double z, double radius) = CalculateSubClusterMarker(bucket, index, candidates.Length);
+                VisibleSubClusterSpheres.Add(new VisualizerSubClusterSphereDto(
+                    cluster.Key,
+                    bucket.Key,
+                    cluster.PersistedClusterKey!,
+                    cluster.TotalNodeCount,
+                    x,
+                    y,
+                    z,
+                    radius,
+                    index % 6));
+            }
+        }
+
+        private void RebuildLegacyVisibleSubClusterSpheres()
+        {
+            if (Layout is null) return;
+            int primarySphereCount = Layout.Buckets.Count(IsFiniteLayoutBucket);
             int maximumSubClusterSpheres = Math.Max(0, MaximumRenderedClusterSpheres - primarySphereCount);
-
             var bucketsByKey = Layout.Buckets
-                .Where(bucket => double.IsFinite(bucket.Radius) && bucket.Radius > 0.0)
+                .Where(IsFiniteLayoutBucket)
                 .ToDictionary(bucket => bucket.Key, StringComparer.Ordinal);
             IEnumerable<string> eligibleBucketKeys = bucketsByKey.Keys;
             if (!SelectedClusterFocus.IsOverview)
@@ -2845,9 +3012,6 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                     string.Equals(key, SelectedClusterFocus.Key, StringComparison.Ordinal));
             }
             var eligible = eligibleBucketKeys.ToHashSet(StringComparer.Ordinal);
-
-            // S6: the 64-sphere cap is filled by node count descending, then key ascending;
-            // every sub-cluster remains in AvailableClusterFocus regardless of rendering.
             VisualizerClusterFocusOption[] candidates = AvailableClusterFocus
                 .Where(option => option.IsSubCluster && eligible.Contains(option.ParentBucketKey!))
                 .OrderByDescending(option => option.TotalNodeCount)
@@ -2888,8 +3052,41 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
             }
         }
 
+        private VisualizerClusterFocusOption[] GetOrderedSubClusterOptions(string bucketKey) =>
+            AvailableClusterFocus
+                .Where(option => option.IsSubCluster &&
+                    string.Equals(option.ParentBucketKey, bucketKey, StringComparison.Ordinal))
+                .OrderByDescending(option => option.TotalNodeCount)
+                .ThenBy(option => option.ParentBucketKey, StringComparer.Ordinal)
+                .ThenBy(option => option.PersistedClusterKey, StringComparer.Ordinal)
+                .ToArray();
+
+        private static bool IsFiniteLayoutBucket(VisualizerLayoutBucketDto bucket) =>
+            double.IsFinite(bucket.Radius) && bucket.Radius > 0.0 &&
+            double.IsFinite(bucket.CenterX) && double.IsFinite(bucket.CenterY) && double.IsFinite(bucket.CenterZ);
+
+        private static (double X, double Y, double Z, double Radius) CalculateSubClusterMarker(
+            VisualizerLayoutBucketDto bucket,
+            int index,
+            int count)
+        {
+            const double goldenAngle = 2.399963229728653;
+            double radius = Math.Clamp(bucket.Radius * 0.11, 0.55, 2.25);
+            int safeCount = Math.Max(1, count);
+            double shellRadius = safeCount == 1 ? 0.0 : Math.Max(0.0, bucket.Radius * 0.72 - radius);
+            double yUnit = safeCount == 1 ? 0.0 : 1.0 - 2.0 * (index + 0.5) / safeCount;
+            double ring = Math.Sqrt(Math.Max(0.0, 1.0 - yUnit * yUnit));
+            double angle = goldenAngle * (index + 1);
+            return (
+                bucket.CenterX + Math.Cos(angle) * ring * shellRadius,
+                bucket.CenterY + yUnit * shellRadius,
+                bucket.CenterZ + Math.Sin(angle) * ring * shellRadius,
+                radius);
+        }
+
         private void RebuildMacroOverview()
         {
+            VisiblePrimaryBuckets.Clear();
             MacroHubBadges.Clear();
             MacroInterClusterLinks.Clear();
             MacroLandmarks.Clear();
@@ -2906,12 +3103,16 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 MacroLandmarks.Add(landmark);
             }
 
+            Dictionary<string, int>? overviewCounts = visualizerOverview?.Buckets
+                .ToDictionary(bucket => bucket.BucketKey, bucket => bucket.NodeCount, StringComparer.Ordinal);
             var loadedBuckets = Layout.Buckets
                 .Select(bucket => new
                 {
                     Bucket = bucket,
-                    NodeCount = allNodes.Count(node =>
-                        string.Equals(node.LayoutBucketKey, bucket.Key, StringComparison.Ordinal))
+                    NodeCount = overviewCounts is not null && overviewCounts.TryGetValue(bucket.Key, out int fullCount)
+                        ? fullCount
+                        : allNodes.Count(node =>
+                            string.Equals(node.LayoutBucketKey, bucket.Key, StringComparison.Ordinal))
                 })
                 .Where(item => item.NodeCount > 0)
                 .OrderByDescending(item => item.NodeCount)
@@ -2919,6 +3120,10 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
                 .Take(MaximumMacroHubBadges)
                 .ToArray();
             if (loadedBuckets.Length == 0) return;
+            foreach (var item in loadedBuckets)
+            {
+                VisiblePrimaryBuckets.Add(item.Bucket);
+            }
 
             var loadedBucketKeys = loadedBuckets.Select(item => item.Bucket.Key).ToHashSet(StringComparer.Ordinal);
             var bucketByNodeId = allNodes
@@ -3002,6 +3207,47 @@ namespace OPEN_LRD.Desktop.ViewModels.Visualizer
         {
             VisualizerClusterFocusOption overview = AvailableClusterFocus.First(option => option.IsOverview);
             SelectedClusterFocus = overview;
+        }
+
+        private void NavigateBack()
+        {
+            if (!CanGoBack) return;
+            if (SelectedClusterFocus.IsSubCluster)
+            {
+                VisualizerClusterFocusOption? parent = AvailableClusterFocus.FirstOrDefault(option =>
+                    !option.IsOverview && !option.IsSubCluster &&
+                    string.Equals(option.Key, SelectedClusterFocus.ParentBucketKey, StringComparison.Ordinal));
+                if (parent is not null)
+                {
+                    SelectedClusterFocus = parent;
+                    return;
+                }
+            }
+            ReturnToOverview();
+        }
+
+        private void NotifyHierarchyPresentationChanged()
+        {
+            OnPropertyChanged(nameof(IsSphereFirstView));
+            OnPropertyChanged(nameof(IsSphereFirstOverview));
+            OnPropertyChanged(nameof(IsHierarchyScene));
+            OnPropertyChanged(nameof(ShowSceneClusterSpheres));
+            OnPropertyChanged(nameof(ShowPrimarySpheres));
+            OnPropertyChanged(nameof(ShowClusterArms));
+            OnPropertyChanged(nameof(IsClusterFocused));
+            OnPropertyChanged(nameof(IsClusterLeafLevel));
+            OnPropertyChanged(nameof(CanGoBack));
+            OnPropertyChanged(nameof(FocusedSphereKey));
+        }
+
+        private void ResetClusterFocusForModeChange()
+        {
+            VisualizerClusterFocusOption? overview = AvailableClusterFocus.FirstOrDefault(option => option.IsOverview);
+            if (overview is null || selectedClusterFocus.IsOverview) return;
+            selectedClusterFocus = overview;
+            ResetInspectedCrossClusterReveal();
+            OnPropertyChanged(nameof(SelectedClusterFocus));
+            ReturnToOverviewCommand?.RaiseCanExecuteChanged();
         }
 
         private void UpdateClusterFocusStatus()

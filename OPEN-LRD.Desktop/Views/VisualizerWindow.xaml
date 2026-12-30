@@ -12,7 +12,7 @@
         Background="#09090B">
 
     <Window.InputBindings>
-        <KeyBinding Key="Back" Command="{Binding ReturnToOverviewCommand}" />
+        <KeyBinding Key="Back" Command="{Binding GoBackCommand}" />
     </Window.InputBindings>
 
     <Window.Resources>
@@ -55,6 +55,10 @@
                             Margin="0,0,8,0" />
                     <Button Command="{Binding FrameAllCommand}"
                             Content="Frame All (F)"
+                            Padding="12,5"
+                            Margin="0,0,8,0" />
+                    <Button Command="{Binding GoBackCommand}"
+                            Content="Back"
                             Padding="12,5"
                             Margin="0,0,8,0" />
                     <Button Command="{Binding ResetCameraCommand}"
@@ -100,12 +104,16 @@
                                          NodesSource="{Binding VisibleNodes}"
                                          LinksSource="{Binding VisibleLinks}"
                                          LayoutSource="{Binding Layout}"
+                                         PrimaryBucketsSource="{Binding VisiblePrimaryBuckets}"
                                          SubClusterSpheresSource="{Binding VisibleSubClusterSpheres}"
                                          MacroHubBadgesSource="{Binding MacroHubBadges}"
                                          MacroInterClusterLinksSource="{Binding MacroInterClusterLinks}"
                                          MacroLandmarksSource="{Binding MacroLandmarks}"
                                          ShowLayoutOverlay="{Binding ShowLayoutOverlay}"
-                                         ShowClusterSpheres="{Binding ShowClusterSpheres}"
+                                         ShowClusterSpheres="{Binding ShowSceneClusterSpheres}"
+                                         HierarchyScene="{Binding IsHierarchyScene}"
+                                         ShowPrimarySpheres="{Binding ShowPrimarySpheres}"
+                                         ShowClusterArms="{Binding ShowClusterArms}"
                                          ShowSphereLabels="{Binding ShowSphereLabels}"
                                          FocusedSphereKey="{Binding FocusedSphereKey}"
                                          SnapshotVersion="{Binding SnapshotVersion}"
@@ -433,8 +441,8 @@
                                                 Content="Load More Leaf Nodes"
                                                 HorizontalAlignment="Left"
                                                 Margin="0,0,0,8" />
-                                        <Button Command="{Binding ReturnToOverviewCommand}"
-                                                Content="Zoom Out to Overview (Backspace)"
+                                        <Button Command="{Binding GoBackCommand}"
+                                                Content="Back to Previous Level (Backspace)"
                                                 IsEnabled="{Binding IsClusterFocused}"
                                                 HorizontalAlignment="Left" />
                                     </StackPanel>
